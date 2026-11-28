@@ -1963,7 +1963,8 @@ async function spikeChecks(P) {
 
   const conf = 'server { listen 80; location /api/ { return 500 "boom\\n"; } location / { return 200 "ok\\n"; } }';
   const host = `spikes-${Date.now().toString(36)}.localhost`;
-  const svc = (await api('POST', `/projects/${P.id}/services`, { name: 'shop', image: 'nginx:alpine', port: 80, domains: [host], startCommand: `echo ${Buffer.from(conf).toString('base64')} | base64 -d > /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'` })).service;
+  const svc = (await api('POST', `/projects/${P.id}/services`, { name: 'shop', image: 'nginx:alpine', port: 80, startCommand: `echo ${Buffer.from(conf).toString('base64')} | base64 -d > /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'` })).service;
+  await api('PATCH', `/services/${svc.id}`, { domains: [host] });
   await running(P.id, 'shop');
   const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
   const get = (path) =>
