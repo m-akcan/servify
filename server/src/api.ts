@@ -151,7 +151,7 @@ api.use('*', async (c, next) => {
 // ───────────────────────────── auth ─────────────────────────────
 
 /** What the phone app may use on this Servify (it checks before relying on it). */
-const APP_FEATURES = ['app-version-header', 'mobile-app', 'pairing', 'password-policy', 'passkeys', 'uptime', 'push-alerts'];
+const APP_FEATURES = ['app-version-header', 'mobile-app', 'pairing', 'password-policy', 'passkeys', 'uptime', 'push-alerts', 'log-search'];
 
 /** The visitor as the dashboard port sees it (through the router or directly; see proxy.ts dashboardClient). */
 const clientOf = (c: Context) => dashboardClient((c.env as { incoming?: IncomingMessage } | undefined)?.incoming);

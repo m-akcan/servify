@@ -39,6 +39,7 @@ export function Home() {
   const nav = useNav();
   const [projects, setProjects] = useState<ProjectListItem[] | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [checks, setChecks] = useState<{ up: number; down: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sort, setSortState] = useState<SortKey>(savedSort);
   const setSort = (v: SortKey) => {
@@ -56,6 +57,10 @@ export function Home() {
       const [p, o] = await Promise.all([api.get<ProjectListItem[]>('/projects'), api.get<Overview>('/overview').catch(() => null)]);
       setProjects(p);
       if (o) setOverview(o);
+      if (serverHas(api.base, 'uptime')) {
+        const m = await api.get<{ state: { status: string } }[]>('/uptime/monitors').catch(() => null);
+        if (Array.isArray(m)) setChecks({ up: m.filter((x) => x.state.status === 'up').length, down: m.filter((x) => x.state.status === 'down').length, total: m.length });
+      }
       setError(null);
     } catch (e) {
       setError((e as Error).message);
@@ -92,20 +97,16 @@ export function Home() {
         }
         right={
           <>
-            {serverHas(api.base, 'uptime') && (
-              <button className="icon-btn" onClick={() => nav.push({ name: 'uptime' })} aria-label="Uptime">
-                <Icon name="wave" size={20} />
+            {serverHas(api.base, 'log-search') && (
+              <button className="icon-btn" onClick={() => nav.push({ name: 'logs' })} aria-label="Search logs">
+                <Icon name="search" size={20} />
               </button>
             )}
-            <button className="icon-btn" onClick={() => nav.push({ name: 'alerts' })} aria-label="Alerts">
-              <Icon name="bell" size={20} />
-            </button>
-            <button className="icon-btn" onClick={() => nav.push({ name: 'logs' })} aria-label="Search logs">
-              <Icon name="search" size={20} />
-            </button>
-            <button className="icon-btn" onClick={() => nav.push({ name: 'traffic' })} aria-label="Traffic">
-              <Icon name="pulse" size={20} />
-            </button>
+            {serverHas(api.base, 'push-alerts') && (
+              <button className="icon-btn" onClick={() => nav.push({ name: 'alerts' })} aria-label="Alerts">
+                <Icon name="bell" size={20} />
+              </button>
+            )}
             <button className="icon-btn" onClick={() => nav.push({ name: 'settings' })} aria-label="Settings">
               <Icon name="gear" size={20} />
             </button>
@@ -125,7 +126,7 @@ export function Home() {
           </div>
         ) : projects ? (
           <>
-            <div className="stats">
+            <div className="stats" data-four={checks ? '' : undefined}>
               <div className="card stat">
                 <div className="label">Running</div>
                 <div className="v">
@@ -143,6 +144,18 @@ export function Home() {
                   <small>/s</small>
                 </div>
               </button>
+              {checks && (
+                <button className="card stat stat-link" onClick={() => nav.push({ name: 'uptime' })} aria-label="Open uptime">
+                  <div className="label row" style={{ justifyContent: 'space-between' }}>
+                    Uptime
+                    <Icon name="chevronRight" size={12} />
+                  </div>
+                  <div className="v" style={checks.down ? { color: 'var(--err)' } : undefined}>
+                    {checks.down ? checks.down : checks.up}
+                    <small>{checks.down ? ' down' : `/${checks.total} up`}</small>
+                  </div>
+                </button>
+              )}
               <div className="card stat">
                 <div className="label">Servers</div>
                 <div className="v">

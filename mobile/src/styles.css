@@ -1799,3 +1799,8 @@ button.bar-row:active {
   font-family: var(--font-sans);
   font-size: var(--fs-12);
 }
+
+/* four stat cards (with uptime): two rows of two */
+.stats[data-four] {
+  grid-template-columns: repeat(2, 1fr);
+}
