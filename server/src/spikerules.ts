@@ -119,6 +119,9 @@ export type Spike = {
 export type KindState = { over: number; normal: number; idle: number };
 export type ServiceState = { kinds: Record<Kind, KindState>; open: Partial<Record<Kind, Spike>>; sent: number[] };
 
+/** May this minute count toward the service's usual figures? Not while a spike is open or building up: an outage must never become the norm. */
+export const countsTowardUsual = (st: ServiceState) => !Object.keys(st.open).length && KINDS.every((k) => st.kinds[k].over === 0);
+
 export const newState = (): ServiceState => ({
   kinds: { errors: { over: 0, normal: 0, idle: 0 }, client: { over: 0, normal: 0, idle: 0 }, slow: { over: 0, normal: 0, idle: 0 }, down: { over: 0, normal: 0, idle: 0 } },
   open: {},
@@ -141,7 +144,7 @@ export type EvalInput = {
   minutes: Minute[];
   baseline: Baseline;
   cfg: SpikeConfig;
-  /** The service is crashed and Servify already sent "is down": "unreachable" is recorded but not sent again. */
+  /** The service is crashed (or its deploy failed) and Servify already said so: "unreachable" is recorded but not sent again. */
   crashed?: boolean;
   /** Stopped by its owner, or alerts muted / off: close everything quietly. */
   off?: boolean;
@@ -367,7 +370,7 @@ export function evaluate(st: ServiceState, input: EvalInput): SpikeEvent[] {
         ks.normal = 0;
         ks.idle = 0;
         let notice: Notice | null = null;
-        if (kind === 'down' && input.crashed) s.quiet = 'Servify already sent the “is down” alert for this service';
+        if (kind === 'down' && input.crashed) s.quiet = 'Servify already sent the “is down” (or failed deploy) alert for this service';
         else if (!canSend()) {
           s.quiet = `more than ${cfg.maxPerHour} traffic alerts for this service in an hour`;
           s.held = true;

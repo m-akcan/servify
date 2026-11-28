@@ -7,7 +7,7 @@
  * ("unit", SERVIFY_SPIKE_UNIT_MS in tests) the counts become one closed minute in a 30-minute ring per service, and one
  * pass evaluates the rules over that ring. Nothing scans the access log.
  *
- * Usual figures: each closed minute is added to an hourly row per service (traffic_hourly, 8 days kept). The baseline
+ * Usual figures: each calm closed minute (no spike open or building up) is added to an hourly row per service (traffic_hourly, 8 days kept). The baseline
  * is the higher of the trailing 24 h and the same hour on the last 7 days, cached for 15 minutes and frozen while a
  * spike is open, so an outage never becomes "usual". Until a service has some history the configured lines apply alone
  * (and the slow rule waits: many services are slow by design).
@@ -21,7 +21,7 @@ import { bus, recordActivity, SYSTEM } from './events.ts';
 import { isBot } from './accesslog.ts';
 import { persistPaused } from './diskguard.ts';
 import type { Service } from './types.ts';
-import { evaluate, newState, emptyMinute, thresholds, type Baseline, type Minute, type ServiceState, type Spike, type SpikeConfig, type SpikeEvent } from './spikerules.ts';
+import { evaluate, newState, emptyMinute, thresholds, countsTowardUsual, type Baseline, type Minute, type ServiceState, type Spike, type SpikeConfig, type SpikeEvent } from './spikerules.ts';
 
 export const SPIKE_UNIT_MS = Number(process.env.SERVIFY_SPIKE_UNIT_MS) || 60_000;
 const RING = 30;
@@ -216,7 +216,6 @@ export function spikeTick(now = Date.now()) {
     if (!r) rings.set(sid, (r = []));
     r.push(m);
   }
-  rollup(closed, now);
   const svcs = new Map(servicesTable.all().map((s) => [s.id, s]));
   for (const sid of new Set([...rings.keys(), ...states.keys()])) {
     const svc = svcs.get(sid);
@@ -238,7 +237,7 @@ export function spikeTick(now = Date.now()) {
       if (!st.sent.some((t) => now - t < HOUR)) states.delete(sid);
       continue;
     }
-    const off = cfg.muted || svc.stopped || svc.status === 'stopped' || svc.sleeping || svc.protocol !== 'http';
+    const off = cfg.muted || svc.stopped || svc.status === 'stopped' || svc.status === 'idle' || svc.sleeping || svc.protocol !== 'http';
     try {
       const events = evaluate(st, {
         now,
@@ -247,7 +246,7 @@ export function spikeTick(now = Date.now()) {
         minutes: ring,
         baseline: off ? { rate5: null, rateH4: null, p95: null } : cachedBaseline(sid, now, open),
         cfg,
-        crashed: svc.status === 'crashed',
+        crashed: svc.status === 'crashed' || svc.status === 'failed',
         off,
       });
       states.set(sid, st);
@@ -256,6 +255,12 @@ export function spikeTick(now = Date.now()) {
       console.error('[spikes]', svc.name, (e as Error).message);
     }
   }
+  // Only calm minutes count toward the usual figures (after the pass, so a minute that tipped a rule over is left out).
+  for (const sid of closed.keys()) {
+    const st = states.get(sid);
+    if (st && !countsTowardUsual(st)) closed.delete(sid);
+  }
+  rollup(closed, now);
 }
 
 export function pruneSpikes(): number {
