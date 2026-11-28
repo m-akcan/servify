@@ -52,6 +52,7 @@ const INSTRUCTIONS = `Servify is a local-first PaaS running on this machine. It 
 - Access control (update_service access): allow/deny lists of IPs or CIDRs ("private" = LAN/VPN only), basic auth (password stored hashed, shown masked) and a per-client rate limit. get_service lists accessWarnings — e.g. a reverse proxy in front that isn't in SERVIFY_TRUSTED_PROXIES makes every visitor look like the proxy; tell the user.
 - get_access_summary / get_access_log answer "how many visitors, from where, which crawlers" for an HTTP service (no IPs are stored).
 - import_compose turns a docker-compose.yml into a project (use dry_run first to see the mapping and warnings).
+- Containers already running outside Servify (old docker compose / docker run setups): list_docker_containers, then plan_container_migration for the mapping and warnings. The migration itself is owner-only in the dashboard.
 - When a disk runs low, Servify protects it: builds, image pulls and folder backups are refused (error "Low disk space: …") and logs/metrics stop being stored until there is room. overview says so; deleting services, volumes, backups or old deployments frees space and is always allowed.`;
 
 function lowDiskNote(d: ReturnType<typeof diskSummary>): string {
@@ -610,6 +611,29 @@ export function buildMcpServer(principal: Principal): McpServer {
       if (dry_run) return ops.planComposeImport({ yaml, env, basePath: base_path, name });
       return ops.importCompose(actor, { yaml, env, basePath: base_path, name, deploy });
     }),
+  );
+
+  tool(
+    'list_docker_containers',
+    {
+      description: 'Docker containers on this machine that Servify does not manage (started with docker compose or docker run), grouped by Compose project: image (and whether its tag still points to it), state, published ports, volumes/host folders, networks, restart policy, health check. No variable values. To move them into Servify, call plan_container_migration; running the migration itself is owner-only in the dashboard (or POST /api/migrate as the owner).',
+      inputSchema: { size: z.boolean().optional().describe('Also ask Docker for disk sizes (slow on big hosts)') },
+    },
+    wrap(async ({ size }: { size?: boolean }) => (await import('./migrate.ts')).listOutsideContainers({ size: size === true })),
+  );
+
+  tool(
+    'plan_container_migration',
+    {
+      description: 'Dry run of bringing existing containers into Servify: for a Compose group ("compose:<project>") or a list of containers, the services Servify would create (pinned image, command, user, variable names, published ports kept as they are, volumes taken over in place, host folders, start order) and a warning per setting that differs or blocks (host networking, the Docker socket, host folders outside SERVIFY_HOST_MOUNTS…). Nothing changes. Executing the migration (stop the old containers, back up, start, roll back on failure) is owner-only: the dashboard (Projects → Bring in containers) or POST /api/migrate as the owner — tell the user.',
+      inputSchema: {
+        group: z.string().optional().describe('"compose:<project>" from list_docker_containers'),
+        containers: z.array(z.string()).optional().describe('Container names or ids (instead of group)'),
+        project: z.string().optional().describe('Existing project to add the services to (default: a new project named after the Compose project)'),
+        name: z.string().optional().describe('Name for the new project'),
+      },
+    },
+    wrap(async (args: { group?: string; containers?: string[]; project?: string; name?: string }) => (await import('./migrate.ts')).planMigration(args, { reveal: false })),
   );
 
   tool(

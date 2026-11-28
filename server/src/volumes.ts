@@ -568,7 +568,7 @@ export async function unmanagedDockerVolumes(nodeId: string | null) {
  * same Docker volume. Refused while any container outside Servify — running or stopped — still references it: a
  * stopped `restart: unless-stopped` container could come back and run a second database on the same files.
  */
-export async function adoptVolume(actor: Actor, projectId: string, input: { dockerName: string; name?: string; serviceId?: string; mountPath?: string; server?: string | null; x?: number; y?: number }) {
+export async function adoptVolume(actor: Actor, projectId: string, input: { dockerName: string; name?: string; serviceId?: string; mountPath?: string; server?: string | null; x?: number; y?: number }, opts: { ignoreStopped?: string[] } = {}) {
   const project = projectsTable.get(projectId) ?? projectsTable.all().find((p) => p.slug === projectId);
   if (!project) throw new HttpError(404, 'project not found');
   const target = input.serviceId ? (servicesTable.get(input.serviceId) ?? servicesTable.all().find((s) => s.projectId === project.id && (s.slug === input.serviceId || s.name === input.serviceId))) : null;
@@ -580,7 +580,8 @@ export async function adoptVolume(actor: Actor, projectId: string, input: { dock
   if (!existing) throw new HttpError(404, `no Docker volume called ${dockerName} on ${nodeName(nodeId)}`);
   const claimed = volumesTable.all().find((v) => v.dockerName === dockerName && nodeOf(v) === (nodeId || 'local'));
   if (claimed) throw new HttpError(409, `${dockerName} already is the Servify volume ${claimed.name}`);
-  const users = await foreignUsers(d, dockerName);
+  // Bringing containers in (migrate.ts) stops them first and keeps them for a way back: those, once stopped, don't count.
+  const users = (await foreignUsers(d, dockerName)).filter((c) => !(opts.ignoreStopped?.includes(c.Id) && c.State !== 'running' && c.State !== 'restarting'));
   if (users.length) throw new HttpError(409, `${dockerName} is still referenced by ${users.map((c) => `${c.Names?.[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12)} (${c.State})`).join(', ')} — stop and remove ${users.length === 1 ? 'that container' : 'those containers'} first (e.g. \`docker compose down\` without -v), the data stays`);
   const name = cleanName(input.name || dockerName.replace(/^[^_]+_/, ''), project.id);
   const vid = id('vol');

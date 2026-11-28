@@ -78,6 +78,14 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /mobile/app.apk': { level: 'read' },
   // A new project (or one from a spec or compose file) would be outside a project-limited token's list.
   'POST /projects': { level: 'write' },
+  // Bringing existing Docker containers in (migrate.ts): containers outside Servify are instance-wide (no project list).
+  // Listing shows no variable values; the plan reads more (commands, masked below write) like a compose dry run.
+  'GET /migrate/containers': { level: 'read' },
+  'POST /migrate/plan': { level: 'write' },
+  'GET /migrate/runs': { level: 'read' },
+  'GET /migrate/runs/:id': { level: 'read' },
+  'POST /migrate': { level: 'owner', ownerMessage: 'Bringing containers into Servify can only be done by the owner in the dashboard, not with an agent token' },
+  'POST /migrate/runs/:id/remove-old': { level: 'owner', ownerMessage: 'Removing containers outside Servify can only be done by the owner in the dashboard, not with an agent token' },
   'POST /projects/import': { level: 'write' },
   'POST /projects/import-compose': { level: 'write' },
   // Uptime checks: custom monitors request any URL from this machine, so changing monitors is for tokens for all
@@ -280,6 +288,9 @@ export const TOOL_POLICIES: Record<string, Policy> = {
   import_project: { level: 'write' },
   // Even a dry run reads files under base_path.
   import_compose: { level: 'write' },
+  // Containers outside Servify (instance-wide). Migrating itself stays owner-only in the dashboard/API.
+  list_docker_containers: { level: 'read' },
+  plan_container_migration: { level: 'write' },
   list_servers: { level: 'read' },
   list_certificates: { level: 'read' },
 

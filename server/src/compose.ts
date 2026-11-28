@@ -45,7 +45,7 @@ export type ComposeService = {
 export type ComposeMount = { name: string; mountPath: string; dockerName?: string; composeVolume?: string; hostPath?: string; readOnly?: boolean; selinux?: 'z' | 'Z' | null; perReplica?: boolean };
 export type ComposePlan = { name: string; composeProject: string; services: ComposeService[]; warnings: string[] };
 
-const TCP_PORTS = new Set([
+export const TCP_PORTS = new Set([
   5432, 3306, 6379, 27017, 9042, 5672, 1883, 11211, 9092, 2181, 4222, 26257, 8086, 9000,
   // game and voice servers: raw TCP, never HTTP
   25565, 25575, 27015, 7777, 30033, 10011, 19132, 2456, 8211, 64738,

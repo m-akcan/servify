@@ -213,6 +213,7 @@ async function main() {
   (await import('./pgcluster.ts')).startClusters();
   (await import('./nodes.ts')).startServers();
   (await import('./external.ts')).startExternal();
+  (await import('./migrate.ts')).startMigrations();
   setInterval(() => sessionsTable.prune(SESSION_IDLE), 3600_000);
 
   serve({ fetch: app.fetch, hostname: config.host, port: config.port }, () => {
