@@ -46,20 +46,32 @@ export type FeedEntry = {
 };
 export type RecentResp = { entries: FeedEntry[]; last: number };
 
-type AccessEntry = {
+export type AccessEntry = {
   id: number;
   ts: number;
   host: string;
   method: string;
   path: string;
   status: number;
+  bytes?: number;
   ms: number;
   referrer: string;
   userAgent: string;
   visitor: string;
   bot: boolean;
+  replica?: number | null;
 };
-type AccessPage = { entries: AccessEntry[]; next: string | null };
+export type AccessPage = { entries: AccessEntry[]; next: string | null };
+
+/** Filters for one service's request log (GET /services/:id/access-log). `status`: "4xx", "404" or a comma list. */
+export type AccessFilter = { status?: string; q?: string; bot?: boolean; visitor?: string; since?: number; before?: string; limit?: number };
+
+/** One page of a service's requests, newest first; `next` is the cursor for older ones. */
+export function fetchAccessPage(api: Client, serviceId: string, f: AccessFilter): Promise<AccessPage> {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== '') q.set(k, String(v));
+  return guarded(api.get(`/services/${encodeURIComponent(serviceId)}/access-log?${q}`), (v) => isObj(v) && Array.isArray(v.entries));
+}
 
 /** One request as the breakdown uses it (rows from either the per-service log or the live feed). */
 export type Req = { id: number; serviceId: string; ts: number; host: string; path: string; status: number; ms: number; bot: boolean; refHost: string; visitor?: string };
@@ -95,7 +107,7 @@ export async function fetchMetrics(api: Client, serviceId: string, seconds: numb
   return Array.isArray(r?.points) ? r.points : [];
 }
 
-const refHostOf = (ref: string) => (ref.match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#:]+)/i)?.[1] ?? '').toLowerCase();
+export const refHostOf = (ref: string) => (ref.match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#:]+)/i)?.[1] ?? '').toLowerCase();
 
 /** The newest `limit` rows of one service since `since`; `partial` when there were more. */
 export async function fetchRows(api: Client, serviceId: string, since: number, limit: number): Promise<{ rows: Req[]; partial: boolean }> {
@@ -273,3 +285,10 @@ export const fmtCount = (n: number) =>
   n < 1000 ? String(Math.round(n)) : n < 10_000 ? `${(n / 1000).toFixed(1)}k` : n < 1_000_000 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`;
 export const fmtMs = (n: number) => (n < 1 ? '<1 ms' : n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(n < 10_000 ? 2 : 1)} s`);
 export const pct = (a: number, b: number) => (b <= 0 ? '0%' : a / b < 0.001 && a > 0 ? '<0.1%' : `${((a / b) * 100).toFixed(a / b < 0.1 ? 1 : 0)}%`);
+
+export const STATUS_COLORS: Record<string, string> = { '2xx': 'var(--ok)', '3xx': 'var(--build)', '4xx': 'var(--warn)', '5xx': 'var(--err)', other: 'var(--idle)' };
+export const statusTone = (s: number) => STATUS_COLORS[`${Math.floor(s / 100)}xx`] ?? STATUS_COLORS.other;
+export const ago = (ts: number, now: number) => {
+  const s = Math.max(0, Math.round((now - ts) / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+};

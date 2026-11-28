@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession, useNav, useServerEvents, useDebounced } from '../session.tsx';
 import { Icon, StatusPill, TopBar, Spinner, ServiceGlyph, Sparkline, confirmSheet, toast, toastError, useTick, Live } from '../ui/kit.tsx';
 import { PullScroll } from '../ui/pull.tsx';
+import { Requests } from './Requests.tsx';
 import { openStream } from '../lib/stream.ts';
 import { sourceLine, publicUrls, hostOf } from '../lib/describe.ts';
 import { timeAgo, num, mem, describeCron } from '../../../web/src/lib/format.ts';
@@ -12,7 +13,7 @@ type Metrics = { points: ServiceMetricsPoint[]; replicas: Replica[] };
 export function ServiceView({ id, title }: { id: string; title: string }) {
   const nav = useNav();
   const { live } = useSession();
-  const [tab, setTab] = useState<'overview' | 'logs'>('overview');
+  const [tab, setTab] = useState<'overview' | 'requests' | 'logs'>('overview');
   const [svc, setSvc] = useState<Svc | null>(null);
   return (
     <>
@@ -21,6 +22,9 @@ export function ServiceView({ id, title }: { id: string; title: string }) {
         <div className="tabs" role="tablist">
           <button className="tab" role="tab" aria-selected={tab === 'overview'} onClick={() => setTab('overview')}>
             Overview
+          </button>
+          <button className="tab" role="tab" aria-selected={tab === 'requests'} onClick={() => setTab('requests')}>
+            Requests
           </button>
           <button className="tab" role="tab" aria-selected={tab === 'logs'} onClick={() => setTab('logs')}>
             Logs
@@ -31,6 +35,7 @@ export function ServiceView({ id, title }: { id: string; title: string }) {
       <div style={{ display: tab === 'overview' ? 'contents' : 'none' }}>
         <Overview id={id} svc={svc} setSvc={setSvc} />
       </div>
+      {tab === 'requests' && <Requests id={id} />}
       {tab === 'logs' && <Logs id={id} />}
     </>
   );

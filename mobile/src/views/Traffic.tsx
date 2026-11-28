@@ -21,6 +21,9 @@ import {
   fetchMetrics,
   fetchRows,
   feedToReq,
+  STATUS_COLORS,
+  statusTone,
+  ago,
   pool,
   NoTrafficApi,
   LAT_EDGES,
@@ -104,15 +107,9 @@ function usePoll(fn: () => Promise<unknown>, ms: number, on: boolean, key: unkno
   }, [on, ms, key]);
 }
 
-const STATUS_COLORS: Record<string, string> = { '2xx': 'var(--ok)', '3xx': 'var(--build)', '4xx': 'var(--warn)', '5xx': 'var(--err)', other: 'var(--idle)' };
-const statusTone = (s: number) => STATUS_COLORS[`${Math.floor(s / 100)}xx`] ?? STATUS_COLORS.other;
 const LAT_LABELS = ['<10', '<50', '<100', '<250', '<500', '<1s', '1s+'];
 const LAT_COLORS = ['var(--ok)', 'var(--ok)', 'color-mix(in srgb, var(--ok) 50%, var(--warn))', 'var(--warn)', 'color-mix(in srgb, var(--warn) 50%, var(--err))', 'var(--err)', 'var(--err)'];
 
-const ago = (ts: number, now: number) => {
-  const s = Math.max(0, Math.round((now - ts) / 1000));
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
-};
 
 export function Traffic() {
   const { api, live, server } = useSession();
