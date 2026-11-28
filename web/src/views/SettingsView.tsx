@@ -1583,7 +1583,17 @@ function Webhooks({ settings, reload }: { settings: Settings; reload: () => void
 
 // ───────────────────────────── security ─────────────────────────────
 
-type Device = { id: string; name: string; prefix: string; createdAt: number; lastUsedAt: number | null; current?: boolean; lastAppVersion?: string; lastAppVersionCode?: number };
+/** A phone's push alerts (server/src/push.ts pushSummary): never the endpoint or keys. */
+type DevicePush = {
+  mode: 'off' | 'push' | 'poll';
+  distributor?: string | null;
+  events?: number;
+  muted?: boolean;
+  dropped?: { ts: number; reason: string } | null;
+  lastCheckAt?: number | null;
+  health?: { ts: number; ok: boolean; problem: string | null; fix: string | null; failures: number; lastOkTs: number | null } | null;
+};
+type Device = { id: string; name: string; prefix: string; createdAt: number; lastUsedAt: number | null; current?: boolean; lastAppVersion?: string; lastAppVersionCode?: number; push?: DevicePush };
 
 /** GET /api/mobile/app: the Android app this Servify mirrored from its signed release, for its phones to update from. */
 type MobileApp = {
@@ -1619,8 +1629,19 @@ function Devices({ app }: { app: MobileApp | null }) {
       toastError(e);
     }
   };
+  const testAlert = async (d: Device) => {
+    try {
+      const r = await api.post<{ sent: boolean; health: DevicePush['health'] }>(`/devices/${d.id}/push/test`);
+      if (!r.sent) toast({ title: `Test alert queued for ${d.name}`, body: 'It arrives with the phone’s next check (within 15 minutes).' });
+      else if (r.health?.ok) toast({ title: `Test alert sent to ${d.name}` });
+      else toast({ title: 'The push server refused the test alert', body: r.health?.problem ?? undefined });
+      void load();
+    } catch (e) {
+      toastError(e);
+    }
+  };
   return (
-    <Card title="Signed-in devices" icon={<Icon name="phone" size={17} />} desc="Phones signed in with the Servify app. They act as you, so sign out any you no longer use.">
+    <Card title="Signed-in devices" icon={<Icon name="phone" size={17} />} desc="Phones signed in with the Servify app. They act as you, so sign out any you no longer use. Push alerts are turned on in the app (Settings → Alerts).">
       {devices === null ? null : devices.length === 0 ? (
         <div className="faint" style={{ fontSize: 13 }}>No phones yet. In the app, enter this Servify's address and your password.</div>
       ) : (
@@ -1640,7 +1661,13 @@ function Devices({ app }: { app: MobileApp | null }) {
                   <div className="faint mono" style={{ fontSize: 11, marginTop: 2 }}>
                     signed in {timeAgo(d.createdAt)}  ·  {d.lastUsedAt ? `used ${timeAgo(d.lastUsedAt)}` : 'never used'}  ·  {d.lastAppVersion ? `app ${d.lastAppVersion}` : 'app version unknown'}
                   </div>
+                  <PushLine p={d.push} />
                 </div>
+                {d.push && d.push.mode !== 'off' && (
+                  <Button size="sm" variant="ghost" onClick={() => void testAlert(d)}>
+                    Test alert
+                  </Button>
+                )}
                 <Button size="sm" variant="ghost" onClick={() => void signOut(d)}>
                   Sign out
                 </Button>
@@ -1650,6 +1677,31 @@ function Devices({ app }: { app: MobileApp | null }) {
         </div>
       )}
     </Card>
+  );
+}
+
+/** Whether a phone gets push alerts, how, and how the last delivery went. */
+function PushLine({ p }: { p?: DevicePush }) {
+  if (!p) return null;
+  if (p.mode === 'off') return <div className="faint" style={{ fontSize: 12, marginTop: 4 }}>No push alerts</div>;
+  const how = p.mode === 'push' ? `Instant alerts${p.distributor ? ` via ${p.distributor}` : ''}` : 'Alerts every 15 minutes (no push app on the phone)';
+  const h = p.health;
+  return (
+    <div style={{ fontSize: 12, marginTop: 4 }}>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <Icon name="bell" size={13} />
+        <span>{how}</span>
+        {p.muted && <Badge tone="idle">muted</Badge>}
+        {h && (h.ok ? <Badge tone="ok">delivered {timeAgo(h.ts)}</Badge> : <Badge tone={h.failures >= 3 ? 'err' : 'warn'}>failed {timeAgo(h.ts)}</Badge>)}
+        {p.mode === 'poll' && p.lastCheckAt ? <span className="faint">checked {timeAgo(p.lastCheckAt)}</span> : null}
+      </div>
+      {h && !h.ok && (
+        <div className="faint" style={{ marginTop: 2 }}>
+          {h.problem} {h.fix}
+        </div>
+      )}
+      {p.mode === 'poll' && p.dropped && !h?.problem && <div className="faint" style={{ marginTop: 2 }}>The push server dropped this phone’s subscription; opening the app sets it up again.</div>}
+    </div>
   );
 }
 

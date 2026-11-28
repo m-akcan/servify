@@ -1643,3 +1643,32 @@ button.bar-row:active {
   color: var(--err);
   word-break: break-word;
 }
+
+/* alerts (views/Alerts.tsx) */
+.alert-item {
+  align-items: flex-start;
+}
+.alert-item:disabled {
+  opacity: 1;
+}
+.alert-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-top: 2px;
+  border-radius: 9px;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+}
+.alert-item .alert-msg {
+  font-family: var(--font-sans);
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 2px 0 3px;
+}

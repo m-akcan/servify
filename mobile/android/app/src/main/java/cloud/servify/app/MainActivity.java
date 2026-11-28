@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureStorePlugin.class);
         registerPlugin(ServerTrustPlugin.class);
         registerPlugin(AppUpdatePlugin.class);
+        registerPlugin(PushAlertsPlugin.class);
         super.onCreate(savedInstanceState);
         // Certificates the system doesn't trust are accepted only for servers with a pinned CA (ServerTrust).
         bridge.setWebViewClient(new PinningWebViewClient(bridge));

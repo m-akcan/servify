@@ -35,6 +35,7 @@ const SETTINGS = 'only the owner can change instance settings';
 const TOKENS = 'only the owner can manage tokens';
 const DEVICES = 'only the owner can manage devices';
 const SIGNIN = 'only the owner can manage sign-in';
+const PUSH = 'push alerts are set up from the Servify app on a phone';
 const SERVERS = 'Managing servers can only be set by the owner in the dashboard, not with an agent token';
 
 const P = { id: 'project' } as const;
@@ -59,6 +60,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /auth/pair/:pairingId': { level: 'public' },
   // A signed-in phone signs itself out (device tokens act as the owner and have write scope).
   'DELETE /auth/device': { level: 'write' },
+  // A phone's background alert check: its own alerts key (not a token), which reads that phone's alerts only (push.ts).
+  'GET /push/feed': { level: 'public' },
 
   // Instance-wide: tokens without a project list only.
   'GET /system': { level: 'read' },
@@ -97,6 +100,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /uptime/monitors': { level: 'read', filtered: true },
   'GET /uptime/monitor': { level: 'read', filtered: true },
   'GET /uptime/incidents': { level: 'read', filtered: true },
+  // The alert inbox: only alerts about projects in reach (instance-wide ones for tokens without a project list).
+  'GET /alerts': { level: 'read', filtered: true },
   // Static or public: the template catalog and the local CA certificate.
   'GET /templates': { level: 'read', filtered: true },
   'GET /certs/local-ca.pem': { level: 'read', filtered: true },
@@ -249,6 +254,12 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'POST /auth/pairings/:id/approve': { level: 'owner', ownerMessage: DEVICES },
   'POST /auth/pairings/:id/deny': { level: 'owner', ownerMessage: DEVICES },
   'DELETE /devices/:id': { level: 'owner', ownerMessage: DEVICES },
+  'POST /devices/:id/push/test': { level: 'owner', ownerMessage: DEVICES },
+  // A signed-in phone's own push alerts (the handlers also require a device token: the dashboard and agents can't).
+  'GET /push/device': { level: 'owner', ownerMessage: PUSH },
+  'PUT /push/device': { level: 'owner', ownerMessage: PUSH },
+  'DELETE /push/device': { level: 'owner', ownerMessage: PUSH },
+  'POST /push/device/test': { level: 'owner', ownerMessage: PUSH },
 };
 
 const svc = { service: 'service' } as const;

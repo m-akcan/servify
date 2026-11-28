@@ -50,7 +50,8 @@ export type Route =
   | { name: 'service'; id: string; title: string }
   | { name: 'settings' }
   | { name: 'traffic' }
-  | { name: 'uptime' };
+  | { name: 'uptime' }
+  | { name: 'alerts' };
 
 export type Nav = { push: (r: Route) => void; back: () => void; reset: (r?: Route) => void };
 export const NavContext = createContext<Nav | null>(null);
