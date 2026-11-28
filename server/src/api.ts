@@ -782,7 +782,6 @@ api.get('/uptime/status-page', (c) => c.json(uptime.statusPageSettings()));
 api.put('/uptime/status-page', async (c) => c.json(await uptime.updateStatusPage(actor(c), await jsonBody(c))));
 // Several status pages (e.g. one per product). The single-page routes above act on the first one.
 api.get('/uptime/status-pages', (c) => c.json(uptime.listStatusPages(reachIds(c.get('principal')))));
-api.get('/uptime/status-pages/:id', (c) => c.json(uptime.getStatusPage(c.req.param('id'), reachIds(c.get('principal')))));
 api.post('/uptime/status-pages', async (c) => c.json(await uptime.createStatusPage(actor(c), await jsonBody(c)), 201));
 api.patch('/uptime/status-pages/:id', async (c) => c.json(await uptime.updateStatusPageById(actor(c), c.req.param('id'), await jsonBody(c))));
 api.delete('/uptime/status-pages/:id', (c) => {

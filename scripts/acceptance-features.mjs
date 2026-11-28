@@ -1107,6 +1107,8 @@ async function tokenChecks(A) {
       move_service: { server: 'local' }, move_service_to_project: { dry_run: true }, import_project: { spec: { servify: 1, name: 'x', services: [] } }, import_compose: { yaml: 'services: {}', dry_run: true }, create_project: { name: 'x' }, wait_for_deployment: { timeoutSec: 1 },
       // A line in project A, so it is in reach of every token here (a line out of reach is checked in ONLY=logsearch).
       get_log_context: { id: FA.logId },
+      // Refused before they look the id up (level / project checks), so a made-up id is enough.
+      update_uptime_check: { id: 'mon_x' }, remove_uptime_check: { id: 'mon_x' }, run_uptime_check: { id: 'mon_x' }, update_status_page: { id: 'sp_x' }, delete_status_page: { id: 'sp_x' },
     }[name];
     return { ...a, ...(extra ?? {}) };
   };

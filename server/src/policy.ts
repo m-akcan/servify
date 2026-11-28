@@ -90,7 +90,6 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   // Status pages: publishing is a write (agents may set them up); tokens limited to some projects can't (pages are instance-wide).
   'PUT /uptime/status-page': { level: 'write' },
   'GET /uptime/status-pages': { level: 'read', filtered: true },
-  'GET /uptime/status-pages/:id': { level: 'read', filtered: true },
   'POST /uptime/status-pages': { level: 'write' },
   'PATCH /uptime/status-pages/:id': { level: 'write' },
   'DELETE /uptime/status-pages/:id': { level: 'write' },
