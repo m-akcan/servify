@@ -12,6 +12,7 @@ import type { PanelTab } from './ServicePanel.tsx';
 import type { LbStrategy } from '../lib/types.ts';
 import { ScheduleCard } from './ScheduleCard.tsx';
 import { ClusterCard } from './ClusterCard.tsx';
+import { ServiceUptime } from '../views/Uptime.tsx';
 
 function Stat({ label, value, format, unit, icon }: { label: string; value: number; format: (n: number) => string; unit?: string; icon: any }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -245,6 +246,8 @@ export function OverviewTab({ service: s, onTab }: { service: ServiceView; onTab
           </div>
         </section>
       )}
+
+      {s.protocol === 'http' && <ServiceUptime serviceId={s.id} />}
 
       <section>
         <div className="row" style={{ marginBottom: 8 }}>

@@ -52,6 +52,16 @@ CREATE TABLE IF NOT EXISTS traffic_spikes (id TEXT PRIMARY KEY, service_id TEXT 
 CREATE INDEX IF NOT EXISTS traffic_spikes_service ON traffic_spikes(service_id, started_at);
 CREATE INDEX IF NOT EXISTS traffic_spikes_started ON traffic_spikes(started_at);
 `);
+// Uptime checks (uptime.ts): monitors, every check for ~7 days, hourly rollups for ~90 days, down periods. Added in 0.5;
+// older versions never read these tables.
+db.exec(`
+CREATE TABLE IF NOT EXISTS uptime_monitors (id TEXT PRIMARY KEY, project_id TEXT, service_id TEXT, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS uptime_checks (monitor_id TEXT NOT NULL, ts INTEGER NOT NULL, status INTEGER NOT NULL, ms REAL, code INTEGER, error TEXT, PRIMARY KEY (monitor_id, ts));
+CREATE INDEX IF NOT EXISTS uptime_checks_ts ON uptime_checks(ts);
+CREATE TABLE IF NOT EXISTS uptime_hourly (monitor_id TEXT NOT NULL, hour INTEGER NOT NULL, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0, maint INTEGER NOT NULL DEFAULT 0, ms_sum REAL NOT NULL DEFAULT 0, ms_n INTEGER NOT NULL DEFAULT 0, ms_p95 REAL, last_code INTEGER, last_error TEXT, PRIMARY KEY (monitor_id, hour));
+CREATE TABLE IF NOT EXISTS uptime_incidents (id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, error TEXT, code INTEGER);
+CREATE INDEX IF NOT EXISTS uptime_incidents_monitor ON uptime_incidents(monitor_id, started_at);
+`);
 
 type Row = { data: string };
 

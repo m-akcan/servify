@@ -70,6 +70,7 @@ import { planMove, moveServiceToProject } from './moveproject.ts';
 import { environmentsOf, createEnvironment, setPreviews } from './envs.ts';
 import { queryAccessLog, accessSummary, recentAccess, accessTotals } from './accesslog.ts';
 import { listSpikes, serviceTrafficAlerts } from './spikes.ts';
+import * as uptime from './uptime.ts';
 import { ROUTE_POLICIES, type Policy, type TargetKind } from './policy.ts';
 import { mobileAppInfo, mobileAppFile, openMobileApp, parseRange, refreshMobileApp } from './mobileapp.ts';
 import { checkCall, isScoped, inReach, reachIds, eventFor, isUploadService } from './scopes.ts';
@@ -148,7 +149,7 @@ api.use('*', async (c, next) => {
 // ───────────────────────────── auth ─────────────────────────────
 
 /** What the phone app may use on this Servify (it checks before relying on it). */
-const APP_FEATURES = ['app-version-header', 'mobile-app', 'pairing', 'password-policy', 'passkeys'];
+const APP_FEATURES = ['app-version-header', 'mobile-app', 'pairing', 'password-policy', 'passkeys', 'uptime'];
 
 /** The visitor as the dashboard port sees it (through the router or directly; see proxy.ts dashboardClient). */
 const clientOf = (c: Context) => dashboardClient((c.env as { incoming?: IncomingMessage } | undefined)?.incoming);
@@ -713,6 +714,25 @@ api.get('/traffic/spikes', (c) => {
   return c.json({ spikes: listSpikes({ only: reachServices(c), since, limit: Number(c.req.query('limit') ?? 50) || 50 }) });
 });
 api.get('/services/:id/traffic-alerts', (c) => c.json(serviceTrafficAlerts(ops.getServiceOrThrow(c.req.param('id')), Number(c.req.query('limit') ?? 30) || 30)));
+// Uptime checks (uptime.ts). Reads: tokens see the monitors of projects they reach (custom monitors without a service
+// are instance-wide: tokens for all projects only). Changes: the owner and write tokens for all projects.
+api.get('/uptime/monitors', (c) => c.json(uptime.listMonitors(reachIds(c.get('principal')))));
+api.get('/uptime/monitor', (c) => {
+  const id = c.req.query('id');
+  if (!id) throw new HttpError(400, 'which monitor? pass ?id=');
+  return c.json(uptime.monitorDetail(id, reachIds(c.get('principal')), c.req.query('range') || '24h'));
+});
+api.get('/uptime/incidents', (c) => c.json(uptime.listIncidents(reachIds(c.get('principal')), c.req.query('monitor') || undefined, Number(c.req.query('limit') ?? 50) || 50)));
+api.post('/uptime/monitors', async (c) => c.json(uptime.publicMonitor(uptime.createMonitor(actor(c), await jsonBody(c))), 201));
+api.patch('/uptime/monitors/:id', async (c) => c.json(uptime.publicMonitor(uptime.updateMonitor(actor(c), c.req.param('id'), await jsonBody(c)))));
+api.delete('/uptime/monitors/:id', (c) => {
+  uptime.deleteMonitor(actor(c), c.req.param('id'));
+  return c.json({ ok: true });
+});
+api.post('/uptime/monitors/:id/check', async (c) => c.json(await uptime.checkNow(c.req.param('id'))));
+api.get('/uptime/status-page', (c) => c.json(uptime.statusPageSettings()));
+api.put('/uptime/status-page', async (c) => c.json(await uptime.updateStatusPage(actor(c), await jsonBody(c))));
+api.get('/services/:id/uptime', (c) => c.json(uptime.serviceUptime(ops.getServiceOrThrow(c.req.param('id')).id)));
 api.get('/services/:id/volumes/:name/download', async (c) => {
   noSecrets(c, 'download volume data');
   const svc = ops.getServiceOrThrow(c.req.param('id'));

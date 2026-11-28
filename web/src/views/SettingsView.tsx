@@ -29,6 +29,9 @@ const EVENTS = [
   ['traffic.errors', 'A service suddenly fails many requests'],
   ['traffic.slow', 'A service suddenly gets slow'],
   ['traffic.recovered', 'Traffic back to normal'],
+  ['monitor.down', 'Site or port down (uptime check)'],
+  ['monitor.up', 'Site or port back up'],
+  ['monitor.cert_expiring', 'Certificate expires within 14 days'],
 ] as const;
 type EventKey = (typeof EVENTS)[number][0];
 

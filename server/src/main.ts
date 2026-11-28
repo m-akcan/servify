@@ -33,6 +33,8 @@ import { startBackups } from './backups.ts';
 import { startLogCollector, flushLogs, pruneLogs } from './logstore.ts';
 import { startAccessLog, flushAccessLog, pruneAccessLog } from './accesslog.ts';
 import { startEnvironments } from './envs.ts';
+import { startUptime, pruneUptime } from './uptime.ts';
+import { statusResponse } from './statuspage.ts';
 import { acquireLock } from './lock.ts';
 import { settleUpdate, uncountUpdateAttempt } from './updater.ts';
 
@@ -110,6 +112,14 @@ async function main() {
   app.post('/api/hooks/deploy/:id/:token', (c) => hookReply(c, hookIp(c), handleDeployHook(c.req.param('id'), c.req.param('token'))));
   app.route('/api', api);
 
+  // The public status page at its path on the dashboard (Uptime → Status page): no sign-in, built from public data only.
+  app.use('*', async (c, next) => {
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return next();
+    const r = statusResponse('path', new URL(c.req.url).pathname, c.req.method);
+    if (!r) return next();
+    return new Response(c.req.method === 'HEAD' ? null : r.body, { status: r.status, headers: r.headers });
+  });
+
   app.all('/mcp', async (c) => {
     if (!hostAllowed(c.req.header('host'))) return c.json({ error: 'host not allowed' }, 403);
     const auth = c.req.header('authorization');
@@ -172,6 +182,7 @@ async function main() {
     rows(pruneLogs, 'log lines');
     rows(pruneMetrics, 'metric rows');
     rows(pruneAccessLog, 'access-log rows');
+    rows(pruneUptime, 'uptime check rows');
     try {
       const freed = removeStaleBuildDirs();
       if (freed) steps.push(`${Math.round(freed / 1024 ** 2)} MB of leftover build checkouts removed`);
@@ -197,6 +208,7 @@ async function main() {
   startLogCollector();
   startAccessLog();
   startEnvironments();
+  startUptime();
   (await import('./volumes.ts')).startVolumes();
   (await import('./pgcluster.ts')).startClusters();
   (await import('./nodes.ts')).startServers();

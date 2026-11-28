@@ -1,0 +1,360 @@
+/* ───────────── uptime checks (views/Uptime.tsx) ───────────── */
+.uptime-inner {
+  max-width: 1180px;
+}
+.uptime-stats {
+  margin: 22px 0 22px;
+}
+.uptime-stat.ok .traffic-stat-value {
+  color: var(--ok);
+}
+.uptime-stat.err .traffic-stat-value {
+  color: var(--err);
+}
+.uptime-section {
+  margin-bottom: 22px;
+}
+.uptime-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.uptime-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 260px) auto 92px 58px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, transform 0.2s var(--ease-out);
+}
+.uptime-row:hover {
+  border-color: var(--line-3);
+  transform: translateX(2px);
+}
+.uptime-row.down {
+  border-color: var(--err);
+}
+.uptime-row.off,
+.uptime-row.paused {
+  opacity: 0.7;
+}
+.uptime-row-main {
+  min-width: 0;
+}
+.uptime-row-name {
+  font-weight: 600;
+}
+.uptime-row-sub {
+  font-size: var(--fs-12);
+  margin-top: 2px;
+}
+.uptime-row-nums {
+  text-align: right;
+}
+.uptime-row-pct {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.uptime-row-pct.down {
+  color: var(--err);
+}
+.uptime-row-meta {
+  font-size: var(--fs-11);
+  white-space: nowrap;
+}
+.uptime-row-cert {
+  display: flex;
+  justify-content: flex-end;
+}
+.uptime-spark-empty {
+  width: 84px;
+  text-align: center;
+}
+
+/* state dot */
+.uptime-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--idle);
+}
+.uptime-dot.up {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+.uptime-dot.down {
+  background: var(--err);
+  box-shadow: 0 0 0 3px var(--err-soft);
+  animation: uptime-pulse 1.6s var(--ease-in-out) infinite;
+}
+.uptime-dot.pending {
+  background: var(--warn);
+}
+.uptime-dot.maintenance {
+  background: var(--build);
+}
+@keyframes uptime-pulse {
+  50% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+/* the 90-day strip */
+.uptime-strip {
+  display: flex;
+  gap: 2px;
+  height: 30px;
+  min-width: 0;
+}
+.uptime-strip.compact {
+  height: 20px;
+  gap: 1px;
+}
+.uptime-bar {
+  display: inline-block;
+  flex: 1;
+  min-width: 1px;
+  border-radius: 2px;
+  background: var(--bg-3);
+}
+.uptime-bar.up {
+  background: var(--ok);
+}
+.uptime-bar.partial {
+  background: var(--warn);
+}
+.uptime-bar.down {
+  background: var(--err);
+}
+.uptime-bar.maintenance {
+  background: var(--build);
+}
+.uptime-strip-legend {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: var(--fs-11);
+}
+.uptime-strip-legend .uptime-bar {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  margin: 0 3px 0 8px;
+  vertical-align: -1px;
+}
+
+.uptime-cert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-10);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.uptime-cert.warn {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.uptime-cert.err {
+  color: var(--err);
+  border-color: var(--err);
+}
+
+/* one monitor */
+.uptime-target {
+  font-size: var(--fs-12);
+  margin-top: 6px;
+}
+.uptime-card {
+  padding: 16px;
+  margin-bottom: 14px;
+}
+.uptime-buckets {
+  display: flex;
+  gap: 1px;
+  height: 6px;
+  margin: 6px 8px 0 40px;
+}
+.uptime-buckets i {
+  flex: 1;
+  border-radius: 1px;
+  background: var(--bg-3);
+}
+.uptime-buckets i.up {
+  background: var(--ok-soft);
+}
+.uptime-buckets i.down {
+  background: var(--err);
+}
+.uptime-buckets i.maintenance {
+  background: var(--build);
+}
+.uptime-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.uptime-incidents,
+.uptime-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+.uptime-incident {
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+}
+.uptime-incident.open {
+  border-color: var(--err);
+}
+.uptime-incident-error {
+  margin-top: 4px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  word-break: break-word;
+}
+.uptime-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-12);
+  min-width: 0;
+}
+.uptime-foot {
+  font-size: var(--fs-12);
+  margin-top: 8px;
+}
+
+/* forms */
+.uptime-form {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.uptime-form-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.uptime-form-row > .field {
+  flex: 1;
+  min-width: 140px;
+}
+.uptime-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-inset);
+}
+.uptime-pick-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.uptime-pick-name {
+  font-size: var(--fs-12);
+}
+.uptime-pick-input {
+  height: 28px;
+}
+.uptime-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--signal-soft);
+}
+
+/* service overview */
+.uptime-svc {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.uptime-svc-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(60px, 160px) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 4px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.uptime-svc-row:hover {
+  background: var(--bg-2);
+}
+.uptime-svc-name {
+  font-size: var(--fs-12);
+}
+.uptime-svc-pct {
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .uptime-row {
+    grid-template-columns: auto minmax(0, 1fr) 80px;
+  }
+  .uptime-row-strip {
+    grid-column: 1 / -1;
+    order: 5;
+  }
+  .uptime-row .traffic-spark,
+  .uptime-row .uptime-spark-empty,
+  .uptime-row-cert {
+    display: none;
+  }
+  .uptime-two {
+    grid-template-columns: 1fr;
+  }
+  .uptime-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .uptime-head {
+    flex-wrap: wrap;
+  }
+  .uptime-actions {
+    flex-wrap: wrap;
+  }
+  .uptime-pick-row {
+    grid-template-columns: auto auto minmax(0, 1fr);
+  }
+  .uptime-pick-row .uptime-pick-input {
+    grid-column: 1 / -1;
+  }
+  .uptime-strip-legend > span:nth-child(2) {
+    display: none;
+  }
+  .uptime-svc-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .uptime-svc-row .uptime-strip {
+    display: none;
+  }
+}
