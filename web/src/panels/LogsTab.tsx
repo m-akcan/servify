@@ -60,6 +60,17 @@ export function LogsTab({ service: s }: { service: ServiceView }) {
     }
   };
 
+  // Opened from the Logs page ("open in service logs"): show the history around that line.
+  useEffect(() => {
+    try {
+      const f = JSON.parse(sessionStorage.getItem('servify:logs-focus') ?? 'null') as { serviceId: string; ts: number } | null;
+      if (f?.serviceId !== s.id) return;
+      sessionStorage.removeItem('servify:logs-focus');
+      void loadHistory({ until: String(f.ts + 30_000) }, `around ${new Date(f.ts).toLocaleTimeString()}`);
+    } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.id]);
+
   useEffect(() => {
     setLines([]);
     k.current = 0;

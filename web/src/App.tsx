@@ -13,6 +13,7 @@ import { Shortcuts } from './components/Shortcuts.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
 import { ServersView } from './views/Servers.tsx';
 import { TrafficView } from './views/Traffic.tsx';
+import { LogsView } from './views/Logs.tsx';
 import { MoveProjectDialogHost } from './lib/moveproject.tsx';
 
 export function App() {
@@ -44,6 +45,7 @@ export function App() {
         {route.name === 'agents' && <AgentsView />}
         {route.name === 'servers' && <ServersView />}
         {route.name === 'traffic' && <TrafficView />}
+        {route.name === 'logs' && <LogsView />}
         {route.name === 'settings' && <SettingsView section={route.section} />}
       </Shell>
       <CommandPalette />

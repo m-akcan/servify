@@ -151,7 +151,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </>
         ) : (
           <button className={`crumb ${route.name === 'home' ? 'active' : ''}`} onClick={() => navigate('/')}>
-            {route.name === 'agents' ? 'Agents & API' : route.name === 'servers' ? 'Servers' : route.name === 'traffic' ? 'Traffic' : route.name === 'settings' ? 'Settings' : 'Projects'}
+            {route.name === 'agents' ? 'Agents & API' : route.name === 'servers' ? 'Servers' : route.name === 'traffic' ? 'Traffic' : route.name === 'logs' ? 'Logs' : route.name === 'settings' ? 'Settings' : 'Projects'}
           </button>
         )}
         <div className="spacer" />
@@ -169,6 +169,12 @@ export function Shell({ children }: { children: ReactNode }) {
             <button className={`btn btn-ghost btn-sm ${route.name === 'traffic' ? 'active' : ''}`} onClick={() => navigate('/traffic')}>
               <Icon name="pulse" size={15} />
               Traffic
+            </button>
+          </Tooltip>
+          <Tooltip label="Logs — search every service's output" kbd="/" side="bottom">
+            <button className={`btn btn-ghost btn-sm ${route.name === 'logs' ? 'active' : ''}`} onClick={() => navigate('/logs')}>
+              <Icon name="logs" size={15} />
+              Logs
             </button>
           </Tooltip>
           <Tooltip label="Servers — run services on other machines" side="bottom">
