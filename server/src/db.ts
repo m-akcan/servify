@@ -44,6 +44,13 @@ for (const col of ['created_at', 'seen_at', 'reauth_at']) {
   }
 }
 db.exec(`CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, credential_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at INTEGER NOT NULL);`);
+// Push alerts on phones (push.ts): every notice in an inbox the app reads, and each signed-in phone's push setup (id =
+// its device token's id; the endpoint and keys sealed). Added in 0.5: older versions ignore both tables.
+db.exec(`
+CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, device_id TEXT, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS alerts_ts ON alerts(ts);
+CREATE TABLE IF NOT EXISTS push_devices (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+`);
 
 type Row = { data: string };
 

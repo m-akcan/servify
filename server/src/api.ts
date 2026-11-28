@@ -72,6 +72,7 @@ import { queryAccessLog, accessSummary, recentAccess, accessTotals } from './acc
 import { ROUTE_POLICIES, type Policy, type TargetKind } from './policy.ts';
 import { mobileAppInfo, mobileAppFile, openMobileApp, parseRange, refreshMobileApp } from './mobileapp.ts';
 import { checkCall, isScoped, inReach, reachIds, eventFor, isUploadService } from './scopes.ts';
+import { readFeed, listAlerts, latestAlertId, phoneOf, devicePushState, setDevicePush, forgetPushDevice, testDevice, pushSummary } from './push.ts';
 
 type Env = { Variables: { principal: Principal } };
 
@@ -147,7 +148,7 @@ api.use('*', async (c, next) => {
 // ───────────────────────────── auth ─────────────────────────────
 
 /** What the phone app may use on this Servify (it checks before relying on it). */
-const APP_FEATURES = ['app-version-header', 'mobile-app', 'pairing', 'password-policy', 'passkeys'];
+const APP_FEATURES = ['app-version-header', 'mobile-app', 'pairing', 'password-policy', 'passkeys', 'push-alerts'];
 
 /** The visitor as the dashboard port sees it (through the router or directly; see proxy.ts dashboardClient). */
 const clientOf = (c: Context) => dashboardClient((c.env as { incoming?: IncomingMessage } | undefined)?.incoming);
@@ -280,6 +281,20 @@ api.get('/auth/pair/:pairingId', (c) => {
   return c.json(r.body, r.status as 200 | 404);
 });
 
+/**
+ * The phone's 15-minute alert check (push.ts). It runs in the background, where the app lock keeps the device token
+ * out of reach, so it signs in with the phone's alerts key instead: that key can read this phone's alerts and
+ * nothing else. 401 when the key is unknown or the phone was signed out.
+ */
+api.get('/push/feed', (c) => {
+  const since = c.req.query('since');
+  const n = since === undefined || since === '' ? null : Number(since);
+  const feed = readFeed(c.req.header('x-servify-alerts-key'), n !== null && Number.isFinite(n) ? Math.floor(n) : null);
+  c.header('cache-control', 'no-store');
+  if (!feed) return c.json({ error: 'unauthorized' }, 401);
+  return c.json(feed);
+});
+
 function bearer(c: Context): string | undefined {
   const h = c.req.header('authorization');
   // Only the header: a token in the URL would end up in proxy logs and browser history.
@@ -352,9 +367,41 @@ api.delete('/auth/device', (c) => {
   const rec = tokenId ? tokensTable.list().find((t) => t.id === tokenId) : null;
   if (!rec || rec.kind !== 'device') throw new HttpError(400, 'not signed in with a device token');
   tokensTable.delete(rec.id);
+  forgetPushDevice(rec.id);
   recordActivity({ type: 'user', name: 'you' }, 'device.signout', `Signed out on ${rec.name}`);
   return c.json({ ok: true });
 });
+
+// ───────────────────────────── alerts on phones (push.ts) ─────────────────────────────
+
+/** The alert inbox, newest first: every notice Servify sent (channels or not). Only what the caller reaches. */
+api.get('/alerts', (c) => {
+  const p = c.get('principal');
+  const num = (k: string) => {
+    const v = Number(c.req.query(k));
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
+  };
+  const alerts = listAlerts({ before: num('before'), since: num('since'), limit: num('limit'), deviceId: p.tokenId ?? null, visible: (a) => inReach(p, a.projectId) });
+  return c.json({ alerts, latestId: latestAlertId() });
+});
+/** This phone's push alerts: mode (push / every 15 minutes / off), events, mute, last delivery. */
+api.get('/push/device', (c) => c.json(devicePushState(phoneOf(c.get('principal')))));
+api.put('/push/device', async (c) => {
+  const id = phoneOf(c.get('principal'));
+  const before = devicePushState(id).mode;
+  const out = setDevicePush(id, await jsonBody(c));
+  if (before !== out.mode) {
+    const name = tokensTable.list().find((t) => t.id === id)?.name ?? 'a phone';
+    recordActivity(actor(c), 'device.push', out.mode === 'push' ? `Instant alerts on ${name}` : `Alerts every 15 minutes on ${name}`);
+  }
+  return c.json(out);
+});
+api.delete('/push/device', (c) => {
+  const id = phoneOf(c.get('principal'));
+  forgetPushDevice(id);
+  return c.json(devicePushState(id));
+});
+api.post('/push/device/test', async (c) => c.json(await testDevice(phoneOf(c.get('principal')), 'phone')));
 
 // ───────────────────────────── sign-in methods (Settings → Security) ─────────────────────────────
 
@@ -1199,15 +1246,21 @@ api.get('/tokens', (c) => {
 api.get('/devices', (c) => {
   if (c.get('principal').actor.type !== 'user') throw new HttpError(403, 'only the owner can manage devices');
   const current = c.get('principal').tokenId;
-  return c.json(tokensTable.list().filter((t) => t.kind === 'device').map((t) => ({ ...t, current: t.id === current })));
+  return c.json(tokensTable.list().filter((t) => t.kind === 'device').map((t) => ({ ...t, current: t.id === current, push: pushSummary(t.id) })));
 });
 api.delete('/devices/:id', (c) => {
   if (c.get('principal').actor.type !== 'user') throw new HttpError(403, 'only the owner can manage devices');
   const rec = tokensTable.list().find((t) => t.id === c.req.param('id') && t.kind === 'device');
   if (!rec) throw new HttpError(404, 'no such device');
   tokensTable.delete(rec.id);
+  forgetPushDevice(rec.id);
   recordActivity(actor(c), 'device.signout', `Signed out ${rec.name}`);
   return c.json({ ok: true });
+});
+/** Send a test alert to one phone (instant when it has push, else at its next 15-minute check). */
+api.post('/devices/:id/push/test', async (c) => {
+  if (c.get('principal').actor.type !== 'user') throw new HttpError(403, 'only the owner can manage devices');
+  return c.json(await testDevice(c.req.param('id'), 'dashboard'));
 });
 api.post('/tokens', async (c) => {
   if (c.get('principal').actor.type !== 'user') throw new HttpError(403, 'only the owner can manage tokens');

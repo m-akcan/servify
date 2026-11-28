@@ -64,6 +64,13 @@
  * check itself). Unsigned releases, bad signatures, manifests for another version, hash and size mismatches and
  * releases without an app; the API, Range requests, keeping two apps; the app version a phone reports. Needs sign-in on
  * (SERVIFY_COOKIE) and SERVIFY_PASSWORD_FILE (to sign in a test phone), SERVIFY_DATA_DIR for the files on disk.
+ *
+ * Push alerts on phones (ONLY=push): a fake UnifiedPush/Web Push endpoint on 127.0.0.1 decrypts what Servify sends
+ * with the test phone's own keys (RFC 8291, decrypted here independently of the server's code) and checks the VAPID
+ * signature; the server's encryption is also compared with the RFC's published example. A deploy of an image that
+ * can't exist gives a real deploy.failed notice. 404/410 drops the endpoint, signed-out phones go silent, the
+ * 15-minute feed, the inbox's reach for scoped tokens, nothing secret in the dashboard or on disk. Needs sign-in on
+ * (SERVIFY_COOKIE), SERVIFY_PASSWORD_FILE (to sign in test phones) and SERVIFY_DATA_DIR. Docker: one failed deploy.
  */
 import { execSync, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
@@ -1951,6 +1958,234 @@ async function registryLoginChecks(P) {
   await api('DELETE', `/services/${app.id}?deleteVolumes=1&skipSafetyBackup=1`).catch(() => {});
 }
 
+// ───────────────────────────── push alerts on phones ─────────────────────────────
+
+/** RFC 8291 receiver side, written from the RFC (HMAC by hand, not the server's hkdf code): returns rs and the plaintext. */
+async function decryptWebPush(body, uaEcdh, authSecret) {
+  const { createDecipheriv } = await import('node:crypto');
+  const hmac = (k, d) => createHmac('sha256', k).update(d).digest();
+  const salt = body.subarray(0, 16);
+  const rs = body.readUInt32BE(16);
+  const idlen = body[20];
+  const asPublic = body.subarray(21, 21 + idlen);
+  const ct = body.subarray(21 + idlen);
+  const shared = uaEcdh.computeSecret(asPublic);
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0'), uaEcdh.getPublicKey(), asPublic, Buffer.from([1])]);
+  const ikm = hmac(hmac(authSecret, shared), keyInfo);
+  const prk = hmac(salt, ikm);
+  const cek = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).subarray(0, 16);
+  const nonce = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).subarray(0, 12);
+  const d = createDecipheriv('aes-128-gcm', cek, nonce);
+  d.setAuthTag(ct.subarray(ct.length - 16));
+  const padded = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+  let end = padded.length - 1;
+  while (end >= 0 && padded[end] === 0) end--;
+  if (padded[end] !== 2) throw new Error('not the last record (delimiter is not 2)');
+  return { rs, idlen, plaintext: padded.subarray(0, end) };
+}
+
+async function pushChecks(P) {
+  const { createECDH, createPublicKey, verify } = await import('node:crypto');
+  console.log('\n▸ push alerts on phones');
+  const pwFile = process.env.SERVIFY_PASSWORD_FILE;
+  if (!pwFile || !COOKIE || !DATA) throw new Error('ONLY=push needs sign-in on: SERVIFY_COOKIE, SERVIFY_PASSWORD_FILE and SERVIFY_DATA_DIR');
+  const password = readFileSync(pwFile, 'utf8').trim();
+
+  // The server's encryption against RFC 8291's example (fixed keys and salt), and the 4 KB limit for long messages.
+  const scratch = mkdtempSync(join(tmpdir(), 'servify-push-unit-'));
+  const unit = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `const m = await import(${JSON.stringify(new URL('../server/src/push.ts', import.meta.url).href)});
+const b = (s) => Buffer.from(s, 'base64url');
+const out = m.encrypt(Buffer.from('When I grow up, I want to be a watermelon'), b('BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4'), b('BTBZMqHH6r4Tts7J_aSIgg'), { asPrivate: b('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw'), salt: b('DGv6ra1nlYgDCS1FRnbzlw') });
+const long = m.payloadFor({ id: 1, ts: 1, event: 'deploy.failed', level: 'error', title: 'T', message: 'é🔥x'.repeat(3000), projectId: null, serviceId: null, deploymentId: null });
+JSON.parse(long.toString());
+console.log(JSON.stringify({ vector: out.toString('base64url'), longBody: long.length + 103 }));`,
+    ],
+    { env: { ...process.env, SERVIFY_DATA_DIR: scratch, SERVIFY_MASTER_KEY: 'acc-push-unit' }, encoding: 'utf8' },
+  );
+  rmSync(scratch, { recursive: true, force: true });
+  let unitOut = {};
+  try {
+    unitOut = JSON.parse(unit.stdout.trim().split('\n').pop());
+  } catch {}
+  check(
+    'encryption matches the RFC 8291 example byte for byte',
+    unitOut.vector === 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN',
+    unit.stderr.slice(0, 300),
+  );
+  check('a very long message is cut so the encrypted body stays within 4096 bytes (valid JSON, whole characters)', unitOut.longBody > 4080 && unitOut.longBody <= 4096, String(unitOut.longBody));
+
+  // The fake push server: records each request, answers `answer`.
+  let answer = 200;
+  const got = [];
+  const fake = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      got.push({ path: req.url, headers: req.headers, body: Buffer.concat(chunks) });
+      res.writeHead(answer);
+      res.end();
+    });
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  cleanups.push(() => new Promise((r) => fake.close(r)));
+  const port = fake.address().port;
+
+  // Test phones: signed in with the password like the app does.
+  const phones = [];
+  const signIn = async (name) => {
+    const res = await fetch(`${BASE}/api/auth/device`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password, name }) });
+    const j = await res.json();
+    if (!res.ok) throw new Error(`sign in ${name}: ${res.status} ${j.error}`);
+    phones.push(j.device.id);
+    return j;
+  };
+  cleanups.push(async () => {
+    for (const id of phones) await api('DELETE', `/devices/${id}`).catch(() => {});
+  });
+  const as = (token) => async (method, path, body) => {
+    const res = await fetch(`${BASE}/api${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const j = await res.json().catch(() => ({}));
+    return { status: res.status, ...j };
+  };
+  const keys = () => {
+    const e = createECDH('prime256v1');
+    e.generateKeys();
+    return { ecdh: e, p256dh: e.getPublicKey().toString('base64url'), auth: randomBytes(16) };
+  };
+
+  const one = await signIn('acc-phone-1');
+  const ph = as(one.token);
+  const off = await ph('GET', '/push/device');
+  check('a new phone: alerts off, failures and alerts picked by default, a VAPID key to register with', off.mode === 'off' && off.defaultEvents.includes('deploy.failed') && !off.defaultEvents.includes('deploy.succeeded') && /^[A-Za-z0-9_-]{87}$/.test(off.vapidPublicKey ?? ''), JSON.stringify(off).slice(0, 200));
+  const dash = await fetch(`${BASE}/api/push/device`, { headers: { cookie: COOKIE } });
+  check('the dashboard can’t register itself as a phone', dash.status === 400);
+  const k1 = keys();
+  const topic = `up${randomBytes(9).toString('hex')}`;
+  const endpoint = `http://127.0.0.1:${port}/${topic}?up=1`;
+  const bad = await ph('PUT', '/push/device', { endpoint, p256dh: Buffer.alloc(65, 7).toString('base64url'), auth: k1.auth.toString('base64url') });
+  check('a key that is not a P-256 point is refused', bad.status === 400 && /p256dh/.test(bad.error ?? ''), JSON.stringify(bad));
+  const reg = await ph('PUT', '/push/device', { endpoint, p256dh: k1.p256dh, auth: k1.auth.toString('base64url'), distributor: 'acc.fake.distributor', newAlertsKey: true });
+  check('registering an endpoint: instant mode, an alerts key handed out once', reg.status === 200 && reg.mode === 'push' && reg.distributor === 'acc.fake.distributor' && /^sva_/.test(reg.alertsKey ?? ''), JSON.stringify({ ...reg, alertsKey: reg.alertsKey ? '…' : undefined }));
+  const alertsKey = reg.alertsKey;
+  check('…and only once', !('alertsKey' in (await ph('GET', '/push/device'))) && !('alertsKey' in (await ph('PUT', '/push/device', { muted: false }))));
+
+  // A test from the phone: delivered, encrypted for this phone's keys, VAPID-signed.
+  got.length = 0;
+  const t1 = await ph('POST', '/push/device/test');
+  check('a test alert is delivered at once', t1.sent === true && t1.health?.ok === true && got.length === 1, JSON.stringify(t1));
+  const m1 = got[0];
+  let dec = null;
+  try {
+    dec = m1 ? await decryptWebPush(m1.body, k1.ecdh, k1.auth) : null;
+  } catch (e) {
+    console.log(`  decrypt: ${e.message}`);
+  }
+  const p1 = dec ? JSON.parse(dec.plaintext.toString()) : null;
+  check('it decrypts with the phone’s private key and auth secret (aes128gcm, one record, rs 4096)', p1?.title === 'Servify test alert' && dec.rs === 4096 && dec.idlen === 65 && m1.headers['content-encoding'] === 'aes128gcm', JSON.stringify(m1?.headers ?? {}));
+  check('the push server sees only ciphertext', !!m1 && !m1.body.includes(Buffer.from('Servify test alert')) && m1.body.length <= 4096 && Number(m1.headers.ttl) > 0);
+  const [, t, k] = /^vapid t=([^,]+), k=(.+)$/.exec(m1?.headers.authorization ?? '') ?? [];
+  let vapidOk = false;
+  if (t && k === off.vapidPublicKey) {
+    const [h64, c64, s64] = t.split('.');
+    const claims = JSON.parse(Buffer.from(c64, 'base64url'));
+    const raw = Buffer.from(k, 'base64url');
+    const pub = createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: raw.subarray(1, 33).toString('base64url'), y: raw.subarray(33).toString('base64url') }, format: 'jwk' });
+    vapidOk = verify('sha256', Buffer.from(`${h64}.${c64}`), { key: pub, dsaEncoding: 'ieee-p1363' }, Buffer.from(s64, 'base64url')) && claims.aud === `http://127.0.0.1:${port}` && claims.exp > Date.now() / 1000 && !!claims.sub;
+  }
+  check('VAPID: an ES256 JWT for the push server’s origin, signed with the key the phone registered with', vapidOk, m1?.headers.authorization?.slice(0, 40));
+
+  // A real notice: a deploy that fails.
+  got.length = 0;
+  const made = await api('POST', `/projects/${P.id}/services`, { image: 'servify-acc-push.invalid/no-such-image:1', name: 'push-fail', protocol: 'none', startCommand: 'sleep 1d' });
+  const svc = made.service;
+  const fail = await waitFor(async () => got.find((g) => g.path.startsWith(`/${topic}`)), 120_000, 'deploy.failed push');
+  const p2 = fail ? JSON.parse((await decryptWebPush(fail.body, k1.ecdh, k1.auth)).plaintext.toString()) : null;
+  check('a failed deploy reaches the phone with what to open (project, service, names)', p2?.event === 'deploy.failed' && p2.level === 'error' && p2.serviceId === svc.id && p2.projectId === P.id && p2.serviceName === 'push-fail' && typeof p2.id === 'number', JSON.stringify(p2)?.slice(0, 300));
+  check('…marked urgent', fail?.headers.urgency === 'high');
+
+  // The inbox.
+  const inbox = await ph('GET', '/alerts?limit=10');
+  const row = inbox.alerts?.find((a) => a.id === p2?.id);
+  check('the inbox lists it newest first, with names', !!row && row.serviceName === 'push-fail' && row.projectName === P.name && inbox.alerts[0].id >= inbox.alerts[inbox.alerts.length - 1].id);
+  check('the phone sees its own test in the list', inbox.alerts.some((a) => a.id === t1.alertId && a.event === 'push.test'));
+  const ownerInbox = await api('GET', '/alerts?limit=50');
+  check('…nobody else does', !ownerInbox.alerts.some((a) => a.event === 'push.test'));
+  const { token: scoped } = await api('POST', '/tokens', { name: 'acc-push-scoped', scope: 'read', projects: [P.id] });
+  const otherP = await api('POST', '/projects', { name: `push-other-${Date.now().toString(36)}` });
+  projectsToDelete.push(otherP.id);
+  const { token: other } = await api('POST', '/tokens', { name: 'acc-push-other', scope: 'read', projects: [otherP.id] });
+  cleanups.push(async () => {
+    for (const t of await api('GET', '/tokens').catch(() => [])) if (t.name.startsWith('acc-push-')) await api('DELETE', `/tokens/${t.id}`).catch(() => {});
+  });
+  check('a token for this project sees the alert', ((await as(scoped)('GET', '/alerts')).alerts ?? []).some((a) => a.id === p2?.id));
+  check('a token for another project sees nothing (not even instance-wide alerts)', ((await as(other)('GET', '/alerts')).alerts ?? ['x']).length === 0);
+
+  // The 15-minute check with the alerts key.
+  const feed = async (since, key = alertsKey) => {
+    const res = await fetch(`${BASE}/api/push/feed${since === undefined ? '' : `?since=${since}`}`, { headers: key ? { 'x-servify-alerts-key': key } : {} });
+    return { status: res.status, ...(await res.json().catch(() => ({}))) };
+  };
+  check('the feed needs the alerts key', (await feed(0, null)).status === 401 && (await feed(0, 'sva_wrong')).status === 401);
+  const start = await feed();
+  check('without since: just where to start', start.status === 200 && start.alerts.length === 0 && start.latestId >= p2.id);
+  const f1 = await feed(p2.id - 1);
+  check('since an id: the alerts this phone follows, oldest first', f1.alerts?.[0]?.id === p2.id && f1.alerts[0].serviceId === svc.id, JSON.stringify(f1).slice(0, 200));
+  const noKeyLeak = await fetch(`${BASE}/api/projects`, { headers: { 'x-servify-alerts-key': alertsKey } });
+  check('the alerts key opens nothing else', noKeyLeak.status === 401);
+  await ph('PUT', '/push/device', { muted: true });
+  check('muted: nothing in the feed', (await feed(p2.id - 1)).alerts.length === 0);
+  await ph('PUT', '/push/device', { muted: false, events: ['backup.failed'] });
+  check('events not picked: nothing either', (await feed(p2.id - 1)).alerts.length === 0);
+  await ph('PUT', '/push/device', { events: off.defaultEvents });
+
+  // The dashboard view.
+  const devs = await api('GET', '/devices');
+  const d1 = devs.find((d) => d.id === one.device.id);
+  check('Signed-in devices shows the phone’s push mode and last delivery', d1?.push?.mode === 'push' && d1.push.health?.ok === true && d1.push.distributor === 'acc.fake.distributor', JSON.stringify(d1?.push));
+  got.length = 0;
+  const t2 = await api('POST', `/devices/${one.device.id}/push/test`);
+  check('the owner can send it a test from the dashboard', t2.sent === true && got.length === 1);
+  const pub = JSON.stringify([devs, await api('GET', '/activity?limit=100'), await ph('GET', '/push/device'), await api('GET', '/settings')]);
+  check('no endpoint, key or alerts key in the dashboard, activity or settings', !pub.includes(topic) && !pub.includes(k1.p256dh) && !pub.includes(alertsKey));
+  execSync(`sqlite3 ${JSON.stringify(join(DATA, 'servify.db'))} 'PRAGMA wal_checkpoint(TRUNCATE)' 2>/dev/null || true`);
+  const disk = readdirSync(DATA).filter((f) => f.startsWith('servify.db')).map((f) => readFileSync(join(DATA, f)));
+  check('the endpoint and keys are sealed on disk', disk.length > 0 && !disk.some((b) => b.includes(topic) || b.includes(k1.p256dh) || b.includes(alertsKey)));
+
+  // The push server says the subscription is gone.
+  answer = 410;
+  got.length = 0;
+  const t3 = await ph('POST', '/push/device/test');
+  const after = await ph('GET', '/push/device');
+  check('410: the endpoint is dropped, the phone falls back to the 15-minute check', t3.health?.ok === false && after.mode === 'poll' && !!after.dropped && /gone/.test(after.health?.problem ?? ''), JSON.stringify(after).slice(0, 300));
+  answer = 200;
+  got.length = 0;
+  const t4 = await ph('POST', '/push/device/test');
+  check('…and nothing is pushed to it any more (the test waits for the check)', t4.sent === false && got.length === 0 && (await feed(t4.alertId - 1)).alerts.some((a) => a.id === t4.alertId));
+  const again = await ph('PUT', '/push/device', { endpoint, p256dh: k1.p256dh, auth: k1.auth.toString('base64url'), distributor: 'acc.fake.distributor' });
+  check('registering again brings instant alerts back (and clears the old problem)', again.mode === 'push' && !again.dropped && again.health === null);
+
+  // A signed-out phone goes silent: push and feed.
+  const two = await signIn('acc-phone-2');
+  const k2 = keys();
+  const topic2 = `up${randomBytes(9).toString('hex')}`;
+  const reg2 = await as(two.token)('PUT', '/push/device', { endpoint: `http://127.0.0.1:${port}/${topic2}`, p256dh: k2.p256dh, auth: k2.auth.toString('base64url'), newAlertsKey: true });
+  await api('DELETE', `/devices/${two.device.id}`);
+  got.length = 0;
+  const d2 = await api('POST', `/services/${svc.id}/deploy`).catch((e) => ({ error: e.message }));
+  await waitFor(async () => got.some((g) => g.path.startsWith(`/${topic}`)), 120_000, 'second deploy.failed push');
+  await sleep(500);
+  check('signed out from the dashboard: no more pushes to that phone', got.some((g) => g.path.startsWith(`/${topic}`)) && !got.some((g) => g.path.startsWith(`/${topic2}`)), JSON.stringify(d2).slice(0, 120));
+  check('…and its alerts key stops working', (await feed(0, reg2.alertsKey)).status === 401);
+  const dis = await ph('DELETE', '/push/device');
+  check('turning alerts off on the phone forgets it', dis.mode === 'off' && (await feed(0)).status === 401);
+  await api('DELETE', `/services/${svc.id}?deleteVolumes=1&skipSafetyBackup=1`).catch(() => {});
+}
+
 async function main() {
   const settings = await api('GET', '/settings');
   const secret = settings.webhooks.secret;
@@ -1969,6 +2204,7 @@ async function main() {
   if (process.env.ONLY === 'mobileapp') return mobileAppChecks();
   if (process.env.ONLY === 'moveproject') return moveProjectChecks();
   if (process.env.ONLY === 'registry') return registryLoginChecks(P);
+  if (process.env.ONLY === 'push') return pushChecks(P);
 
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ secrets at rest');

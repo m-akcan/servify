@@ -9,6 +9,7 @@ import { projects as projectsTable, services as servicesTable } from './db.ts';
 import { config } from './config.ts';
 import { HttpError } from './util.ts';
 import { recordHealth, channelHealth, isFailing, SendError, scrub } from './notifyhealth.ts';
+import { recordAlert, pushAlert } from './push.ts';
 
 export type Notice = {
   event: NotifyEvent;
@@ -200,7 +201,7 @@ function warnOthers(failed: Channel, problem: string) {
   }
 }
 
-/** Send a notice to every enabled channel subscribed to its event. Never throws. */
+/** Send a notice to every enabled channel subscribed to its event (and to phones with push alerts). Never throws. */
 export function notify(n: Notice) {
   try {
     if (n.dedupeKey) {
@@ -211,6 +212,8 @@ export function notify(n: Notice) {
     for (const ch of getSettings().notifications.channels) {
       if (ch.enabled && ch.events.includes(n.event)) void deliver(ch, n);
     }
+    // The phones' alert inbox, and push alerts to the phones that follow this event (push.ts).
+    pushAlert(recordAlert(n));
   } catch (e) {
     console.error('[notify]', (e as Error).message);
   }
