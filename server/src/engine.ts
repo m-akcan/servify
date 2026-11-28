@@ -332,6 +332,8 @@ export async function createReplica(svc: Service, dep: Deployment, index: number
     if (dep.config.entrypoint?.length) spec.Entrypoint = dep.config.entrypoint;
     if (dep.config.cmd?.length) spec.Cmd = dep.config.cmd;
   }
+  if (dep.config.user) spec.User = dep.config.user;
+  if (dep.config.workdir) spec.WorkingDir = dep.config.workdir;
   const name = containerName(project, svc, dep, index);
   // A stale container with the same name (e.g. from a crash mid-create) must go first.
   await d.removeContainer(name, true).catch(() => {});

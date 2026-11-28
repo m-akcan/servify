@@ -570,6 +570,8 @@ export const updateServiceInput = z.object({
   startCommand: z.string().nullable().optional(),
   cmd: z.array(z.string()).nullable().optional().describe('Override only the image CMD (argv array). Ignored when startCommand is set.'),
   entrypoint: z.array(z.string()).nullable().optional().describe('Override only the image ENTRYPOINT (argv array).'),
+  user: z.string().max(100).nullable().optional().describe('Run as this user (uid[:gid] or name), like docker run --user. null = the image\'s.'),
+  workdir: z.string().max(500).nullable().optional().describe('Working directory inside the container, like docker run --workdir. null = the image\'s.'),
   buildCommand: z.string().nullable().optional(),
   buildArgs: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'build arg names are letters, digits and _'), z.string()).nullable().optional().describe('Docker build arguments; values may use ${VAR} from the service variables'),
   buildTarget: z.string().max(64).nullable().optional().describe('Multi-stage build target'),
@@ -789,6 +791,8 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
   if (patch.startCommand !== undefined) set('startCommand', patch.startCommand?.trim() || null, 'start command');
   if (patch.cmd !== undefined) set('cmd', patch.cmd?.length ? patch.cmd : null, 'command');
   if (patch.entrypoint !== undefined) set('entrypoint', patch.entrypoint?.length ? patch.entrypoint : null, 'entrypoint');
+  if (patch.user !== undefined) set('user', patch.user?.trim() || null, 'user');
+  if (patch.workdir !== undefined) set('workdir', patch.workdir?.trim() || null, 'working directory');
   if (patch.buildCommand !== undefined) set('buildCommand', patch.buildCommand?.trim() || null, 'build command');
   if (patch.buildArgs !== undefined) set('buildArgs', patch.buildArgs && Object.keys(patch.buildArgs).length ? patch.buildArgs : null, 'build arguments');
   if (patch.buildTarget !== undefined) set('buildTarget', patch.buildTarget?.trim() || null, 'build target');
@@ -1638,7 +1642,7 @@ export type ProjectSpec = {
 
 const SPEC_KEYS = [
   'name', 'icon', 'templateId', 'source', 'protocol', 'port', 'replicas', 'strategy', 'healthcheck', 'autoscale',
-  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'cluster', 'x', 'y',
+  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'cluster', 'x', 'y',
 ] as const;
 
 export function exportProject(projectId: string, opts: { secrets?: boolean } = {}): ProjectSpec {
@@ -1739,6 +1743,8 @@ export async function importProject(actor: Actor, spec: ProjectSpec, opts: { dep
       aliases: (raw.aliases ?? []).filter((a) => /^[a-z0-9]([a-z0-9_.-]*[a-z0-9])?$/.test(a)),
       cmd: raw.cmd ?? null,
       entrypoint: raw.entrypoint ?? null,
+      user: typeof raw.user === 'string' && raw.user.trim() ? raw.user.trim().slice(0, 100) : null,
+      workdir: typeof raw.workdir === 'string' && raw.workdir.trim().startsWith('/') ? raw.workdir.trim().slice(0, 500) : null,
       ports: portablePorts(actor, raw.ports, droppedMounts),
       // A copy starts a fresh cluster: replica 0 initialises as the primary.
       cluster: raw.cluster ? { ...raw.cluster, primary: 0 } : svc.cluster ?? null,
