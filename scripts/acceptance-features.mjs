@@ -2024,7 +2024,7 @@ async function spikeRuleChecks() {
       const now = (i + 1) * U;
       ring.push({ ...R.emptyMinute(now), ...gen(i) });
       if (ring.length > 30) ring.shift();
-      const evs = R.evaluate(st, { now, unitMs: U, name: 'asiyah', minutes: ring, baseline: o.baseline ?? base, cfg: { ...R.DEFAULT_SPIKE_CONFIG, ...(o.cfg ?? {}) }, crashed: o.crashed?.(i) ?? false });
+      const evs = R.evaluate(st, { now, unitMs: U, name: 'shop', minutes: ring, baseline: o.baseline ?? base, cfg: { ...R.DEFAULT_SPIKE_CONFIG, ...(o.cfg ?? {}) }, crashed: o.crashed?.(i) ?? false });
       for (const e of evs) events.push({ ...e, i });
     }
     const notices = events.filter((e) => e.notice).map((e) => ({ i: e.i, type: e.type, kind: e.spike.kind, ...e.notice }));
@@ -2036,7 +2036,7 @@ async function spikeRuleChecks() {
   let r = run(40, (i) => (i >= 10 && i < 20 ? { ...ok(60), s5: 24, paths5: { '/api/submit': 16, '/api/login': 8 } } : ok(60)), { baseline: { ...base, rate5: 0.002 } });
   const open = r.notices.find((n) => n.type === 'open');
   check('a spike: one alert, two minutes in', r.opens.length === 1 && open?.event === 'traffic.errors' && open.i === 11, JSON.stringify(r.notices.map((n) => [n.i, n.type, n.kind])));
-  check('…in plain words with numbers, the usual share and the paths', /^asiyah: \d+% of requests failed with 5xx in the last 5 minutes \(\d+ of \d+\), usually 0\.2% — top paths \/api\/submit \(\d+\), \/api\/login \(\d+\)/.test(open?.message ?? ''), open?.message);
+  check('…in plain words with numbers, the usual share and the paths', /^shop: \d+% of requests failed with 5xx in the last 5 minutes \(\d+ of \d+\), usually 0\.2% — top paths \/api\/submit \(\d+\), \/api\/login \(\d+\)/.test(open?.message ?? ''), open?.message);
   const rec = r.notices.find((n) => n.type === 'close');
   {
     // The spike's minutes never reach the usual figures (an outage must not become the norm).
@@ -2045,7 +2045,7 @@ async function spikeRuleChecks() {
     const counted = [];
     for (let i = 0; i < 40; i++) {
       ring.push({ ...R.emptyMinute((i + 1) * U), ...(i >= 10 && i < 20 ? { ...ok(60), s5: 24 } : ok(60)) });
-      R.evaluate(st, { now: (i + 1) * U, unitMs: U, name: 'asiyah', minutes: ring, baseline: { ...base, rate5: 0.002 }, cfg: R.DEFAULT_SPIKE_CONFIG });
+      R.evaluate(st, { now: (i + 1) * U, unitMs: U, name: 'shop', minutes: ring, baseline: { ...base, rate5: 0.002 }, cfg: R.DEFAULT_SPIKE_CONFIG });
       if (R.countsTowardUsual(st)) counted.push(i);
     }
     check('the spike’s minutes stay out of the usual figures', [...Array(10).keys()].every((i) => counted.includes(i)) && !counted.some((i) => i >= 10 && i < 20) && counted.includes(39), counted.join(','));
