@@ -847,7 +847,9 @@ async function tokenChecks(A) {
     const deps = await api('GET', `/services/${web.id}/deployments?limit=5`);
     const backup = await api('POST', `/services/${web.id}/backups`, {});
     await waitFor(async () => (await api('GET', `/services/${web.id}/backups`)).find((b) => b.id === backup.id)?.status !== 'running', 120_000, 'backup');
-    return { P, web, spare, dep: deps[0], prevDep: deps[1], backup };
+    // A stored log line (search across all logs: get_log_context takes a line id).
+    const logId = await waitFor(async () => (await api('GET', `/logs/search?services=${web.id}&limit=1`)).hits[0]?.id, 60_000, 'a stored log line');
+    return { P, web, spare, dep: deps[0], prevDep: deps[1], backup, logId };
   };
   const [FA, FB] = [await fixture(A), await fixture(B)];
   check('fixtures: two projects, each with a service, volumes, deployments and a backup', !!(FA.dep && FA.prevDep && FA.backup?.id && FB.dep && FB.backup?.id));
@@ -1094,6 +1096,8 @@ async function tokenChecks(A) {
       scale_service: { replicas: 1 }, set_variables: { variables: {} }, delete_variable: { key: 'PLAIN' }, exec_command: { command: 'true' }, rollback_service: { deploymentId: F.prevDep.id },
       create_environment: { name: 'x' }, set_previews: { enabled: false }, create_volume: { name: 'x' }, attach_volume: { mount_path: '/x' }, share_volume: { mount_path: '/x' }, unmount: { mount_path: '/x' },
       move_service: { server: 'local' }, move_service_to_project: { dry_run: true }, import_project: { spec: { servify: 1, name: 'x', services: [] } }, import_compose: { yaml: 'services: {}', dry_run: true }, create_project: { name: 'x' }, wait_for_deployment: { timeoutSec: 1 },
+      // A line in project A, so it is in reach of every token here (a line out of reach is checked in ONLY=logsearch).
+      get_log_context: { id: FA.logId },
     }[name];
     return { ...a, ...(extra ?? {}) };
   };
