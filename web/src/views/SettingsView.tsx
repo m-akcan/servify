@@ -8,6 +8,7 @@ import { Icon, BrandMark, type IconName } from '../components/Icon.tsx';
 import { timeAgo } from '../lib/format.ts';
 import { SignInCards } from './SecuritySignIn.tsx';
 import { ReclaimSpace } from './Reclaim.tsx';
+import { TrafficAlertsCard, type TrafficAlertSettings } from '../components/TrafficAlerts.tsx';
 
 // ───────────────────────────── types ─────────────────────────────
 
@@ -25,6 +26,9 @@ const EVENTS = [
   ['image.update', 'Image update available'],
   ['servify.update', 'Servify updated (or an update failed)'],
   ['auth.failed', 'Repeated failed sign-ins'],
+  ['traffic.errors', 'A service suddenly fails many requests'],
+  ['traffic.slow', 'A service suddenly gets slow'],
+  ['traffic.recovered', 'Traffic back to normal'],
 ] as const;
 type EventKey = (typeof EVENTS)[number][0];
 
@@ -53,6 +57,7 @@ type Settings = {
   backups: { destinations: Destination[] };
   webhooks: { secret: string };
   alerts: Alerts;
+  trafficAlerts: TrafficAlertSettings;
   disk: DiskSettings;
 };
 type DiskSettings = { warnPct: number | null; warnGb: number | null; protectPct: number | null; protectGb: number | null; autoClean: boolean | null };
@@ -732,7 +737,7 @@ function Notifications({ settings, reload, health, reloadHealth }: { settings: S
         title="Notification channels"
         desc="Get told when deploys fail, services go down, cron jobs or backups fail — wherever you already look."
         right={
-          <Button variant="primary" size="sm" icon="plus" onClick={() => setEditing({ name: 'Slack', type: 'slack', enabled: true, events: ['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'cert.failed', 'server.usage'] })}>
+          <Button variant="primary" size="sm" icon="plus" onClick={() => setEditing({ name: 'Slack', type: 'slack', enabled: true, events: ['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'cert.failed', 'server.usage', 'traffic.errors', 'traffic.slow', 'traffic.recovered'] })}>
             Add channel
           </Button>
         }
@@ -749,7 +754,7 @@ function Notifications({ settings, reload, health, reloadHealth }: { settings: S
         {channels.length === 0 ? (
           <div className="channel-picker">
             {(Object.keys(CHANNEL_META) as ChannelType[]).map((t) => (
-              <button key={t} className="channel-tile" onClick={() => setEditing({ name: CHANNEL_META[t].label, type: t, enabled: true, events: ['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'cert.failed', 'server.usage'] })}>
+              <button key={t} className="channel-tile" onClick={() => setEditing({ name: CHANNEL_META[t].label, type: t, enabled: true, events: ['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'cert.failed', 'server.usage', 'traffic.errors', 'traffic.slow', 'traffic.recovered'] })}>
                 <ChannelIcon type={t} size={22} />
                 <span>{CHANNEL_META[t].label}</span>
               </button>
@@ -797,6 +802,7 @@ function Notifications({ settings, reload, health, reloadHealth }: { settings: S
         )}
       </Card>
       <UsageAlerts alerts={settings.alerts} reload={reload} />
+      {settings.trafficAlerts && <TrafficAlertsCard value={settings.trafficAlerts} reload={reload} />}
       <FailureReminders hours={settings.alerts.failureRemindHours ?? 24} reload={reload} />
       <LowDisk disk={settings.disk} reload={reload} />
       {deliveries.length > 0 && (

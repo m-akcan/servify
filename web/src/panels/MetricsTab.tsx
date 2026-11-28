@@ -4,6 +4,7 @@ import { api } from '../lib/api.ts';
 import { Chart } from '../components/Chart.tsx';
 import { Segmented } from '../components/ui.tsx';
 import { num } from '../lib/format.ts';
+import { ServiceTrafficAlerts, useServiceAlerts, spikeBands } from '../components/TrafficAlerts.tsx';
 
 function downsample(points: ServiceMetricsPoint[], max = 180): ServiceMetricsPoint[] {
   if (points.length <= max) return points;
@@ -37,6 +38,8 @@ export function MetricsTab({ service: s }: { service: ServiceView }) {
 
   const times = points.map((p) => p.t);
   const css = (v: string) => `var(${v})`;
+  const [alerts, reloadAlerts] = useServiceAlerts(s.id);
+  const bands = spikeBands(alerts?.spikes, times[0] ?? Date.now());
   const totalReq = points.reduce((a, p) => a + p.rps, 0) * (Number(range) / Math.max(1, points.length));
 
   return (
@@ -58,6 +61,7 @@ export function MetricsTab({ service: s }: { service: ServiceView }) {
           ]}
         />
       </div>
+      {s.protocol === 'http' && <ServiceTrafficAlerts service={s} data={alerts} reload={reloadAlerts} />}
       {s.protocol !== 'none' && (
         <>
           <section className="card chart-card">
@@ -74,6 +78,7 @@ export function MetricsTab({ service: s }: { service: ServiceView }) {
                 { key: 'err', label: 'errors/s', color: css('--err'), values: points.map((p) => p.errors), fill: false },
               ]}
               format={(v) => num(v)}
+              bands={bands.filter((b) => b.tone === 'err')}
             />
           </section>
           <section className="card chart-card">
@@ -88,6 +93,7 @@ export function MetricsTab({ service: s }: { service: ServiceView }) {
               ]}
               format={(v) => (v < 10 ? v.toFixed(1) : v.toFixed(0))}
               unit="ms"
+              bands={bands.filter((b) => b.tone === 'warn')}
             />
           </section>
         </>

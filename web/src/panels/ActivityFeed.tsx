@@ -7,6 +7,8 @@ import { Segmented } from '../components/ui.tsx';
 import type { ActivityEntry } from '../lib/types.ts';
 
 const actionIcon = (a: string): any => {
+  if (a === 'traffic.recovered') return 'check';
+  if (a.startsWith('traffic.')) return 'pulse';
   if (a.startsWith('deployment.failed')) return 'alert';
   if (a.startsWith('deployment.active')) return 'check';
   if (a.startsWith('deployment')) return 'rocket';
@@ -22,7 +24,7 @@ const actionIcon = (a: string): any => {
   return 'dot';
 };
 
-const tone = (e: ActivityEntry) => (e.action.includes('failed') || e.action.includes('crash') ? 'err' : e.action.includes('active') ? 'ok' : e.actorType === 'agent' ? 'signal' : 'idle');
+const tone = (e: ActivityEntry) => (e.action.includes('failed') || e.action.includes('crash') || e.action === 'traffic.errors' || e.action === 'traffic.slow' ? 'err' : e.action.includes('active') || e.action === 'traffic.recovered' ? 'ok' : e.actorType === 'agent' ? 'signal' : 'idle');
 
 export function ActivityFeed({ open, onClose }: { open: boolean; onClose: () => void }) {
   const activity = useStore((s) => s.activity);

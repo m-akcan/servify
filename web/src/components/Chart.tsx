@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import { useMeasure } from '../motion/hooks.ts';
 import { clock } from '../lib/format.ts';
 
+/** A shaded time span behind the lines (error-spike markers). */
+export type Band = { from: number; to: number; tone: 'err' | 'warn'; label?: string };
 export type Series = { key: string; label: string; color: string; values: number[]; fill?: boolean; dashed?: boolean };
 
 function niceMax(v: number) {
@@ -13,7 +15,7 @@ function niceMax(v: number) {
 }
 
 /** Hand-rolled SVG time-series chart with hover crosshair. */
-export function Chart({ times, series, height = 140, format = (v: number) => v.toFixed(1), unit = '', step = false }: { times: number[]; series: Series[]; height?: number; format?: (v: number) => string; unit?: string; step?: boolean }) {
+export function Chart({ times, series, height = 140, format = (v: number) => v.toFixed(1), unit = '', step = false, bands }: { times: number[]; series: Series[]; height?: number; format?: (v: number) => string; unit?: string; step?: boolean; bands?: Band[] }) {
   const [wrapRef, { width }] = useMeasure<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -29,6 +31,19 @@ export function Chart({ times, series, height = 140, format = (v: number) => v.t
   const max = niceMax(Math.max(0.0001, ...series.flatMap((s) => s.values)) * 1.08);
   const x = (i: number) => padL + (n <= 1 ? 0 : (i / (n - 1)) * (W - padL - padR));
   const y = (v: number) => padT + (1 - v / max) * (H - padT - padB);
+  /** x of a time between samples (clamped to the chart). */
+  const xAt = (t: number) => {
+    if (n < 2 || t <= times[0]) return x(0);
+    if (t >= times[n - 1]) return x(n - 1);
+    let lo = 0;
+    let hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] <= t) lo = mid;
+      else hi = mid;
+    }
+    return x(lo + (t - times[lo]) / Math.max(1, times[hi] - times[lo]));
+  };
 
   const paths = useMemo(
     () =>
@@ -69,6 +84,14 @@ export function Chart({ times, series, height = 140, format = (v: number) => v.t
               </linearGradient>
             ))}
           </defs>
+          {n > 1 &&
+            bands
+              ?.filter((b) => b.to >= times[0] && b.from <= times[n - 1])
+              .map((b, i) => (
+                <rect key={`b${i}`} className={`chart-band ${b.tone}`} x={xAt(b.from)} y={padT} width={Math.max(2, xAt(b.to) - xAt(b.from))} height={H - padT - padB}>
+                  {b.label && <title>{b.label}</title>}
+                </rect>
+              ))}
           {ticks.map((t, i) => (
             <g key={i}>
               <line x1={padL} x2={W - padR} y1={y(t)} y2={y(t)} className="chart-grid" />
