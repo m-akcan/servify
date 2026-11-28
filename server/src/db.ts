@@ -43,6 +43,13 @@ for (const col of ['created_at', 'seen_at', 'reauth_at']) {
     // already there
   }
 }
+// Log lines: the level read from the text when stored (0 none, 1 warn, 2 error) for "search across all logs". Rows
+// written before (or by an older version) have NULL: the search reads their level from the text instead.
+try {
+  db.exec('ALTER TABLE logs ADD COLUMN level INTEGER');
+} catch {
+  // already there
+}
 db.exec(`CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, credential_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at INTEGER NOT NULL);`);
 // Error-spike alerts (spikes.ts): hourly per-service request figures (the "usual" rates) and the spikes themselves.
 // Added in 0.5; older versions never read them.

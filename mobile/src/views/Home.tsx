@@ -100,6 +100,9 @@ export function Home() {
             <button className="icon-btn" onClick={() => nav.push({ name: 'alerts' })} aria-label="Alerts">
               <Icon name="bell" size={20} />
             </button>
+            <button className="icon-btn" onClick={() => nav.push({ name: 'logs' })} aria-label="Search logs">
+              <Icon name="search" size={20} />
+            </button>
             <button className="icon-btn" onClick={() => nav.push({ name: 'traffic' })} aria-label="Traffic">
               <Icon name="pulse" size={20} />
             </button>

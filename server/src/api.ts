@@ -9,6 +9,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { matchedRoutes } from 'hono/route';
 import { ZodError } from 'zod';
 import * as ops from './ops.ts';
+import * as logsearch from './logsearch.ts';
 import { bus, recordActivity } from './events.ts';
 import {
   SESSION_COOKIE,
@@ -991,6 +992,70 @@ api.get('/services/:id/logs/stream', (c) => {
     clearInterval(ping);
     stop();
   });
+});
+
+// ───────────────────────────── search across all logs ─────────────────────────────
+
+/** The filters shared by search, its live stream and the MCP tool, from query params. */
+function logSearchQuery(c: Context<Env>): logsearch.SearchQuery {
+  const list = (k: string) => (c.req.query(k) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const stream = c.req.query('stream') || undefined;
+  if (stream && stream !== 'stdout' && stream !== 'stderr') throw new HttpError(400, 'stream must be stdout or stderr');
+  const levels = list('level');
+  if (levels.some((l) => l !== 'error' && l !== 'warn')) throw new HttpError(400, 'level must be error, warn or both (error,warn)');
+  return {
+    q: c.req.query('q') ?? '',
+    regex: /^(1|true|yes)$/i.test(c.req.query('regex') ?? ''),
+    services: logsearch.searchScope(c.get('principal'), { projects: list('projects'), services: list('services') }),
+    stream: stream as 'stdout' | 'stderr' | undefined,
+    levels: levels as logsearch.Level[],
+    since: timeParam(c.req.query('since'), 'since'),
+    until: timeParam(c.req.query('until'), 'until'),
+  };
+}
+api.get('/logs/search', async (c) => {
+  const before = c.req.query('before');
+  return c.json(await logsearch.searchLogs(logSearchQuery(c), { before: before ? Number(before) : undefined, limit: Number(c.req.query('limit') ?? 100) || 100 }));
+});
+api.get('/logs/search/stream', (c) => {
+  const query = logSearchQuery(c);
+  const p = c.get('principal');
+  return streamSSE(c, async (stream) => {
+    const sig = abortSignal(stream);
+    const queue: logsearch.Hit[] = [];
+    let flushTimer: NodeJS.Timeout | null = null;
+    const flush = () => {
+      flushTimer = null;
+      if (!queue.length) return;
+      // A flood (a query that matches everything) is cut to the newest lines rather than buffered without end.
+      const batch = queue.splice(0, queue.length).slice(-500);
+      void stream.writeSSE({ event: 'hits', data: JSON.stringify(batch) });
+    };
+    const stop = logsearch.followSearch(query, (sid) => inReach(p, logsearch.projectOfService(sid)), (h) => {
+      queue.push(h);
+      if (!flushTimer) flushTimer = setTimeout(flush, 150);
+    });
+    await stream.writeSSE({ event: 'ready', data: '' });
+    const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }), 15000);
+    await sig.done;
+    clearInterval(ping);
+    if (flushTimer) clearTimeout(flushTimer);
+    stop();
+  });
+});
+api.get('/logs/context', (c) => {
+  const p = c.get('principal');
+  const num = (k: string) => (c.req.query(k) ? Number(c.req.query(k)) : undefined);
+  const id = num('id');
+  const service = c.req.query('service');
+  if (id == null && !(service && num('ts') != null)) throw new HttpError(400, 'id, or service and ts, is required');
+  return c.json(
+    logsearch.logContext(
+      { id, serviceId: service ? ops.getServiceOrThrow(service).id : undefined, ts: num('ts'), stream: c.req.query('stream') || undefined, replica: num('replica'), text: c.req.query('text')?.slice(0, 8200) },
+      { before: num('before'), after: num('after') },
+      (sid) => inReach(p, logsearch.projectOfService(sid)),
+    ),
+  );
 });
 
 // ───────────────────────────── deployments ─────────────────────────────

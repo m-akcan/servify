@@ -102,6 +102,11 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /uptime/incidents': { level: 'read', filtered: true },
   // The alert inbox: only alerts about projects in reach (instance-wide ones for tokens without a project list).
   'GET /alerts': { level: 'read', filtered: true },
+  // Search across all logs: only services in reach are searched; a named project or service out of reach is "not found".
+  'GET /logs/search': { level: 'read', filtered: true },
+  'GET /logs/search/stream': { level: 'read', filtered: true },
+  // Context around a hit: the handler checks the line's service is in reach (out of reach reads like missing).
+  'GET /logs/context': { level: 'read', filtered: true, query: { service: 'service' } },
   // Static or public: the template catalog and the local CA certificate.
   'GET /templates': { level: 'read', filtered: true },
   'GET /certs/local-ca.pem': { level: 'read', filtered: true },
@@ -291,6 +296,10 @@ export const TOOL_POLICIES: Record<string, Policy> = {
   get_service: { level: 'read', params: svc },
   list_deployments: { level: 'read', params: svc },
   get_service_logs: { level: 'read', params: svc },
+  // Across services: only what is in reach is searched (named projects/services out of reach read as not found).
+  search_logs: { level: 'read', filtered: true },
+  // By a hit id: the handler checks the line's service is in reach (out of reach reads like missing).
+  get_log_context: { level: 'read', filtered: true },
   get_access_log: { level: 'read', params: svc },
   get_access_summary: { level: 'read', params: svc },
   get_metrics: { level: 'read', params: svc },

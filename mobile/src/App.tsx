@@ -17,6 +17,7 @@ import { Traffic } from './views/Traffic.tsx';
 import { Uptime } from './views/Uptime.tsx';
 import { Alerts } from './views/Alerts.tsx';
 import { syncPush, forgetPush, collectLaunchTarget, peekLaunchTarget, takeLaunchTargetFor, onLaunchTarget, onPushEvent } from './lib/push.ts';
+import { LogSearch } from './views/LogSearch.tsx';
 import { UpdateBanner } from './views/UpdateBanner.tsx';
 import { resetOffer } from './lib/appupdate.ts';
 import type { ServerEvent } from '../../server/src/types.ts';
@@ -406,6 +407,7 @@ function SignedIn({
           {top.name === 'traffic' && <Traffic />}
           {top.name === 'uptime' && <Uptime />}
           {top.name === 'alerts' && <Alerts />}
+          {top.name === 'logs' && <LogSearch />}
           {top.name === 'settings' && (
             <Settings
               onSwitch={onSwitch}

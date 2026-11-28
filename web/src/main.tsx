@@ -6,6 +6,7 @@ import './styles/canvas.css';
 import './styles/app.css';
 import './styles/features.css';
 import './styles/uptime.css';
+import './styles/logsearch.css';
 import { App } from './App.tsx';
 import { applyTheme } from './lib/theme.ts';
 

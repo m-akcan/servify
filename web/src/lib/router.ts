@@ -7,6 +7,7 @@ export type Route =
   | { name: 'servers' }
   | { name: 'traffic' }
   | { name: 'uptime'; monitor?: string }
+  | { name: 'logs' }
   | { name: 'settings'; section?: string };
 
 function parse(path: string): Route {
@@ -16,6 +17,7 @@ function parse(path: string): Route {
   if (parts[0] === 'servers') return { name: 'servers' };
   if (parts[0] === 'traffic') return { name: 'traffic' };
   if (parts[0] === 'uptime') return { name: 'uptime', monitor: parts[1] };
+  if (parts[0] === 'logs') return { name: 'logs' };
   if (parts[0] === 'settings') return { name: 'settings', section: parts[1] };
   return { name: 'home' };
 }

@@ -19,6 +19,7 @@ import { switchover, clusterStatus } from './pgcluster.ts';
 import { planMove, moveServiceToProject } from './moveproject.ts';
 import { listServers } from './nodes.ts';
 import { queryAccessLog, accessSummary } from './accesslog.ts';
+import { searchLogs, searchScope, logContext, projectOfService } from './logsearch.ts';
 import { TOOL_POLICIES, type TargetKind } from './policy.ts';
 import { diskState, diskSummary, fmt } from './diskguard.ts';
 import { checkCall, inReach, reachIds, isScoped } from './scopes.ts';
@@ -350,6 +351,68 @@ export function buildMcpServer(principal: Principal): McpServer {
     wrap(async ({ service, tail, search, since_minutes, deployment_id }: { service: string; tail?: number; search?: string; since_minutes?: number; deployment_id?: string }) => {
       const lines = await ops.serviceLogs(service, { tail: tail ?? 100, search, since: since_minutes ? Date.now() - since_minutes * 60_000 : undefined, deploymentId: deployment_id });
       return lines.map((l) => `[#${l.replica}] ${new Date(l.ts).toISOString()} ${l.text}`).join('\n') || '(no logs)';
+    }),
+  );
+
+  tool(
+    'search_logs',
+    {
+      description:
+        'Search the runtime logs of every service at once (kept for 7 days), newest first. Words must all appear (any order, case-insensitive); "quoted text" must appear as written; regex: true takes a JavaScript regular expression instead. Level is read from the text (error: error/fatal/panic/exception/failed…; warn: warn/warning). If done is false, call again with before = next for older matches. Use get_log_context with a hit id for the lines around it.',
+      inputSchema: {
+        q: z.string().max(500).optional().describe('Search text; empty = newest lines'),
+        regex: z.boolean().optional(),
+        projects: z.array(z.string()).max(50).optional().describe('Project ids or slugs (default: all you can reach)'),
+        services: z.array(z.string()).max(100).optional().describe('Service ids, slugs or "project/service"'),
+        level: z.array(z.enum(['error', 'warn'])).optional(),
+        stream: z.enum(['stdout', 'stderr']).optional(),
+        since: z.string().optional().describe('ISO time or epoch ms'),
+        until: z.string().optional().describe('ISO time or epoch ms'),
+        since_minutes: z.number().min(1).max(10080).optional().describe('Only lines from the last N minutes'),
+        limit: z.number().int().min(1).max(200).optional().describe('Default 50'),
+        before: z.number().int().optional().describe('`next` from the previous call'),
+      },
+    },
+    wrap(async (a: { q?: string; regex?: boolean; projects?: string[]; services?: string[]; level?: ('error' | 'warn')[]; stream?: 'stdout' | 'stderr'; since?: string; until?: string; since_minutes?: number; limit?: number; before?: number }) => {
+      const time = (v: string | undefined, name: string) => {
+        if (!v) return undefined;
+        const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v);
+        if (!Number.isFinite(n)) throw new Error(`${name} must be epoch milliseconds or an ISO date`);
+        return n;
+      };
+      const r = await searchLogs(
+        {
+          q: a.q,
+          regex: a.regex,
+          services: searchScope(principal, { projects: a.projects, services: a.services }),
+          levels: a.level,
+          stream: a.stream,
+          since: a.since_minutes ? Date.now() - a.since_minutes * 60_000 : time(a.since, 'since'),
+          until: time(a.until, 'until'),
+        },
+        { before: a.before, limit: a.limit ?? 50, budgetMs: 1500 },
+      );
+      // Bounded: long lines are cut so a page stays readable.
+      const lines = r.hits.map((h) => `${h.id} ${new Date(h.ts).toISOString()} ${h.projectName}/${h.serviceSlug || h.serviceName} #${h.replica} ${h.stream}${h.level ? ` ${h.level}` : ''}: ${h.text.length > 500 ? `${h.text.slice(0, 500)}…` : h.text}`);
+      const tail = r.done ? '(end: no older matches)' : `(more may be older: before=${r.next}${r.searchedTo ? `, searched back to ${new Date(r.searchedTo).toISOString()}` : ''})`;
+      return `${r.hits.length} hit(s), format "<id> <time> <project>/<service> #<replica> <stream> [level]: <text>"\n${lines.join('\n')}${lines.length ? '\n' : ''}${tail}`;
+    }),
+  );
+
+  tool(
+    'get_log_context',
+    {
+      description: 'The log lines of the same service just before and after one search_logs hit (by its id).',
+      inputSchema: {
+        id: z.number().int().describe('Hit id from search_logs'),
+        before: z.number().int().min(0).max(100).optional().describe('Default 10'),
+        after: z.number().int().min(0).max(100).optional().describe('Default 10'),
+      },
+    },
+    wrap(async ({ id, before, after }: { id: number; before?: number; after?: number }) => {
+      const r = logContext({ id }, { before, after }, (sid) => inReach(principal, projectOfService(sid)));
+      const fmtLine = (l: { id: number; ts: number; replica: number; text: string }, mark = ' ') => `${mark} ${new Date(l.ts).toISOString()} #${l.replica} ${l.text}`;
+      return [`${r.serviceName}:`, ...r.before.map((l) => fmtLine(l)), fmtLine(r.line, '>'), ...r.after.map((l) => fmtLine(l))].join('\n');
     }),
   );
 
