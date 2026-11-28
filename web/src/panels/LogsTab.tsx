@@ -28,12 +28,15 @@ export function LogsTab({ service: s }: { service: ServiceView }) {
   const [history, setHistory] = useState<{ label: string } | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const liveLines = useRef<(LogLine & { key: number })[]>([]);
+  /** A history view is up: the live stream's backlog must not replace it. */
+  const showingHistory = useRef(false);
 
   const loadHistory = async (params: Record<string, string>, label: string) => {
     try {
       const qs = new URLSearchParams({ tail: '2000', ...params }).toString();
       const arr = await api.get<LogLine[]>(`/services/${s.id}/logs?${qs}`);
       if (!history) liveLines.current = lines;
+      showingHistory.current = true;
       setHistory({ label });
       setPaused(true);
       setLines(arr.map((l) => ({ ...l, key: k.current++ })));
@@ -42,6 +45,7 @@ export function LogsTab({ service: s }: { service: ServiceView }) {
     }
   };
   const backToLive = () => {
+    showingHistory.current = false;
     setHistory(null);
     setLines(liveLines.current);
     setPaused(false);
@@ -77,7 +81,11 @@ export function LogsTab({ service: s }: { service: ServiceView }) {
     const stop = sse(
       `/services/${s.id}/logs/stream?tail=400`,
       {
-        backlog: (arr: LogLine[]) => setLines(arr.map((l) => ({ ...l, key: k.current++ }))),
+        backlog: (arr: LogLine[]) => {
+          const mapped = arr.map((l) => ({ ...l, key: k.current++ }));
+          if (showingHistory.current) liveLines.current = mapped;
+          else setLines(mapped);
+        },
         lines: (arr: LogLine[]) => {
           const mapped = arr.map((l) => ({ ...l, key: k.current++ }));
           if (pausedRef.current) {

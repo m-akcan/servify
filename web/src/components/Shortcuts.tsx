@@ -11,7 +11,8 @@ export function Shortcuts() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const isHelp = e.key === '?' || (e.key === '/' && e.shiftKey);
+      // "?" only: on some layouts "/" itself needs Shift, and "/" is the log search.
+      const isHelp = e.key === '?';
       if (!isHelp || (e.target as HTMLElement).closest('input, textarea, [contenteditable]')) return;
       setOpen((v) => !v);
     };

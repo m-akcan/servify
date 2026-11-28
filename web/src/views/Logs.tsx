@@ -96,7 +96,7 @@ function save(key: string, v: unknown) {
 let focusOnMount = false;
 if (typeof window !== 'undefined')
   window.addEventListener('keydown', (e) => {
-    if (e.key !== '/' || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || location.pathname === '/logs') return;
+    if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || location.pathname === '/logs') return;
     if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
     e.preventDefault();
     focusOnMount = true;
@@ -136,7 +136,7 @@ export function LogsView() {
       inputRef.current?.focus();
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== '/' || e.shiftKey || e.metaKey || e.ctrlKey || (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return;
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return;
       e.preventDefault();
       inputRef.current?.focus();
       inputRef.current?.select();

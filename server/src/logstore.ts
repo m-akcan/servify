@@ -67,7 +67,8 @@ export function idSpan(): { lo: number | null; hi: number | null } {
   return { lo, hi };
 }
 
-function initSearchIndex() {
+/** Create (or drop) the search index. Only the running server does this (startLogCollector), never a CLI command or selftest. */
+export function initSearchIndex() {
   const off = /^(0|off|false|no)$/i.test(process.env.SERVIFY_LOG_SEARCH_INDEX ?? '');
   const exists = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'logs_fts'").get();
   if (off) {
@@ -89,7 +90,7 @@ function initSearchIndex() {
     } else {
       gaps = JSON.parse(kv.get(GAPS_KEY) ?? '[]') as Gap[];
       // Lines stored by an older Servify since (it does not index): a new gap above the newest indexed line.
-      const top = Math.max((db.prepare('SELECT MAX(rowid) AS m FROM logs_fts').get() as { m: number | null }).m ?? 0, ...gaps.map((g) => g[1]));
+      const top = Math.max((db.prepare('SELECT rowid AS m FROM logs_fts ORDER BY rowid DESC LIMIT 1').get() as { m: number } | undefined)?.m ?? 0, ...gaps.map((g) => g[1]));
       if (span.hi != null && span.hi > top) gaps.push([top + 1, span.hi]);
       // Gone through retention (or older versions deleting lines): no need to index what is not there.
       if (span.lo != null) gaps = gaps.filter((g) => g[1] >= span.lo!).map(([a, b]) => [Math.max(a, span.lo!), b] as Gap);
@@ -113,8 +114,6 @@ function initSearchIndex() {
     console.warn(`[logs] no search index (${(e as Error).message}); searches scan the stored lines`);
   }
 }
-initSearchIndex();
-
 /** Is the search index on, and which id ranges does it not cover yet? */
 export function searchIndexState(): { on: boolean; gaps: Gap[] } {
   return { on: !!fts, gaps: fts ? gaps.map((g) => [...g] as Gap) : [] };
@@ -162,16 +161,15 @@ function deleteIds(ids: number[]): number {
     db.exec('BEGIN');
     try {
       n += Number(del.run(chunk).changes);
-      if (fts) {
-        fts.del.run(chunk);
-        fts.reset.run();
-      }
+      fts?.del.run(chunk);
       db.exec('COMMIT');
     } catch (e) {
       try {
         db.exec('ROLLBACK');
       } catch {}
       throw e;
+    } finally {
+      fts?.reset.run();
     }
   }
   return n;
@@ -211,7 +209,19 @@ export function flushLogs() {
   try {
     for (const l of batch) {
       const r = insert.run(l.serviceId, l.deploymentId, l.cid, l.replica, l.ts, l.stream, l.text, levelOf(l.text));
-      fts?.insert.run(r.lastInsertRowid, l.text);
+      if (fts) {
+        try {
+          fts.insert.run(r.lastInsertRowid, l.text);
+        } catch (e) {
+          // The index must never cost a stored line: stop indexing (searches scan instead); the next start
+          // finds the unindexed lines and indexes them in the background.
+          console.error('[logs] search index write failed, searching without it until the next start:', (e as Error).message);
+          try {
+            fts.reset.run();
+          } catch {}
+          fts = null;
+        }
+      }
     }
     fts?.reset.run();
     db.exec('COMMIT');
@@ -329,6 +339,7 @@ function retention() {
 }
 
 export function startLogCollector() {
+  initSearchIndex();
   setInterval(flushLogs, 500);
   setInterval(sync, 5000);
   setInterval(retention, 3600_000);

@@ -400,6 +400,8 @@ export async function searchLogs(query: SearchQuery, opts: { before?: number; li
     while (hi >= seg.lo) {
       const lo = Math.max(seg.lo, hi - win + 1);
       const need = limit - hits.length;
+      // A regex decides after SQL: fetch a good batch per round so a common literal that rarely matches doesn't crawl.
+      const take = c.re ? Math.max(need, 2000) : need;
       let rows: Row[];
       let capped = false; // SQL stopped at its LIMIT: the rest of this window is still to do
       if (seg.indexed) {
@@ -410,8 +412,8 @@ export async function searchLogs(query: SearchQuery, opts: { before?: number; li
           .prepare(
             `SELECT ${COLS} FROM logs_fts f JOIN logs l ON l.id = f.rowid WHERE logs_fts MATCH ? AND f.rowid >= ? AND f.rowid <= ?${extra}${short.map(() => " AND l.text LIKE ? ESCAPE '\\'").join('')} ORDER BY f.rowid DESC LIMIT ?`,
           )
-          .all(match, lo, hi, ...params, ...short.map(likeArg), need) as Row[];
-        capped = rows.length === need;
+          .all(match, lo, hi, ...params, ...short.map(likeArg), take) as Row[];
+        capped = rows.length === take;
       } else {
         usedScan = true;
         rows = db
@@ -422,7 +424,8 @@ export async function searchLogs(query: SearchQuery, opts: { before?: number; li
       // Lines of services deleted since (until retention removes them) are left out.
       let kept = rows.filter((r) => (query.services || names.has(r.service_id)) && plainMatch(c, r.service_id, r.stream, r.text, r.level));
       if (c.re && kept.length) {
-        const ix = regexMatches(c.re, kept.map((r) => r.text), Math.max(250, deadline - performance.now()));
+        // A fixed, short allowance per batch: a runaway pattern costs at most this, not the whole budget.
+        const ix = regexMatches(c.re, kept.map((r) => r.text), 250);
         kept = ix.map((i) => kept[i]);
       }
       for (const r of kept) {
