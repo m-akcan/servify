@@ -25,6 +25,8 @@ export type StatusPageEntry = {
 };
 
 export type StatusPageConfig = {
+  /** sp_…: stable, used in the API. */
+  id: string;
   enabled: boolean;
   title: string;
   /** Served on its own domain through the router (Let's Encrypt or the local CA, like service domains). */
@@ -36,38 +38,66 @@ export type StatusPageConfig = {
   monitors: StatusPageEntry[];
 };
 
-const KEY = 'uptime.statusPage';
-export const DEFAULT_STATUS_PAGE: StatusPageConfig = { enabled: false, title: 'Status', domain: null, path: null, showErrors: false, monitors: [] };
+/** Several status pages (e.g. one per product). 0.5.0 kept a single page under KEY_OLD: it becomes the first one. */
+const KEY = 'uptime.statusPages';
+const KEY_OLD = 'uptime.statusPage';
+export const DEFAULT_STATUS_PAGE: Omit<StatusPageConfig, 'id'> = { enabled: false, title: 'Status', domain: null, path: null, showErrors: false, monitors: [] };
 
-let cache: StatusPageConfig | null = null;
+let cache: StatusPageConfig[] | null = null;
 
-export function statusPageConfig(): StatusPageConfig {
+export const newStatusPageId = () => `sp_${randomBytes(6).toString('hex')}`;
+
+export function statusPages(): StatusPageConfig[] {
   if (cache) return cache;
+  let list: StatusPageConfig[] = [];
   const raw = kv.get(KEY);
-  let v: StatusPageConfig = DEFAULT_STATUS_PAGE;
   if (raw) {
     try {
-      v = { ...DEFAULT_STATUS_PAGE, ...JSON.parse(raw) };
+      const v = JSON.parse(raw);
+      if (Array.isArray(v)) list = v.map((p) => ({ ...DEFAULT_STATUS_PAGE, ...p }));
     } catch {}
+  } else {
+    const old = kv.get(KEY_OLD);
+    if (old) {
+      try {
+        const v = { ...DEFAULT_STATUS_PAGE, ...JSON.parse(old) };
+        if (v.enabled || v.domain || v.path || v.monitors?.length) list = [{ ...v, id: newStatusPageId() }];
+      } catch {}
+    }
+    kv.set(KEY, JSON.stringify(list));
   }
-  return (cache = v);
+  return (cache = list);
 }
 
-export function storeStatusPageConfig(v: StatusPageConfig) {
-  kv.set(KEY, JSON.stringify(v));
-  cache = v;
+export function storeStatusPages(list: StatusPageConfig[]) {
+  kv.set(KEY, JSON.stringify(list));
+  cache = list;
 }
 
-/** The status page's own domain while the page is on, else null. */
-export function statusDomain(): string | null {
-  const c = statusPageConfig();
-  return c.enabled && c.domain ? c.domain : null;
+export const statusPageById = (id: string) => statusPages().find((p) => p.id === id) ?? null;
+
+/** Domains of the status pages that are on (the router serves them, certificates cover them). */
+export function statusDomains(): string[] {
+  return statusPages()
+    .filter((p) => p.enabled && p.domain)
+    .map((p) => p.domain!);
 }
 
-/** Is this request path (with query) the status page's path on the dashboard, or below it? */
-export function statusPathMatch(url: string | undefined): boolean {
-  const c = statusPageConfig();
-  if (!c.enabled || !c.path || !url) return false;
+/** The status page that is on and owns this host, if any. */
+export function statusPageForDomain(host: string): StatusPageConfig | null {
+  const h = host.toLowerCase();
+  return statusPages().find((p) => p.enabled && p.domain === h) ?? null;
+}
+
+/** The status page that is on and whose dashboard path this request path (with query) is, or is below. */
+export function statusPageForPath(url: string | undefined): StatusPageConfig | null {
+  if (!url) return null;
   const path = url.split('?')[0];
-  return path === c.path || path.startsWith(`${c.path}/`);
+  return statusPages().find((p) => p.enabled && p.path && (path === p.path || path.startsWith(`${p.path}/`))) ?? null;
+}
+
+/** Does any status page (on or off) claim this domain? Services and the dashboard may not take it. */
+export function isStatusPageDomain(host: string): boolean {
+  const h = host.toLowerCase();
+  return statusPages().some((p) => p.domain === h);
 }

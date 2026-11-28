@@ -5,7 +5,7 @@
  * it). Never URLs, hosts, addresses, ports, service or monitor ids. Monitors not on the page answer exactly like
  * unknown ones. The data is a snapshot refreshed at most every 30 s, so visitors never cost more than that.
  */
-import { statusPageConfig } from './uptimeshared.ts';
+import { statusPageById, type StatusPageConfig } from './uptimeshared.ts';
 import { getMonitor, summarize, listIncidents } from './uptime.ts';
 import { humanDuration, type DayBar } from './uptimemath.ts';
 
@@ -14,15 +14,16 @@ type PublicMonitor = { id: string; name: string; status: PublicState; uptime: { 
 type PublicIncident = { monitor: string; name: string; startedAt: string; endedAt: string | null; durationSeconds: number; error?: string | null };
 export type PublicStatus = { title: string; status: 'up' | 'degraded' | 'down' | 'unknown'; updatedAt: string; monitors: PublicMonitor[]; incidents: PublicIncident[] };
 
-let snap: { at: number; key: string; data: PublicStatus } | null = null;
+/** Per page: a snapshot refreshed at most every 30 s. */
+const snaps = new Map<string, { at: number; key: string; data: PublicStatus }>();
 
 function publicState(s: string): PublicState {
   return s === 'up' || s === 'down' || s === 'maintenance' ? s : s === 'paused' || s === 'off' ? 'paused' : 'unknown';
 }
 
-export function statusSnapshot(): PublicStatus {
-  const c = statusPageConfig();
+export function statusSnapshot(c: StatusPageConfig): PublicStatus {
   const key = JSON.stringify(c);
+  const snap = snaps.get(c.id);
   if (snap && snap.key === key && Date.now() - snap.at < 30_000) return snap.data;
   const monitors: PublicMonitor[] = [];
   const incidents: PublicIncident[] = [];
@@ -53,7 +54,8 @@ export function statusSnapshot(): PublicStatus {
   const states = monitors.map((m) => m.status);
   const status = !states.length ? 'unknown' : states.every((s) => s === 'down') ? 'down' : states.includes('down') ? 'degraded' : states.some((s) => s === 'up' || s === 'maintenance') ? 'up' : 'unknown';
   const data: PublicStatus = { title: c.title, status, updatedAt: new Date().toISOString(), monitors, incidents: incidents.slice(0, 30) };
-  snap = { at: Date.now(), key, data };
+  snaps.set(c.id, { at: Date.now(), key, data });
+  if (snaps.size > 50) for (const id of [...snaps.keys()]) if (!statusPageById(id)) snaps.delete(id);
   return data;
 }
 
@@ -132,9 +134,9 @@ const notFound = (): StatusResponse => ({ status: 404, headers: { ...COMMON, 'co
  * Answer a status page request. `via`: 'domain' (the status domain: the page is at /) or 'path' (the dashboard path).
  * Null when the page is off or the path isn't the page's (the caller goes on as it would without a status page).
  */
-export function statusResponse(via: 'domain' | 'path', url: string, method = 'GET'): StatusResponse | null {
-  const c = statusPageConfig();
-  if (!c.enabled) return null;
+export function statusResponse(pageId: string, via: 'domain' | 'path', url: string, method = 'GET'): StatusResponse | null {
+  const c = statusPageById(pageId);
+  if (!c || !c.enabled) return null;
   let path = url.split('?')[0];
   if (via === 'path') {
     if (!c.path || !(path === c.path || path.startsWith(`${c.path}/`))) return null;
@@ -143,14 +145,14 @@ export function statusResponse(via: 'domain' | 'path', url: string, method = 'GE
   if (method !== 'GET' && method !== 'HEAD') return { status: 405, headers: { ...COMMON, allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8' }, body: 'Only GET' };
   if (path === '/' || path === '' || path === '/index.html') {
     // A CSP that allows nothing but the inline styles: the page runs no script at all.
-    return { status: 200, headers: { ...COMMON, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=30', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'" }, body: renderHtml(statusSnapshot()) };
+    return { status: 200, headers: { ...COMMON, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=30', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'" }, body: renderHtml(statusSnapshot(c)) };
   }
   if (path === '/status.json') {
-    return { status: 200, headers: { ...COMMON, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=30', 'access-control-allow-origin': '*' }, body: JSON.stringify(statusSnapshot()) };
+    return { status: 200, headers: { ...COMMON, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=30', 'access-control-allow-origin': '*' }, body: JSON.stringify(statusSnapshot(c)) };
   }
   const b = /^\/badge\/([a-z0-9]{1,40})\.svg$/.exec(path);
   if (b) {
-    const m = statusSnapshot().monitors.find((x) => x.id === b[1]);
+    const m = statusSnapshot(c).monitors.find((x) => x.id === b[1]);
     if (!m) return notFound();
     return { status: 200, headers: { ...COMMON, 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=60', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }, body: renderBadge(m) };
   }

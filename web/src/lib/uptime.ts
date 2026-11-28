@@ -60,6 +60,7 @@ export type MonitorDetail = {
 };
 
 export type StatusPage = {
+  id: string;
   enabled: boolean;
   title: string;
   domain: string | null;

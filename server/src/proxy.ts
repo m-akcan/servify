@@ -21,7 +21,7 @@ import { challengeResponse, hasPublicCert, sniCallback, defaultContextOptions } 
 import { getSettings } from './settings.ts';
 import { recordAccess } from './accesslog.ts';
 import { noteRequest, type RouterTag } from './spikes.ts';
-import { isProbe, PROBE_HEADER, statusDomain, statusPathMatch } from './uptimeshared.ts';
+import { isProbe, PROBE_HEADER, statusPageForDomain, statusPageForPath } from './uptimeshared.ts';
 import { compiledFor, cachedAccess, httpGate, ipGate, hookGate, hookFailed, compileRules, matches, normalizeIp, isPrivateIp, noteUntrustedProxy, parseRule, type Denial, type IpMatcher, type CompiledAccess } from './access.ts';
 
 type Upstream = ReturnType<typeof upstreamsFor>[number];
@@ -366,8 +366,9 @@ function handleDashboard(req: http.IncomingMessage, res: http.ServerResponse, pr
     res.writeHead(308, { location: `https://${host}${port}${req.url ?? '/'}`, 'content-length': '0' });
     return res.end();
   }
-  // The public status page at its path (Uptime → Status page): answered here, open to anyone like a service domain.
-  if ((req.method === 'GET' || req.method === 'HEAD') && statusPathMatch(req.url)) return serveStatus(req, res, 'path');
+  // A public status page at its path (Uptime → Status pages): answered here, open to anyone like a service domain.
+  const spPath = req.method === 'GET' || req.method === 'HEAD' ? statusPageForPath(req.url) : null;
+  if (spPath) return serveStatus(req, res, 'path', spPath.id);
   const d = dashboardDenied(req);
   if (d) return deny(req, res, d);
   const headers: http.OutgoingHttpHeaders = {};
@@ -491,10 +492,10 @@ function handleHook(req: http.IncomingMessage, res: http.ServerResponse) {
 }
 
 /** The public status page (statuspage.ts, loaded on first use). */
-function serveStatus(req: http.IncomingMessage, res: http.ServerResponse, via: 'domain' | 'path') {
+function serveStatus(req: http.IncomingMessage, res: http.ServerResponse, via: 'domain' | 'path', pageId: string) {
   void import('./statuspage.ts')
     .then((m) => {
-      const r = m.statusResponse(via, req.url ?? '/', req.method) ?? { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'Not found' };
+      const r = m.statusResponse(pageId, via, req.url ?? '/', req.method) ?? { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'Not found' };
       req.resume();
       res.writeHead(r.status, { ...r.headers, 'content-length': String(Buffer.byteLength(r.body)) });
       res.end(req.method === 'HEAD' ? undefined : r.body);
@@ -527,8 +528,8 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     res.writeHead(308, { location: `https://${hostOnly(req.headers.host)}${port}${req.url ?? '/'}` });
     return res.end();
   }
-  const sd = statusDomain();
-  if (sd && !isChallenge && hostOnly(req.headers.host) === sd) return serveStatus(req, res, 'domain');
+  const spDomain = isChallenge ? null : statusPageForDomain(hostOnly(req.headers.host));
+  if (spDomain) return serveStatus(req, res, 'domain', spDomain.id);
   const svc = lookup(req.headers.host);
   const clientIp = req.socket.remoteAddress ?? '';
   if (!svc) return unavailable(res, null, req.headers.host ?? '');

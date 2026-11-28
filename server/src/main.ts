@@ -35,6 +35,7 @@ import { startAccessLog, flushAccessLog, pruneAccessLog } from './accesslog.ts';
 import { startEnvironments } from './envs.ts';
 import { startUptime, pruneUptime } from './uptime.ts';
 import { statusResponse } from './statuspage.ts';
+import { statusPageForPath } from './uptimeshared.ts';
 import { acquireLock } from './lock.ts';
 import { settleUpdate, uncountUpdateAttempt } from './updater.ts';
 
@@ -112,10 +113,13 @@ async function main() {
   app.post('/api/hooks/deploy/:id/:token', (c) => hookReply(c, hookIp(c), handleDeployHook(c.req.param('id'), c.req.param('token'))));
   app.route('/api', api);
 
-  // The public status page at its path on the dashboard (Uptime → Status page): no sign-in, built from public data only.
+  // Public status pages at their paths on the dashboard (Uptime → Status pages): no sign-in, built from public data only.
   app.use('*', async (c, next) => {
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return next();
-    const r = statusResponse('path', new URL(c.req.url).pathname, c.req.method);
+    const pathname = new URL(c.req.url).pathname;
+    const page = statusPageForPath(pathname);
+    if (!page) return next();
+    const r = statusResponse(page.id, 'path', pathname, c.req.method);
     if (!r) return next();
     return new Response(c.req.method === 'HEAD' ? null : r.body, { status: r.status, headers: r.headers });
   });

@@ -87,7 +87,13 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'DELETE /uptime/monitors/:id': { level: 'write' },
   'POST /uptime/monitors/:id/check': { level: 'write' },
   'GET /uptime/status-page': { level: 'read' },
-  'PUT /uptime/status-page': { level: 'owner', ownerMessage: 'only the owner can publish the status page' },
+  // Status pages: publishing is a write (agents may set them up); tokens limited to some projects can't (pages are instance-wide).
+  'PUT /uptime/status-page': { level: 'write' },
+  'GET /uptime/status-pages': { level: 'read', filtered: true },
+  'GET /uptime/status-pages/:id': { level: 'read', filtered: true },
+  'POST /uptime/status-pages': { level: 'write' },
+  'PATCH /uptime/status-pages/:id': { level: 'write' },
+  'DELETE /uptime/status-pages/:id': { level: 'write' },
 
   // Lists that return only what the token reaches.
   'GET /projects': { level: 'read', filtered: true },
@@ -300,6 +306,16 @@ export const TOOL_POLICIES: Record<string, Policy> = {
   search_logs: { level: 'read', filtered: true },
   // By a hit id: the handler checks the line's service is in reach (out of reach reads like missing).
   get_log_context: { level: 'read', filtered: true },
+  // Uptime checks and status pages: reads are filtered by reach; changes need a write token for all projects (no targets to scope).
+  list_uptime_checks: { level: 'read', filtered: true },
+  add_uptime_check: { level: 'write' },
+  update_uptime_check: { level: 'write' },
+  remove_uptime_check: { level: 'write' },
+  run_uptime_check: { level: 'write' },
+  list_status_pages: { level: 'read', filtered: true },
+  create_status_page: { level: 'write' },
+  update_status_page: { level: 'write' },
+  delete_status_page: { level: 'write' },
   get_access_log: { level: 'read', params: svc },
   get_access_summary: { level: 'read', params: svc },
   get_metrics: { level: 'read', params: svc },

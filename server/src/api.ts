@@ -780,6 +780,15 @@ api.delete('/uptime/monitors/:id', (c) => {
 api.post('/uptime/monitors/:id/check', async (c) => c.json(await uptime.checkNow(c.req.param('id'))));
 api.get('/uptime/status-page', (c) => c.json(uptime.statusPageSettings()));
 api.put('/uptime/status-page', async (c) => c.json(await uptime.updateStatusPage(actor(c), await jsonBody(c))));
+// Several status pages (e.g. one per product). The single-page routes above act on the first one.
+api.get('/uptime/status-pages', (c) => c.json(uptime.listStatusPages(reachIds(c.get('principal')))));
+api.get('/uptime/status-pages/:id', (c) => c.json(uptime.getStatusPage(c.req.param('id'), reachIds(c.get('principal')))));
+api.post('/uptime/status-pages', async (c) => c.json(await uptime.createStatusPage(actor(c), await jsonBody(c)), 201));
+api.patch('/uptime/status-pages/:id', async (c) => c.json(await uptime.updateStatusPageById(actor(c), c.req.param('id'), await jsonBody(c))));
+api.delete('/uptime/status-pages/:id', (c) => {
+  uptime.deleteStatusPage(actor(c), c.req.param('id'));
+  return c.json({ ok: true });
+});
 api.get('/services/:id/uptime', (c) => c.json(uptime.serviceUptime(ops.getServiceOrThrow(c.req.param('id')).id)));
 api.get('/services/:id/volumes/:name/download', async (c) => {
   noSecrets(c, 'download volume data');

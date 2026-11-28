@@ -125,9 +125,9 @@ export function UptimeView({ monitorId }: { monitorId?: string }) {
               Servify opens every public domain of your services, and any address you add, every minute — through the real internet address, so DNS, your router and certificates are part of the check. Two failures in a row count as down, and you get one notification when it goes down and one when it’s back.
             </p>
           </div>
-          {system?.actor.type === 'user' && (
+          {canWrite && (
             <Button icon="globe" onClick={() => setStatusOpen(true)}>
-              Status page
+              Status pages
             </Button>
           )}
           {canWrite && (
@@ -160,13 +160,13 @@ export function UptimeView({ monitorId }: { monitorId?: string }) {
         ) : (
           <>
             {auto.length > 0 && <MonitorList title="Service domains" hint="One check per public domain, made automatically. Turn one off in its settings." monitors={auto} />}
-            {custom.length > 0 && <MonitorList title="Your checks" hint="URLs and TCP ports you added." monitors={custom} />}
+            {custom.length > 0 && <MonitorList title="Your checks" hint="Any URL or TCP port you added — also sites that Servify doesn't host." monitors={custom} />}
           </>
         )}
         <p className="faint uptime-foot">Every check is kept for 7 days and hourly summaries for 90 days. Checks are paused while a service is stopped or asleep, and failures during its deploys count as maintenance, not downtime.</p>
       </div>
       <MonitorEditor open={!!editing} monitor={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => reload()} />
-      <StatusPageEditor open={statusOpen} onClose={() => setStatusOpen(false)} monitors={monitors} />
+      <StatusPages open={statusOpen} onClose={() => setStatusOpen(false)} monitors={monitors} />
     </div>
   );
 }
@@ -594,34 +594,119 @@ function MonitorEditor({ open, monitor, onClose, onSaved }: { open: boolean; mon
   );
 }
 
-// ───────────────────────────── status page ─────────────────────────────
+// ───────────────────────────── status pages ─────────────────────────────
 
-function StatusPageEditor({ open, onClose, monitors }: { open: boolean; onClose: () => void; monitors: MonitorWithSummary[] }) {
-  const [sp, setSp] = useState<StatusPage | null>(null);
+const pageUrls = (sp: StatusPage, httpsPort?: number) => [sp.domain ? `https://${sp.domain}${httpsPort && httpsPort !== 443 ? `:${httpsPort}` : ''}/` : null, sp.path ? `${location.origin}${sp.path}` : null].filter(Boolean) as string[];
+
+/** Every status page (e.g. one per product), each with its own domain and/or path and its own checks. */
+function StatusPages({ open, onClose, monitors }: { open: boolean; onClose: () => void; monitors: MonitorWithSummary[] }) {
+  const [pages, setPages] = useState<StatusPage[] | null>(null);
+  const [editing, setEditing] = useState<StatusPage | 'new' | null>(null);
+  const system = useStore((s) => s.system);
+  const load = () =>
+    api
+      .get<StatusPage[]>('/uptime/status-pages')
+      .then(setPages)
+      .catch((e) => toastError(e));
+  useEffect(() => {
+    if (open) void load();
+  }, [open]);
+  const remove = async (sp: StatusPage) => {
+    if (!(await confirmDialog({ title: `Delete the status page “${sp.title}”?`, body: 'Its address stops answering. The checks themselves stay.', confirm: 'Delete', danger: true }))) return;
+    try {
+      await api.del(`/uptime/status-pages/${encodeURIComponent(sp.id)}`);
+      toast({ title: 'Status page deleted', tone: 'ok' });
+      void load();
+    } catch (e) {
+      toastError(e, 'Could not delete the status page');
+    }
+  };
+  if (editing) return <StatusPageEditor open={open} page={editing === 'new' ? null : editing} monitors={monitors} onBack={() => (setEditing(null), void load())} onClose={onClose} />;
+  return (
+    <Modal open={open} onClose={onClose} width={640}>
+      <div className="uptime-form">
+        <div className="row" style={{ gap: 12 }}>
+          <div className="grow">
+            <h2 className="h2">Public status pages</h2>
+            <div className="faint" style={{ fontSize: 12, marginTop: 2 }}>
+              Pages anyone can open without signing in — for example one per product, each on its own domain or path, with the checks you choose under public names.
+            </div>
+          </div>
+          <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
+            New page
+          </Button>
+        </div>
+        {pages === null ? (
+          <div className="faint">Loading…</div>
+        ) : pages.length === 0 ? (
+          <div className="sp-empty faint">No status pages yet. Make one from any of your checks — including addresses Servify doesn't host.</div>
+        ) : (
+          <div className="sp-list">
+            {pages.map((sp) => {
+              const urls = pageUrls(sp, system?.proxy.httpsPort);
+              return (
+                <div key={sp.id} className="sp-row">
+                  <div className="grow" style={{ minWidth: 0 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <b className="truncate">{sp.title}</b>
+                      <Badge tone={sp.enabled ? 'ok' : 'idle'}>{sp.enabled ? 'published' : 'off'}</Badge>
+                    </div>
+                    <div className="faint truncate" style={{ fontSize: 12 }}>
+                      {sp.monitors.length} check{sp.monitors.length === 1 ? '' : 's'}
+                      {urls.length ? ' · ' : ''}
+                      {urls.map((u, i) => (
+                        <span key={u}>
+                          {i > 0 && ' · '}
+                          {sp.enabled ? (
+                            <a className="mono" href={u} target="_blank" rel="noreferrer">
+                              {u.replace(/^https?:\/\//, '')}
+                            </a>
+                          ) : (
+                            <span className="mono">{u.replace(/^https?:\/\//, '')}</span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <Button size="sm" onClick={() => setEditing(sp)}>
+                    Edit
+                  </Button>
+                  <Button size="sm" variant="ghost" icon="trash" aria-label={`Delete ${sp.title}`} onClick={() => void remove(sp)} />
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <div className="faint" style={{ fontSize: 12 }}>
+          Agents with a write token can set these up too (MCP tools <span className="mono">create_status_page</span>, <span className="mono">add_uptime_check</span>…).
+        </div>
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <Button variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function StatusPageEditor({ open, page, onBack, onClose, monitors }: { open: boolean; page: StatusPage | null; onBack: () => void; onClose: () => void; monitors: MonitorWithSummary[] }) {
+  const [sp, setSp] = useState<StatusPage>(page ?? { id: '', enabled: false, title: 'Status', domain: null, path: null, showErrors: false, monitors: [] });
   const [busy, setBusy] = useState(false);
   const system = useStore((s) => s.system);
-  useEffect(() => {
-    if (!open) return;
-    api
-      .get<StatusPage>('/uptime/status-page')
-      .then(setSp)
-      .catch((e) => toastError(e));
-  }, [open]);
-  if (!sp) return <Modal open={open} onClose={onClose} width={620}><div style={{ padding: 24 }} className="faint">Loading…</div></Modal>;
   const chosen = new Map(sp.monitors.map((e) => [e.monitorId, e]));
   const toggle = (m: MonitorWithSummary, on: boolean) =>
     setSp({ ...sp, monitors: on ? [...sp.monitors, { monitorId: m.id, name: m.auto && m.domain ? m.domain : m.name, publicId: '' }] : sp.monitors.filter((e) => e.monitorId !== m.id) });
   const rename = (id: string, name: string) => setSp({ ...sp, monitors: sp.monitors.map((e) => (e.monitorId === id ? { ...e, name } : e)) });
-  const httpsPort = system?.proxy.httpsPort;
-  const domainUrl = sp.domain ? `https://${sp.domain}${httpsPort && httpsPort !== 443 ? `:${httpsPort}` : ''}/` : null;
-  const pathUrl = sp.path ? `${location.origin}${sp.path}` : null;
+  const urls = pageUrls(sp, system?.proxy.httpsPort);
 
   const save = async () => {
     setBusy(true);
+    const body = { enabled: sp.enabled, title: sp.title, domain: sp.domain || null, path: sp.path || null, showErrors: sp.showErrors, monitors: sp.monitors.map((e) => ({ monitorId: e.monitorId, name: e.name })) };
     try {
-      const r = await api.put<StatusPage>('/uptime/status-page', { enabled: sp.enabled, title: sp.title, domain: sp.domain || null, path: sp.path || null, showErrors: sp.showErrors, monitors: sp.monitors.map((e) => ({ monitorId: e.monitorId, name: e.name })) });
+      const r = sp.id ? await api.patch<StatusPage>(`/uptime/status-pages/${encodeURIComponent(sp.id)}`, body) : await api.post<StatusPage>('/uptime/status-pages', body);
       setSp(r);
-      toast({ title: r.enabled ? 'Status page published' : 'Status page saved (off)', tone: 'ok' });
+      toast({ title: r.enabled ? `“${r.title}” published` : `“${r.title}” saved (off)`, tone: 'ok' });
     } catch (e) {
       toastError(e, 'Could not save the status page');
     } finally {
@@ -633,16 +718,19 @@ function StatusPageEditor({ open, onClose, monitors }: { open: boolean; onClose:
     <Modal open={open} onClose={onClose} width={640}>
       <div className="uptime-form">
         <div className="row" style={{ gap: 12 }}>
+          <button className="btn btn-ghost btn-sm" onClick={onBack} aria-label="All status pages">
+            <Icon name="chevronLeft" size={15} />
+          </button>
           <div className="grow">
-            <h2 className="h2">Public status page</h2>
+            <h2 className="h2">{sp.id ? sp.title : 'New status page'}</h2>
             <div className="faint" style={{ fontSize: 12, marginTop: 2 }}>
-              Anyone can open it, without signing in. It shows only the names you choose, whether each is up, 90 days of bars and past incidents — never addresses, ports or error details unless you allow them.
+              It shows only the names you choose, whether each is up, 90 days of bars and past incidents — never addresses, ports or error details unless you allow them.
             </div>
           </div>
-          <Switch checked={sp.enabled} onChange={(v) => setSp({ ...sp, enabled: v })} label="Publish the status page" />
+          <Switch checked={sp.enabled} onChange={(v) => setSp({ ...sp, enabled: v })} label="Publish this status page" />
         </div>
         <Field label="Title">
-          <input className="input" value={sp.title} onChange={(e) => setSp({ ...sp, title: e.target.value })} maxLength={80} />
+          <input className="input" value={sp.title} onChange={(e) => setSp({ ...sp, title: e.target.value })} maxLength={80} placeholder="Example status" />
         </Field>
         <div className="uptime-form-row">
           <Field label="Its own domain" hint="Point the name at this machine like a service domain; Servify gets a certificate for it (Let's Encrypt, or the local CA for local names).">
@@ -664,7 +752,7 @@ function StatusPageEditor({ open, onClose, monitors }: { open: boolean; onClose:
             On the page
           </div>
           <div className="uptime-pick">
-            {monitors.length === 0 && <div className="faint">No checks yet.</div>}
+            {monitors.length === 0 && <div className="faint">No checks yet. Add one first — any URL or TCP port, also outside Servify.</div>}
             {monitors.map((m) => {
               const e = chosen.get(m.id);
               return (
@@ -683,15 +771,15 @@ function StatusPageEditor({ open, onClose, monitors }: { open: boolean; onClose:
             Give each one a public name: the check's own name is often an internal address.
           </div>
         </div>
-        {sp.enabled && (domainUrl || pathUrl) && (
+        {sp.id && sp.enabled && urls.length > 0 && (
           <div className="uptime-links">
-            {[domainUrl, pathUrl].filter(Boolean).map((u) => (
-              <div key={u!} className="row" style={{ gap: 6 }}>
+            {urls.map((u) => (
+              <div key={u} className="row" style={{ gap: 6 }}>
                 <Icon name="external" size={13} />
-                <a className="mono truncate grow" href={u!} target="_blank" rel="noreferrer">
+                <a className="mono truncate grow" href={u} target="_blank" rel="noreferrer">
                   {u}
                 </a>
-                <CopyButton text={u!} />
+                <CopyButton text={u} />
               </div>
             ))}
             <div className="faint" style={{ fontSize: 12 }}>
@@ -701,11 +789,11 @@ function StatusPageEditor({ open, onClose, monitors }: { open: boolean; onClose:
           </div>
         )}
         <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-          <Button variant="ghost" onClick={onClose}>
-            Close
+          <Button variant="ghost" onClick={onBack}>
+            Back
           </Button>
           <Button variant="primary" loading={busy} onClick={() => void save()}>
-            Save
+            {sp.id ? 'Save' : 'Create'}
           </Button>
         </div>
       </div>

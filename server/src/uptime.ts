@@ -26,7 +26,7 @@ import { isLocalHost } from './certs.ts';
 import { persistPaused } from './diskguard.ts';
 import { config } from './config.ts';
 import { HttpError, id, shortId } from './util.ts';
-import { PROBE_HEADER, PROBE_KEY, statusPageConfig, storeStatusPageConfig, type StatusPageConfig } from './uptimeshared.ts';
+import { PROBE_HEADER, PROBE_KEY, statusPages, storeStatusPages, newStatusPageId, isStatusPageDomain, DEFAULT_STATUS_PAGE, type StatusPageConfig } from './uptimeshared.ts';
 import { UP, DOWN, MAINT, uptimePct, percentile, average, parseStatusRanges, statusMatches, describeRanges, dailyBars, humanDuration, type DayBar } from './uptimemath.ts';
 import type { Service } from './types.ts';
 
@@ -140,9 +140,9 @@ function remove(id: string) {
   db.prepare('DELETE FROM uptime_checks WHERE monitor_id = ?').run(id);
   db.prepare('DELETE FROM uptime_hourly WHERE monitor_id = ?').run(id);
   db.prepare('DELETE FROM uptime_incidents WHERE monitor_id = ?').run(id);
-  // Off the status page too.
-  const sp = statusPageConfig();
-  if (sp.monitors.some((e) => e.monitorId === id)) storeStatusPageConfig({ ...sp, monitors: sp.monitors.filter((e) => e.monitorId !== id) });
+  // Off every status page too.
+  const pages = statusPages();
+  if (pages.some((p) => p.monitors.some((e) => e.monitorId === id))) storeStatusPages(pages.map((p) => ({ ...p, monitors: p.monitors.filter((e) => e.monitorId !== id) })));
 }
 
 export function allMonitors(): Monitor[] {
@@ -990,19 +990,38 @@ const statusSchema = z.object({
   monitors: z.array(z.object({ monitorId: z.string(), name: z.string().trim().min(1).max(80) })).max(100).optional(),
 });
 
-export function statusPageSettings() {
-  load();
-  const c = statusPageConfig();
-  return { ...c, monitors: c.monitors.filter((e) => monitors.has(e.monitorId)) };
+/** What a token sees of a page: tokens limited to some projects see only the checks they reach on it. */
+function pageView(p: StatusPageConfig, reach: Set<string> | null): StatusPageConfig {
+  return {
+    ...p,
+    monitors: p.monitors.filter((e) => {
+      const m = monitors.get(e.monitorId);
+      return !!m && (!reach || (!!m.projectId && reach.has(m.projectId)));
+    }),
+  };
 }
 
-/** Domains the status page may not take: anything already routed, and the dashboard's own. Imported lazily (cycle-free). */
-async function checkStatusDomain(raw: string | null | undefined): Promise<string | null> {
+export function listStatusPages(reach: Set<string> | null = null): StatusPageConfig[] {
+  load();
+  return statusPages().map((p) => pageView(p, reach));
+}
+
+export function getStatusPage(pageId: string, reach: Set<string> | null = null): StatusPageConfig {
+  load();
+  const p = statusPages().find((x) => x.id === pageId);
+  if (!p) throw new HttpError(404, 'status page not found');
+  return pageView(p, reach);
+}
+
+/** Domains a status page may not take: anything already routed, the dashboard's own, another page's. Imported lazily (cycle-free). */
+async function checkStatusDomain(raw: string | null | undefined, selfId: string | null): Promise<string | null> {
   const v = (raw ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:].*$/, '').replace(/\.$/, '');
   if (!v) return null;
   if (!HOST_NAME.test(v) || !v.includes('.')) throw new HttpError(400, `not a host name: ${raw}`);
   const { getSettings } = await import('./settings.ts');
   if (getSettings().dashboardDomain === v) throw new HttpError(409, `${v} is the dashboard's domain: pick another name, or show the status page at a path on the dashboard`);
+  const other = statusPages().find((p) => p.id !== selfId && p.domain === v);
+  if (other) throw new HttpError(409, `${v} is already the domain of the status page "${other.title}"`);
   const projects = new Map(projectsTable.all().map((p) => [p.id, p]));
   for (const svc of servicesTable.all()) {
     const p = projects.get(svc.projectId);
@@ -1011,32 +1030,33 @@ async function checkStatusDomain(raw: string | null | undefined): Promise<string
   return v;
 }
 
-function checkStatusPath(raw: string | null | undefined): string | null {
+function checkStatusPath(raw: string | null | undefined, selfId: string | null): string | null {
   const v = (raw ?? '').trim().toLowerCase().replace(/\/+$/, '');
   if (!v) return null;
   const p = v.startsWith('/') ? v : `/${v}`;
   if (!/^\/[a-z0-9][a-z0-9-]{0,39}$/.test(p)) throw new HttpError(400, 'the path must be one word of letters, digits and dashes, like /status');
   if (RESERVED_PATHS.has(p.slice(1))) throw new HttpError(409, `${p} is used by the dashboard itself: pick another path`);
+  const other = statusPages().find((x) => x.id !== selfId && x.path === p);
+  if (other) throw new HttpError(409, `${p} is already the path of the status page "${other.title}"`);
   return p;
 }
 
-export async function updateStatusPage(actor: Actor, raw: unknown): Promise<StatusPageConfig> {
-  load();
+async function applyStatusPage(cur: StatusPageConfig, raw: unknown, isNew: boolean): Promise<StatusPageConfig> {
   const parsed = statusSchema.safeParse(raw ?? {});
   if (!parsed.success) throw new HttpError(400, parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; '));
   const b = parsed.data;
-  const cur = statusPageConfig();
+  const self = isNew ? null : cur.id;
   const next: StatusPageConfig = { ...cur };
   if (b.enabled !== undefined) next.enabled = b.enabled;
   if (b.title !== undefined) next.title = b.title;
   if (b.showErrors !== undefined) next.showErrors = b.showErrors;
-  if (b.domain !== undefined) next.domain = await checkStatusDomain(b.domain);
-  if (b.path !== undefined) next.path = checkStatusPath(b.path);
+  if (b.domain !== undefined) next.domain = await checkStatusDomain(b.domain, self);
+  if (b.path !== undefined) next.path = checkStatusPath(b.path, self);
   if (b.monitors !== undefined) {
     const seen = new Set<string>();
     next.monitors = b.monitors.map((e) => {
       if (!monitors.has(e.monitorId)) throw new HttpError(404, `monitor not found: ${e.monitorId}`);
-      if (seen.has(e.monitorId)) throw new HttpError(400, 'a check can be on the page once');
+      if (seen.has(e.monitorId)) throw new HttpError(400, 'a check can be on a page once');
       seen.add(e.monitorId);
       // Keep its public id across edits (badges people embedded keep working).
       const publicId = cur.monitors.find((x) => x.monitorId === e.monitorId)?.publicId ?? shortId(10);
@@ -1044,15 +1064,54 @@ export async function updateStatusPage(actor: Actor, raw: unknown): Promise<Stat
     });
   }
   if (next.enabled && !next.domain && !next.path) throw new HttpError(400, 'choose a domain or a path for the status page (or both)');
-  storeStatusPageConfig(next);
-  // The router and certificates pick up the domain (they listen for settings changes).
-  bus.publish({ type: 'settings.updated' });
-  recordActivity(actor, 'uptime.statuspage', next.enabled ? `Status page on (${[next.domain, next.path].filter(Boolean).join(' and ')}, ${next.monitors.length} check${next.monitors.length === 1 ? '' : 's'})` : 'Status page off');
   return next;
 }
 
-/** Is this domain the status page's? (ops.ts refuses it for services.) */
+function storeAndAnnounce(actor: Actor, list: StatusPageConfig[], what: string) {
+  storeStatusPages(list);
+  // The router and certificates pick up domains (they listen for settings changes).
+  bus.publish({ type: 'settings.updated' });
+  recordActivity(actor, 'uptime.statuspage', what);
+}
+
+const pageWhere = (p: StatusPageConfig) => [p.domain, p.path].filter(Boolean).join(' and ') || 'no address yet';
+
+export async function createStatusPage(actor: Actor, raw: unknown): Promise<StatusPageConfig> {
+  load();
+  if (statusPages().length >= 20) throw new HttpError(400, 'at most 20 status pages');
+  const page = await applyStatusPage({ ...DEFAULT_STATUS_PAGE, id: newStatusPageId() }, raw, true);
+  storeAndAnnounce(actor, [...statusPages(), page], `Added status page "${page.title}" (${page.enabled ? pageWhere(page) : 'off'}, ${page.monitors.length} check${page.monitors.length === 1 ? '' : 's'})`);
+  return page;
+}
+
+export async function updateStatusPageById(actor: Actor, pageId: string, raw: unknown): Promise<StatusPageConfig> {
+  load();
+  const cur = statusPages().find((p) => p.id === pageId);
+  if (!cur) throw new HttpError(404, 'status page not found');
+  const next = await applyStatusPage(cur, raw, false);
+  storeAndAnnounce(actor, statusPages().map((p) => (p.id === pageId ? next : p)), next.enabled ? `Status page "${next.title}" on (${pageWhere(next)}, ${next.monitors.length} check${next.monitors.length === 1 ? '' : 's'})` : `Status page "${next.title}" off`);
+  return next;
+}
+
+export function deleteStatusPage(actor: Actor, pageId: string) {
+  load();
+  const cur = statusPages().find((p) => p.id === pageId);
+  if (!cur) throw new HttpError(404, 'status page not found');
+  storeAndAnnounce(actor, statusPages().filter((p) => p.id !== pageId), `Removed status page "${cur.title}"`);
+}
+
+/** 0.5.0's single-page API (GET/PUT /uptime/status-page): the first page. */
+export function statusPageSettings() {
+  load();
+  const first = statusPages()[0];
+  return first ? pageView(first, null) : { ...DEFAULT_STATUS_PAGE, id: null };
+}
+export async function updateStatusPage(actor: Actor, raw: unknown): Promise<StatusPageConfig> {
+  const first = statusPages()[0];
+  return first ? updateStatusPageById(actor, first.id, raw) : createStatusPage(actor, raw);
+}
+
+/** Is this domain a status page's? (ops.ts refuses it for services.) */
 export function isStatusDomain(host: string): boolean {
-  const c = statusPageConfig();
-  return !!c.domain && c.domain === host.toLowerCase();
+  return isStatusPageDomain(host);
 }

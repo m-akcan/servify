@@ -20,6 +20,7 @@ import { planMove, moveServiceToProject } from './moveproject.ts';
 import { listServers } from './nodes.ts';
 import { queryAccessLog, accessSummary } from './accesslog.ts';
 import { searchLogs, searchScope, logContext, projectOfService } from './logsearch.ts';
+import * as uptime from './uptime.ts';
 import { TOOL_POLICIES, type TargetKind } from './policy.ts';
 import { diskState, diskSummary, fmt } from './diskguard.ts';
 import { checkCall, inReach, reachIds, isScoped } from './scopes.ts';
@@ -764,6 +765,116 @@ export function buildMcpServer(principal: Principal): McpServer {
       if (dry_run) return planMove(id, project, { name });
       const r = moveServiceToProject(actor, id, project, { force: force === true, name });
       return { service: ops.serviceSummary(ops.getServiceOrThrow(id)), restarted: r.restarted, warnings: r.plan?.warnings.map((w) => w.message) ?? [] };
+    }),
+  );
+
+  // ── Uptime checks and status pages ──
+  const checkView = (m: ReturnType<typeof uptime.publicMonitor> & { summary?: any }) => {
+    const s = m.summary;
+    return {
+      id: m.id,
+      name: m.name,
+      kind: m.kind,
+      automatic: m.auto,
+      target: m.url ?? `${m.host}:${m.port}`,
+      enabled: m.enabled,
+      status: m.state.status,
+      lastError: m.state.lastError,
+      everySec: m.intervalSec,
+      ...(s ? { uptime24h: s.uptime['24h'], uptime30d: s.uptime['30d'], certDaysLeft: s.cert?.daysLeft ?? null } : {}),
+    };
+  };
+  const checkFields = {
+    name: z.string().max(80).optional().describe('Display name (default: the host)'),
+    expectedStatus: z.string().max(100).optional().describe('HTTP codes that count as up, e.g. "200-399" (default) or "200,301"'),
+    keyword: z.string().max(200).nullable().optional().describe('HTTP: the page must contain this text'),
+    timeoutSec: z.number().min(1).max(60).optional().describe('Default 10'),
+    intervalSec: z.number().optional().describe('How often: 30 s to 10 min (default 60)'),
+    followRedirects: z.boolean().optional().describe('Default true'),
+    failuresBeforeDown: z.number().int().min(1).max(10).optional().describe('Failures in a row before it counts as down (default 2)'),
+    service: z.string().optional().describe('Tie it to a service (paused while stopped, deploys count as maintenance)'),
+  };
+  tool(
+    'list_uptime_checks',
+    {
+      description: 'Uptime checks: one automatic check per public domain of every service, plus custom checks of any http(s) URL or TCP host:port (also addresses outside Servify). Shows state, last error, 24 h / 30 d uptime and certificate days left.',
+      inputSchema: {},
+    },
+    wrap(() => uptime.listMonitors(reachIds(principal)).map(checkView)),
+  );
+  tool(
+    'add_uptime_check',
+    {
+      description: 'Add a custom uptime check: an http(s) URL (kind "http", the default) or a TCP host and port (kind "tcp"). Any address works, also sites not hosted by Servify. Down after failuresBeforeDown failures in a row; channels with monitor.down/monitor.up are notified.',
+      inputSchema: { kind: z.enum(['http', 'tcp']).optional(), url: z.string().optional().describe('For http: https://… or http://…'), host: z.string().optional(), port: z.number().int().optional(), ...checkFields },
+    },
+    wrap(async (a: any) => {
+      const { service, ...rest } = a;
+      const m = uptime.createMonitor(actor, { ...rest, serviceId: service ? ops.getServiceOrThrow(service).id : undefined });
+      return { added: checkView(uptime.publicMonitor(m)), note: 'The first check runs within a minute (or call run_uptime_check).' };
+    }),
+  );
+  tool(
+    'update_uptime_check',
+    {
+      description: 'Change an uptime check (by id from list_uptime_checks). enabled: false turns it off. Automatic checks keep their address and service; only name, timing, expected status, keyword and on/off change.',
+      inputSchema: { id: z.string(), enabled: z.boolean().optional(), url: z.string().optional(), host: z.string().optional(), port: z.number().int().optional(), ...checkFields },
+    },
+    wrap(async (a: any) => {
+      const { id, service, ...rest } = a;
+      const m = uptime.updateMonitor(actor, id, { ...rest, ...(service !== undefined ? { serviceId: service ? ops.getServiceOrThrow(service).id : null } : {}) });
+      return checkView(uptime.publicMonitor(m));
+    }),
+  );
+  tool(
+    'remove_uptime_check',
+    { description: 'Remove a custom uptime check and its history (also from status pages). Automatic checks can only be turned off (update_uptime_check enabled: false).', inputSchema: { id: z.string() } },
+    wrap(async ({ id }: { id: string }) => {
+      uptime.deleteMonitor(actor, id);
+      return { removed: id };
+    }),
+  );
+  tool(
+    'run_uptime_check',
+    { description: 'Run one uptime check now and return its result.', inputSchema: { id: z.string() } },
+    wrap(async ({ id }: { id: string }) => checkView(await uptime.checkNow(id))),
+  );
+  const pageFields = {
+    title: z.string().max(80).optional().describe('Shown at the top, e.g. "Example status"'),
+    enabled: z.boolean().optional().describe('true publishes it (needs a domain or a path)'),
+    domain: z.string().nullable().optional().describe('Its own host name, e.g. status.example.com (point DNS at this machine; Servify gets the certificate). null removes it'),
+    path: z.string().nullable().optional().describe('A path on the dashboard, e.g. /status-example. null removes it'),
+    showErrors: z.boolean().optional().describe('Show the first error of each incident (can reveal internals; default false)'),
+    checks: z.array(z.object({ id: z.string().describe('Uptime check id'), name: z.string().max(80).describe('Public name on the page') })).max(100).optional().describe('The checks on the page, in order (replaces the list)'),
+  };
+  const pageBody = (a: any) => {
+    const { checks, ...rest } = a;
+    return { ...rest, ...(checks ? { monitors: checks.map((c: { id: string; name: string }) => ({ monitorId: c.id, name: c.name })) } : {}) };
+  };
+  tool(
+    'list_status_pages',
+    { description: 'Public status pages (several are possible, e.g. one per product): title, on/off, domain and/or path, and which checks they show under which public names.', inputSchema: {} },
+    wrap(() => uptime.listStatusPages(reachIds(principal))),
+  );
+  tool(
+    'create_status_page',
+    { description: 'Create a public status page from uptime checks. Visitors see only the public names, states, 90 days of bars and incidents (no addresses unless showErrors). Each page needs its own domain and/or path to be published.', inputSchema: pageFields },
+    wrap(async (a: any) => uptime.createStatusPage(actor, pageBody(a))),
+  );
+  tool(
+    'update_status_page',
+    { description: 'Change a status page (by id from list_status_pages). checks replaces the list of checks shown.', inputSchema: { id: z.string(), ...pageFields } },
+    wrap(async (a: any) => {
+      const { id, ...rest } = a;
+      return uptime.updateStatusPageById(actor, id, pageBody(rest));
+    }),
+  );
+  tool(
+    'delete_status_page',
+    { description: 'Delete a status page (its checks stay).', inputSchema: { id: z.string() } },
+    wrap(async ({ id }: { id: string }) => {
+      uptime.deleteStatusPage(actor, id);
+      return { deleted: id };
     }),
   );
 
