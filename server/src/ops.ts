@@ -3,6 +3,7 @@
  * so every capability is available to humans and agents alike, with the same validation.
  */
 import { z } from 'zod';
+import { statusPageConfig } from './uptimeshared.ts';
 import { cannotSleep, wake, touch } from './sleep.ts';
 import { removeUploads, uploadPath } from './uploads.ts';
 import { iconForImage, betterIcon } from './icons.ts';
@@ -759,6 +760,7 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
     const dashboardDomain = getSettings().dashboardDomain;
     for (const d of clean) {
       if (dashboardDomain && d === dashboardDomain) throw new HttpError(409, `${d} is the dashboard's domain (Settings → HTTPS)`);
+      if (statusPageConfig().domain === d) throw new HttpError(409, `${d} is the status page's domain (Uptime → Status page)`);
       const clash = servicesTable.all().find((s) => s.id !== svc.id && s.domains.includes(d));
       if (clash) throw new HttpError(409, `domain ${d} is already used by ${clash.name}`);
     }

@@ -77,6 +77,14 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'POST /projects': { level: 'write' },
   'POST /projects/import': { level: 'write' },
   'POST /projects/import-compose': { level: 'write' },
+  // Uptime checks: custom monitors request any URL from this machine, so changing monitors is for tokens for all
+  // projects (and the owner); the status page is published to the internet: owner only.
+  'POST /uptime/monitors': { level: 'write' },
+  'PATCH /uptime/monitors/:id': { level: 'write' },
+  'DELETE /uptime/monitors/:id': { level: 'write' },
+  'POST /uptime/monitors/:id/check': { level: 'write' },
+  'GET /uptime/status-page': { level: 'read' },
+  'PUT /uptime/status-page': { level: 'owner', ownerMessage: 'only the owner can publish the status page' },
 
   // Lists that return only what the token reaches.
   'GET /projects': { level: 'read', filtered: true },
@@ -84,6 +92,10 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /events': { level: 'read', filtered: true, query: { project: 'project' } },
   'GET /access-log/recent': { level: 'read', filtered: true },
   'GET /access-log/totals': { level: 'read', filtered: true },
+  // Uptime checks: monitors of the projects in reach (monitor ids are looked up in the handler, out of reach = not found).
+  'GET /uptime/monitors': { level: 'read', filtered: true },
+  'GET /uptime/monitor': { level: 'read', filtered: true },
+  'GET /uptime/incidents': { level: 'read', filtered: true },
   // Static or public: the template catalog and the local CA certificate.
   'GET /templates': { level: 'read', filtered: true },
   'GET /certs/local-ca.pem': { level: 'read', filtered: true },
@@ -125,6 +137,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /services/:id/logs/stream': { level: 'read', params: S },
   'GET /services/:id/access-log': { level: 'read', params: S },
   'GET /services/:id/access-log/summary': { level: 'read', params: S },
+  'GET /services/:id/uptime': { level: 'read', params: S },
   'GET /services/:id/backups': { level: 'read', params: S },
   'GET /services/:id/runs': { level: 'read', params: S },
   // Secrets and data: the handlers also require write (revealSecrets).

@@ -3,6 +3,7 @@
  * Credentials are masked whenever settings leave the server; a masked value sent back means "unchanged".
  */
 import { z } from 'zod';
+import { statusPageConfig } from './uptimeshared.ts';
 import { join } from 'node:path';
 import { kv, services as servicesTable, projects as projectsTable } from './db.ts';
 import { parseRules, PRIVATE, untrustedProxy, untrustedProxyMessage } from './access.ts';
@@ -28,6 +29,10 @@ export const NOTIFY_EVENTS = [
   'image.update',
   'servify.update',
   'auth.failed',
+  // Uptime checks (uptime.ts): a site or port went down, came back, or its certificate expires soon.
+  'monitor.down',
+  'monitor.up',
+  'monitor.cert_expiring',
 ] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
@@ -253,6 +258,7 @@ function checkDashboardDomain(raw: string | null | undefined): string | null {
   if (config.authMode === 'none') throw new HttpError(400, 'a dashboard domain needs sign-in: Servify runs with SERVIFY_AUTH=none, which would hand the dashboard to anyone who reaches it');
   if (!HOST_NAME.test(v)) throw new HttpError(400, `not a host name: ${raw}`);
   if (v === 'localhost') throw new HttpError(400, 'pick a name other than localhost (the dashboard port already answers there)');
+  if (statusPageConfig().domain === v) throw new HttpError(409, `${v} is the status page's domain (Uptime → Status page)`);
   const projects = new Map(projectsTable.all().map((p) => [p.id, p]));
   for (const svc of servicesTable.all()) {
     const p = projects.get(svc.projectId);

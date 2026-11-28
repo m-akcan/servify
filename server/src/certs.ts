@@ -20,6 +20,7 @@ import { config } from './config.ts';
 import { bus } from './events.ts';
 import { notify } from './notify.ts';
 import type { CertRecord, PublicCert } from './types.ts';
+import { statusDomain } from './uptimeshared.ts';
 
 x509.cryptoProvider.set(webcrypto as any);
 const ALG = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' } as const;
@@ -117,6 +118,9 @@ export function wantedHosts(): string[] {
   // The dashboard domain gets a public certificate like any routed domain (local names use the local CA).
   const dd = getSettings().dashboardDomain;
   if (dd && !isLocalHost(dd)) hosts.add(dd);
+  // So does the public status page's domain (Uptime → Status page).
+  const sd = statusDomain();
+  if (sd && !isLocalHost(sd)) hosts.add(sd);
   return [...hosts].sort();
 }
 
@@ -359,6 +363,8 @@ function routedHosts(): Set<string> {
   }
   const dd = getSettings().dashboardDomain;
   if (dd) hosts.add(dd);
+  const sd = statusDomain();
+  if (sd) hosts.add(sd);
   return (routed = hosts);
 }
 

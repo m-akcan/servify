@@ -20,6 +20,7 @@ import { publicDomain } from './vars.ts';
 import { challengeResponse, hasPublicCert, sniCallback, defaultContextOptions } from './certs.ts';
 import { getSettings } from './settings.ts';
 import { recordAccess } from './accesslog.ts';
+import { isProbe, PROBE_HEADER, statusDomain, statusPathMatch } from './uptimeshared.ts';
 import { compiledFor, cachedAccess, httpGate, ipGate, hookGate, hookFailed, compileRules, matches, normalizeIp, isPrivateIp, noteUntrustedProxy, parseRule, type Denial, type IpMatcher, type CompiledAccess } from './access.ts';
 
 type Upstream = ReturnType<typeof upstreamsFor>[number];
@@ -207,7 +208,7 @@ function sendHtml(res: http.ServerResponse, status: number, headers: http.Outgoi
 
 function forwardHeaders(req: http.IncomingMessage, svc: Service, proto: 'http' | 'https' = 'http') {
   const h: http.OutgoingHttpHeaders = {};
-  for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && k !== INTERNAL_HEADER) h[k] = v;
+  for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && k !== INTERNAL_HEADER && k !== PROBE_HEADER) h[k] = v;
   const ip = req.socket.remoteAddress ?? '';
   h['x-forwarded-for'] = req.headers['x-forwarded-for'] ? `${req.headers['x-forwarded-for']}, ${ip}` : ip;
   h['x-forwarded-host'] = req.headers.host ?? '';
@@ -356,6 +357,8 @@ function handleDashboard(req: http.IncomingMessage, res: http.ServerResponse, pr
     res.writeHead(308, { location: `https://${host}${port}${req.url ?? '/'}`, 'content-length': '0' });
     return res.end();
   }
+  // The public status page at its path (Uptime → Status page): answered here, open to anyone like a service domain.
+  if ((req.method === 'GET' || req.method === 'HEAD') && statusPathMatch(req.url)) return serveStatus(req, res, 'path');
   const d = dashboardDenied(req);
   if (d) return deny(req, res, d);
   const headers: http.OutgoingHttpHeaders = {};
@@ -478,6 +481,20 @@ function handleHook(req: http.IncomingMessage, res: http.ServerResponse) {
   });
 }
 
+/** The public status page (statuspage.ts, loaded on first use). */
+function serveStatus(req: http.IncomingMessage, res: http.ServerResponse, via: 'domain' | 'path') {
+  void import('./statuspage.ts')
+    .then((m) => {
+      const r = m.statusResponse(via, req.url ?? '/', req.method) ?? { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'Not found' };
+      req.resume();
+      res.writeHead(r.status, { ...r.headers, 'content-length': String(Buffer.byteLength(r.body)) });
+      res.end(req.method === 'HEAD' ? undefined : r.body);
+    })
+    .catch((e) => {
+      if (!res.headersSent) sendHtml(res, 500, { 'content-type': 'text/html; charset=utf-8' }, page(500, 'Status page error', escapeHtml((e as Error).message)));
+    });
+}
+
 function hostOnly(h: string | undefined) {
   return (h ?? '').toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
 }
@@ -501,10 +518,14 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     res.writeHead(308, { location: `https://${hostOnly(req.headers.host)}${port}${req.url ?? '/'}` });
     return res.end();
   }
+  const sd = statusDomain();
+  if (sd && !isChallenge && hostOnly(req.headers.host) === sd) return serveStatus(req, res, 'domain');
   const svc = lookup(req.headers.host);
   const clientIp = req.socket.remoteAddress ?? '';
   if (!svc) return unavailable(res, null, req.headers.host ?? '');
-  const access = trackAccess(req, res, svc);
+  // Servify's own uptime probes are not visits: no access-log row, no keeping awake, no waking (see uptimeshared.ts).
+  const probe = isProbe(req.headers);
+  const access = probe ? null : trackAccess(req, res, svc);
   // Access rules come before anything else the service does: a refused visitor never wakes it or follows a redirect.
   const gate = guard(req, svc);
   if (gate) {
@@ -520,7 +541,8 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     res.writeHead(svc.source.code, { location: redirectLocation(svc, req.url), 'content-length': '0' });
     return res.end();
   }
-  touch(svc.id);
+  if (!probe) touch(svc.id);
+  if (svc.sleeping && probe) return unavailable(res, svc, req.headers.host ?? '');
   if (svc.sleeping) {
     // Hold the request while the service wakes up; the body stays unread until then.
     req.pause();
