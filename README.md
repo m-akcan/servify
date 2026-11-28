@@ -135,9 +135,22 @@ The dashboard is a hand-built infinite canvas (no diagram library):
 | <kbd>⌘Z</kbd> | Undo a move |
 | <kbd>?</kbd> | All shortcuts |
 | <kbd>⌘K</kbd> | Command palette |
+| <kbd>/</kbd> | Search all logs |
 | <kbd>Esc</kbd> · <kbd>⌫</kbd> | Close panel · delete selected service |
 
 The **Edge** node is the built-in router. Glowing particles flow from it into each service at a rate driven by real requests per second; each replica's LED pip brightens with the share of traffic it receives. Dashed edges are variable references between services. Stacked cards behind a node show its replicas.
+
+## Search across all logs
+
+**Logs** in the top bar (or <kbd>/</kbd> anywhere) searches the runtime logs of every service at once, newest first. Words can appear in any order, `"exact text"` must appear as written, and the `.*` button switches to a regular expression. Filter by project and service, level (errors and warnings are read from what a line says, like the colours in the logs), stdout/stderr and time (15 minutes to the full 7 days). Click a line for the lines around it, open it in the service's own logs, or copy it; **Live** adds new matching lines on top as they arrive. The phone app has the same search behind the magnifier on its home screen, and agents get the `search_logs` and `get_log_context` MCP tools.
+
+Lines are indexed as they are stored (an SQLite FTS5 trigram index), so a search over millions of lines answers in milliseconds. The index takes disk space, roughly one and a half times what the stored logs take, and storing a line costs about twice as much CPU (still about 20 µs). Logs already stored when you upgrade are indexed in small background steps, newest first, and are searchable meanwhile. Set `SERVIFY_LOG_SEARCH_INDEX=off` to drop the index and its disk space: search then reads through the stored lines instead, a second or more per few million lines, and a search that runs out of time says how far back it got, with **Older matches** to carry on.
+
+API (read tokens may search; tokens limited to some projects search only those):
+
+- `GET /api/logs/search?q=&regex=1&projects=<ids>&services=<ids>&level=error,warn&stream=stdout|stderr&since=&until=&limit=100&before=` returns `{hits, next, done, searchedTo, tookMs, method}`. Each hit has `id, ts, serviceId, serviceName, projectId, projectName, deploymentId, replica, stream, level, text`. When `done` is false, pass `next` as `before` for older matches. Times are epoch ms or ISO.
+- `GET /api/logs/context?id=<hit id>&before=10&after=10` returns the same service's lines around a hit (a live hit has no id yet: pass `service`, `ts`, `stream`, `replica` instead).
+- `GET /api/logs/search/stream?…same filters…` is Server-Sent Events: `hits` events with new matching lines.
 
 ## Agents & MCP
 
@@ -158,7 +171,7 @@ claude mcp add --transport http servify http://localhost:7700/mcp --header "Auth
 { "mcpServers": { "servify": { "command": "node", "args": ["/path/to/servify/server/bin/servify.mjs", "mcp"], "env": { "SERVIFY_URL": "http://localhost:7700", "SERVIFY_TOKEN": "svf_…" } } } }
 ```
 
-Tools: `overview`, `create_project`, `get_project`, `delete_project`, `list_templates`, `create_service`, `get_service`, `update_service`, `deploy_service`, `wait_for_deployment`, `scale_service`, `restart_service`, `stop_service`, `start_service`, `delete_service`, `rollback_service`, `set_variables`, `delete_variable`, `list_deployments`, `get_deployment_logs`, `get_service_logs`, `get_access_log`, `get_access_summary`, `get_metrics`, `exec_command`, `update_image`, `get_activity`, `export_project`, `import_project`, `import_compose`, `load_test`, `run_job`, `list_runs`, `backup_service`, `list_backups`, `restore_backup`, `list_environments`, `create_environment`, `set_previews`, `list_certificates`, `list_volumes`, `create_volume`, `attach_volume`, `detach_volume`, `delete_volume`, `cluster_status`, `switchover`, `move_service_to_project`.
+Tools: `overview`, `create_project`, `get_project`, `delete_project`, `list_templates`, `create_service`, `get_service`, `update_service`, `deploy_service`, `wait_for_deployment`, `scale_service`, `restart_service`, `stop_service`, `start_service`, `delete_service`, `rollback_service`, `set_variables`, `delete_variable`, `list_deployments`, `get_deployment_logs`, `get_service_logs`, `search_logs`, `get_log_context`, `get_access_log`, `get_access_summary`, `get_metrics`, `exec_command`, `update_image`, `get_activity`, `export_project`, `import_project`, `import_compose`, `load_test`, `run_job`, `list_runs`, `backup_service`, `list_backups`, `restore_backup`, `list_environments`, `create_environment`, `set_previews`, `list_certificates`, `list_volumes`, `create_volume`, `attach_volume`, `detach_volume`, `delete_volume`, `cluster_status`, `switchover`, `move_service_to_project`.
 
 Example — an agent can create a full stack in one call with `import_project`:
 
@@ -569,6 +582,7 @@ The **production ▾** menu next to the project name creates environments: a ful
 | `SERVIFY_HOST_MOUNTS` | | Folders services may mount from the host (comma-separated). Empty = host folders off |
 | `SERVIFY_AUTH` | `password` | `none` disables the dashboard password (single-user machines only) |
 | `SERVIFY_LOG_RETENTION_DAYS` / `SERVIFY_LOG_MAX_LINES` | `7` / `200000` | Runtime log history per service |
+| `SERVIFY_LOG_SEARCH_INDEX` | on | `off` drops the search index for logs (saves disk; search scans instead) |
 | `SERVIFY_ACCESS_LOG_RETENTION_DAYS` / `SERVIFY_ACCESS_LOG_MAX_ROWS` | `7` / `1000000` | HTTP access log history per service |
 | `SERVIFY_METRICS_RETENTION_DAYS` | `7` | Metrics history |
 | `SERVIFY_JOB_MAX_SECONDS` | `3600` | Cron runs are killed after this |

@@ -429,6 +429,158 @@ async function streamingBackupChecks(P) {
  * SERVIFY_RESTART_CHECK_MS=1000 (and SERVIFY_SLEEP_UNIT_MS=2000 for the sleeping case); pass the same to this script.
  */
 /**
+ * Search across all logs (ONLY=logsearch): two small services in two projects print marked lines (stdout/stderr, warn
+ * and error words). Filters (project, service, stream, level, time, phrase, words, case), paging with no gaps or
+ * duplicates, regex (and refusing a dangerous one), context lines, the live stream, and reach: a read token limited to
+ * one project sees only that project over REST, SSE and MCP; the other project's lines read as missing.
+ */
+async function logSearchChecks(A) {
+  console.log('\n▸ search across all logs');
+  const M = `lsm${Date.now().toString(36)}`;
+  const B = await api('POST', '/projects', { name: `logsearch-b-${Date.now().toString(36)}` });
+  projectsToDelete.push(B.id);
+  const talker = (await api('POST', `/projects/${A.id}/services`, {
+    name: 'talker', image: 'alpine:3.20', protocol: 'none',
+    startCommand: `i=0; while true; do i=$((i+1)); echo "${M} a line $i"; echo "${M} warn: slow $i" >&2; if [ $((i%5)) = 0 ]; then echo "${M} ERROR failed job $i"; fi; sleep 0.2; done`,
+  })).service;
+  const other = (await api('POST', `/projects/${B.id}/services`, { name: 'other', image: 'alpine:3.20', protocol: 'none', startCommand: `while true; do echo "${M} from-b line"; sleep 0.5; done` })).service;
+  const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== '')).toString();
+  const search = (o) => api('GET', `/logs/search?${qs(o)}`);
+  const ready = await waitFor(async () => {
+    const r = await search({ q: M, limit: 500 });
+    return r.hits.some((h) => h.serviceId === talker.id) && r.hits.some((h) => h.serviceId === other.id) && r.hits.filter((h) => h.level === 'error').length >= 3 ? r : null;
+  }, 180_000, 'lines from both services');
+  if (!ready) return check('both services logged', false);
+
+  const all = await search({ q: M, limit: 500 });
+  const h0 = all.hits.find((h) => h.serviceId === talker.id);
+  check('one search finds lines of both projects, with service and project names', all.hits.some((h) => h.serviceId === other.id) && h0.serviceName === 'talker' && h0.projectId === A.id && h0.projectName === A.name && typeof h0.id === 'number' && h0.deploymentId && typeof h0.replica === 'number', JSON.stringify(h0));
+  check('newest first', all.hits.every((h, i) => i === 0 || h.id < all.hits[i - 1].id));
+  check(`answered from the search index (${all.method}, ${all.tookMs} ms)`, all.method === 'index' || all.method === 'mixed', all.method);
+  const onlyT = await search({ q: M, services: talker.id, limit: 200 });
+  check('service filter', onlyT.hits.length > 0 && onlyT.hits.every((h) => h.serviceId === talker.id));
+  const onlyB = await search({ q: M, projects: B.id, limit: 200 });
+  check('project filter', onlyB.hits.length > 0 && onlyB.hits.every((h) => h.serviceId === other.id));
+  const both = await search({ q: M, projects: B.id, services: talker.id, limit: 500 });
+  check('project and service filters together: either', both.hits.some((h) => h.serviceId === other.id) && both.hits.some((h) => h.serviceId === talker.id));
+  const err = await search({ q: M, stream: 'stderr', limit: 200 });
+  check('stream filter (stderr)', err.hits.length > 0 && err.hits.every((h) => h.stream === 'stderr' && /warn: slow/.test(h.text)));
+  const lvE = await search({ q: M, level: 'error', limit: 200 });
+  check('level error, read from the text', lvE.hits.length > 0 && lvE.hits.every((h) => h.level === 'error' && /ERROR failed job/.test(h.text)));
+  const lvW = await search({ q: M, level: 'warn', limit: 200 });
+  check('level warn', lvW.hits.length > 0 && lvW.hits.every((h) => h.level === 'warn' && /warn: slow/.test(h.text)));
+  const lvNoQ = await search({ services: talker.id, level: 'error', limit: 50 });
+  check('level filter without search text', lvNoQ.hits.length > 0 && lvNoQ.hits.every((h) => h.level === 'error'));
+  const phrase = await search({ q: `"${M} from-b"`, limit: 200 });
+  check('quoted phrase', phrase.hits.length > 0 && phrase.hits.every((h) => h.serviceId === other.id));
+  const words = await search({ q: `LINE ${M.toUpperCase()} FROM-B`, limit: 200 });
+  check('words in any order, any case', words.hits.length > 0 && words.hits.every((h) => h.serviceId === other.id));
+  const none = await search({ q: `"from-b ${M}"`, limit: 10 });
+  check('a phrase in another order finds nothing', none.hits.length === 0 && none.done === true);
+  const old = await search({ q: M, until: '1' });
+  const future = await search({ q: M, since: String(Date.now() + 3600_000) });
+  check('time range', old.hits.length === 0 && future.hits.length === 0);
+  const t1 = all.hits[0].ts;
+  const t0 = all.hits[all.hits.length - 1].ts;
+  const mid = await search({ q: M, since: String(t0), until: String(t1), limit: 500 });
+  check('time range in the middle', mid.hits.length > 0 && mid.hits.every((h) => h.ts >= t0 && h.ts <= t1));
+
+  // Paging: a fixed time window (lines keep coming), small pages, compared with one big page.
+  const until = String(all.hits[0].ts);
+  const whole = (await search({ q: M, until, limit: 500 })).hits.map((h) => h.id);
+  const paged = [];
+  let before;
+  for (let i = 0; i < 200; i++) {
+    const r = await search({ q: M, until, limit: 7, before });
+    paged.push(...r.hits.map((h) => h.id));
+    if (r.done) break;
+    before = r.next;
+  }
+  check(`paging with next: ${paged.length} hits over pages of 7, no gaps or duplicates`, paged.length === whole.length && paged.every((x, i) => x === whole[i]), `${paged.length} vs ${whole.length}`);
+
+  // Regex.
+  const re = await search({ q: `${M} (warn|ERROR)`, regex: '1', limit: 300 });
+  check('regex', re.hits.length > 0 && re.hits.every((h) => /warn|ERROR/.test(h.text) && h.serviceId === talker.id));
+  const reLit = await search({ q: `${M} ERROR failed job \\d+5$`, regex: '1', limit: 50 });
+  check('regex with literal text (narrowed by the index)', reLit.hits.length > 0 && reLit.hits.every((h) => /job \d*5$/.test(h.text)) && reLit.method !== 'scan', reLit.method);
+  const raw = async (path, headers = {}) => {
+    const r = await fetch(`${BASE}/api${path}`, { headers: { ...(COOKIE ? { cookie: COOKIE } : {}), ...headers } });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  };
+  const bad = await raw(`/logs/search?${qs({ q: '(a+)+$', regex: '1' })}`);
+  check('a regex that could run away is refused', bad.status === 400 && /very long/.test(bad.body.error ?? ''), JSON.stringify(bad));
+  const invalid = await raw(`/logs/search?${qs({ q: '([', regex: '1' })}`);
+  check('an invalid regex is a 400', invalid.status === 400 && /invalid regex/.test(invalid.body.error ?? ''));
+
+  // Context.
+  const pick = lvE.hits[0];
+  const ctx = await api('GET', `/logs/context?id=${pick.id}&before=3&after=3`);
+  check('context: the line with lines before and after it from the same service', ctx.line.text === pick.text && ctx.before.length === 3 && ctx.after.length >= 1 && ctx.serviceId === talker.id && ctx.before.every((l) => l.ts <= pick.ts));
+
+  // Live.
+  const live = async (path, headers, ms) => {
+    const ac = new AbortController();
+    const res = await fetch(`${BASE}/api${path}`, { headers: { accept: 'text/event-stream', ...headers }, signal: ac.signal });
+    const hits = [];
+    let buf = '';
+    const timer = setTimeout(() => ac.abort(), ms);
+    try {
+      for await (const chunk of res.body) {
+        buf += Buffer.from(chunk).toString();
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const ev = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (/^event: hits/m.test(ev)) hits.push(...JSON.parse(ev.match(/^data: (.*)$/m)[1]));
+        }
+      }
+    } catch {}
+    clearTimeout(timer);
+    return { status: res.status, hits };
+  };
+  const liveOwner = await live(`/logs/search/stream?${qs({ q: M, level: 'error' })}`, COOKIE ? { cookie: COOKIE } : {}, 4000);
+  check(`live: new matching lines stream in (${liveOwner.hits.length})`, liveOwner.hits.length >= 2 && liveOwner.hits.every((h) => h.level === 'error' && h.serviceName === 'talker' && h.ts > t1));
+  const liveCtx = liveOwner.hits[0] && (await api('GET', `/logs/context?${qs({ service: talker.id, ts: liveOwner.hits[0].ts, stream: liveOwner.hits[0].stream, replica: liveOwner.hits[0].replica, text: liveOwner.hits[0].text, before: 2, after: 0 })}`));
+  check('context for a live hit (by service and time)', liveCtx?.line?.text === liveOwner.hits[0]?.text, JSON.stringify(liveCtx?.line));
+
+  // Reach: a read token limited to project A.
+  const { token } = await api('POST', '/tokens', { name: 'logsearch-a', scope: 'read', projects: [A.id] });
+  const auth = { authorization: `Bearer ${token}` };
+  const sA = await raw(`/logs/search?${qs({ q: M, limit: 500 })}`, auth);
+  check('limited token: searches only its project', sA.status === 200 && sA.body.hits.length > 0 && sA.body.hits.every((h) => h.serviceId === talker.id), JSON.stringify(sA.body).slice(0, 200));
+  const sB = await raw(`/logs/search?${qs({ q: M, projects: B.id })}`, auth);
+  const sBs = await raw(`/logs/search?${qs({ q: M, services: other.id })}`, auth);
+  const sNo = await raw(`/logs/search?${qs({ q: M, projects: 'prj_doesnotexist' })}`, auth);
+  check('limited token: a project or service out of reach reads as not found', sB.status === 404 && sBs.status === 404 && sNo.status === 404 && sB.body.error === sNo.body.error.replace('prj_doesnotexist', B.id), `${sB.status} ${sBs.status} ${sB.body.error} / ${sNo.body.error}`);
+  const bHit = all.hits.find((h) => h.serviceId === other.id);
+  const cB = await raw(`/logs/context?id=${bHit.id}`, auth);
+  const cNo = await raw(`/logs/context?id=999999999`, auth);
+  check('limited token: context of a line out of reach reads like a missing line', cB.status === 404 && cNo.status === 404 && cB.body.error === cNo.body.error);
+  const cA = await raw(`/logs/context?id=${pick.id}`, auth);
+  check('limited token: context in reach works', cA.status === 200 && cA.body.line.text === pick.text);
+  const liveA = await live(`/logs/search/stream?${qs({ q: M })}`, auth, 3000);
+  check(`limited token: live mode streams only its project (${liveA.hits.length})`, liveA.status === 200 && liveA.hits.length > 0 && liveA.hits.every((h) => h.serviceId === talker.id));
+  const mcp = async (name, args) => {
+    const r = await fetch(BASE + '/mcp', { method: 'POST', headers: { ...auth, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    const j = await r.json().catch(() => ({}));
+    return { error: !!(j.result?.isError || j.error), text: j.result?.content?.[0]?.text ?? j.error?.message ?? '' };
+  };
+  const m1 = await mcp('search_logs', { q: M, limit: 20 });
+  check('MCP search_logs: only its project, bounded', !m1.error && m1.text.includes('/talker') && !m1.text.includes('from-b') && m1.text.split('\n').length <= 23, m1.text.slice(0, 200));
+  const m2 = await mcp('search_logs', { q: M, projects: [B.id] });
+  check('MCP search_logs: another project reads as not found', m2.error && /not found/.test(m2.text), m2.text.slice(0, 120));
+  const m3 = await mcp('get_log_context', { id: bHit.id });
+  const m4 = await mcp('get_log_context', { id: pick.id, before: 2, after: 2 });
+  check('MCP get_log_context: out of reach = not found, in reach = the lines', m3.error && /not found/.test(m3.text) && !m4.error && m4.text.includes(`> `) && m4.text.includes(pick.text), m4.text.slice(0, 200));
+  await api('DELETE', `/tokens/${(await api('GET', '/tokens')).find((t) => t.name === 'logsearch-a').id}`).catch(() => {});
+
+  // Deleting a project takes its lines (and their index entries) with it.
+  const del = await fetch(`${BASE}/api/projects/${B.id}`, { method: 'DELETE', headers: COOKIE ? { cookie: COOKIE } : {} });
+  const gone = await search({ q: `${M} from-b`, limit: 10 });
+  check('deleting a project removes its lines from search', del.status === 200 && gone.hits.length === 0, `${del.status} ${gone.hits.length}`);
+}
+
+/**
  * "Move to project…" (ONLY=moveproject; also part of a full run): the dry run lists what breaks (references both ways,
  * by ${{…}} and by host name) and the name clash; broken references are refused unless forced, a taken name always;
  * the service keeps its id, deploy history, volume data and logs, and runs on the new project's network.
@@ -1969,6 +2121,7 @@ async function main() {
   if (process.env.ONLY === 'mobileapp') return mobileAppChecks();
   if (process.env.ONLY === 'moveproject') return moveProjectChecks();
   if (process.env.ONLY === 'registry') return registryLoginChecks(P);
+  if (process.env.ONLY === 'logsearch') return logSearchChecks(P);
 
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ secrets at rest');
