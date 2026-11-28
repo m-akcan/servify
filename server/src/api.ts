@@ -69,6 +69,7 @@ import { switchover, rebuildMember } from './pgcluster.ts';
 import { planMove, moveServiceToProject } from './moveproject.ts';
 import { environmentsOf, createEnvironment, setPreviews } from './envs.ts';
 import { queryAccessLog, accessSummary, recentAccess, accessTotals } from './accesslog.ts';
+import { listSpikes, serviceTrafficAlerts } from './spikes.ts';
 import { ROUTE_POLICIES, type Policy, type TargetKind } from './policy.ts';
 import { mobileAppInfo, mobileAppFile, openMobileApp, parseRange, refreshMobileApp } from './mobileapp.ts';
 import { checkCall, isScoped, inReach, reachIds, eventFor, isUploadService } from './scopes.ts';
@@ -706,6 +707,12 @@ api.get('/access-log/totals', (c) => {
   const only = reachServices(c);
   return c.json(only ? { ...t, services: Object.fromEntries(Object.entries(t.services).filter(([sid]) => only.has(sid))) } : t);
 });
+// Error-spike alerts (spikes.ts): spikes across services (the traffic board, the phone app) and per service.
+api.get('/traffic/spikes', (c) => {
+  const since = timeParam(c.req.query('since') || undefined, 'since');
+  return c.json({ spikes: listSpikes({ only: reachServices(c), since, limit: Number(c.req.query('limit') ?? 50) || 50 }) });
+});
+api.get('/services/:id/traffic-alerts', (c) => c.json(serviceTrafficAlerts(ops.getServiceOrThrow(c.req.param('id')), Number(c.req.query('limit') ?? 30) || 30)));
 api.get('/services/:id/volumes/:name/download', async (c) => {
   noSecrets(c, 'download volume data');
   const svc = ops.getServiceOrThrow(c.req.param('id'));
@@ -1037,6 +1044,11 @@ api.patch('/settings/general', async (c) => {
 api.patch('/settings/alerts', async (c) => {
   ownerOnly(c);
   settings.updateAlerts(actor(c), await jsonBody(c));
+  return c.json(settings.publicSettings(true));
+});
+api.patch('/settings/traffic-alerts', async (c) => {
+  ownerOnly(c);
+  settings.updateTrafficAlerts(actor(c), await jsonBody(c));
   return c.json(settings.publicSettings(true));
 });
 api.patch('/settings/disk', async (c) => {

@@ -170,6 +170,9 @@ export interface AccessControl {
   rateLimit?: { requests: number; perSeconds: number } | null;
 }
 
+/** Per-service error-spike alert settings (spikes.ts); a missing field uses Settings → Notifications. */
+export type TrafficAlertOverride = { muted?: boolean; errorPct?: number; minRequests?: number; clientErrors?: boolean; slowMs?: number };
+
 export interface Service {
   id: string;
   projectId: string;
@@ -220,6 +223,8 @@ export interface Service {
   accessLog?: boolean;
   /** Router access control: IP allow/deny lists, basic auth, rate limit (unset = open to anyone). */
   access?: AccessControl | null;
+  /** Error-spike alerts for this service: muted, or its own lines (unset fields = the instance settings). */
+  trafficAlerts?: TrafficAlertOverride | null;
   /** Docker-style overrides (e.g. from Compose): replace only CMD / only ENTRYPOINT. Ignored when startCommand is set. */
   cmd?: string[] | null;
   entrypoint?: string[] | null;

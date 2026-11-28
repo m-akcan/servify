@@ -44,6 +44,14 @@ for (const col of ['created_at', 'seen_at', 'reauth_at']) {
   }
 }
 db.exec(`CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, credential_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at INTEGER NOT NULL);`);
+// Error-spike alerts (spikes.ts): hourly per-service request figures (the "usual" rates) and the spikes themselves.
+// Added in 0.5; older versions never read them.
+db.exec(`
+CREATE TABLE IF NOT EXISTS traffic_hourly (service_id TEXT NOT NULL, hour INTEGER NOT NULL, requests INTEGER NOT NULL, s5 INTEGER NOT NULL, humans INTEGER NOT NULL, h4 INTEGER NOT NULL, p95_sum REAL NOT NULL, p95_n INTEGER NOT NULL, PRIMARY KEY (service_id, hour));
+CREATE TABLE IF NOT EXISTS traffic_spikes (id TEXT PRIMARY KEY, service_id TEXT NOT NULL, project_id TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS traffic_spikes_service ON traffic_spikes(service_id, started_at);
+CREATE INDEX IF NOT EXISTS traffic_spikes_started ON traffic_spikes(started_at);
+`);
 
 type Row = { data: string };
 

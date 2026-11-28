@@ -1836,6 +1836,194 @@ async function notifyChecks() {
 }
 
 /**
+ * Error-spike alerts (ONLY=spikes). First the rules (spikerules.ts) over made-up minute series, no server needed — run
+ * just those with ONLY=spike-rules: a spike and its all-clear, a slow ramp, low-traffic noise, a bots-only 4xx storm,
+ * people's 4xx, an outage that supersedes the other rules, a rate hovering at the line, slow flapping capped per hour,
+ * an alert closed after traffic stops. Then end to end: an nginx service on spikes-<id>.localhost whose /api/ answers
+ * 500, traffic with a browser user agent, the alert and the all-clear at a local webhook channel, the read endpoints,
+ * the activity feed, and a muted service staying quiet. Run Servify with SERVIFY_SPIKE_UNIT_MS=3000 (a "minute" of
+ * 3 s; pass the same to this script) so it takes about two minutes.
+ */
+async function spikeRuleChecks() {
+  console.log('\n▸ error-spike rules (spikerules.ts, synthetic minutes)');
+  const R = await import(new URL('../server/src/spikerules.ts', import.meta.url).href);
+  const U = 60_000;
+  const base = { rate5: null, rateH4: null, p95: null };
+  const lat = (n, v) => Array.from({ length: n }, (_, i) => v * (0.6 + (0.4 * i) / Math.max(1, n - 1)));
+  /** Run `minutes` evaluations; gen(i) gives that minute's counts. Returns every event and the notices sent. */
+  const run = (minutes, gen, o = {}) => {
+    const st = R.newState();
+    const ring = [];
+    const events = [];
+    for (let i = 0; i < minutes; i++) {
+      const now = (i + 1) * U;
+      ring.push({ ...R.emptyMinute(now), ...gen(i) });
+      if (ring.length > 30) ring.shift();
+      const evs = R.evaluate(st, { now, unitMs: U, name: 'asiyah', minutes: ring, baseline: o.baseline ?? base, cfg: { ...R.DEFAULT_SPIKE_CONFIG, ...(o.cfg ?? {}) }, crashed: o.crashed?.(i) ?? false });
+      for (const e of evs) events.push({ ...e, i });
+    }
+    const notices = events.filter((e) => e.notice).map((e) => ({ i: e.i, type: e.type, kind: e.spike.kind, ...e.notice }));
+    return { st, events, notices, opens: events.filter((e) => e.type === 'open'), closes: events.filter((e) => e.type === 'close') };
+  };
+  const ok = (n) => ({ upstream: n, humans: n, lat: lat(Math.min(n, 50), 120) });
+
+  // A spike: 60 requests a minute, usually 0.2% 5xx; ten minutes at 40% (two paths), then healthy again.
+  let r = run(40, (i) => (i >= 10 && i < 20 ? { ...ok(60), s5: 24, paths5: { '/api/submit': 16, '/api/login': 8 } } : ok(60)), { baseline: { ...base, rate5: 0.002 } });
+  const open = r.notices.find((n) => n.type === 'open');
+  check('a spike: one alert, two minutes in', r.opens.length === 1 && open?.event === 'traffic.errors' && open.i === 11, JSON.stringify(r.notices.map((n) => [n.i, n.type, n.kind])));
+  check('…in plain words with numbers, the usual share and the paths', /^asiyah: \d+% of requests failed with 5xx in the last 5 minutes \(\d+ of \d+\), usually 0\.2% — top paths \/api\/submit \(\d+\), \/api\/login \(\d+\)/.test(open?.message ?? ''), open?.message);
+  const rec = r.notices.find((n) => n.type === 'close');
+  check('…and one all-clear a few minutes after it stopped', r.notices.length === 2 && rec?.event === 'traffic.recovered' && rec.i >= 22 && rec.i <= 28 && /back to normal/.test(rec.title) && /It lasted \d+ minutes, peak \d+%/.test(rec.message), JSON.stringify(rec));
+
+  // Low-traffic noise: 2 failures out of 3 requests a minute at night never page anyone.
+  r = run(30, () => ({ upstream: 3, humans: 3, s5: 2, lat: [50, 60, 70] }));
+  check('low-traffic noise (2 of 3 requests failing): no alert', r.opens.length === 0, JSON.stringify(r.opens.map((e) => e.spike.title)));
+
+  // A slow ramp: p95 from 100 ms to 4 s over an hour. With a usual p95 of 100 ms: one slow alert, past the 1.5 s line.
+  r = run(60, (i) => ({ upstream: 60, humans: 60, lat: lat(50, 100 + i * 65) }), { baseline: { ...base, p95: 100 } });
+  const slow = r.notices.find((n) => n.type === 'open');
+  check('a slow ramp: one slow alert, once p95 stays past 1.5 s', r.opens.length === 1 && slow?.event === 'traffic.slow' && slow.i >= 20 && /p95/.test(slow.title) && /usually 100 ms/.test(slow.message), JSON.stringify(r.notices.map((n) => [n.i, n.title])));
+  r = run(60, (i) => ({ upstream: 60, humans: 60, lat: lat(50, 100 + i * 65) }));
+  check('…and none without a usual p95 to compare with (slow by design?)', r.opens.length === 0);
+  // An error ramp: 0 → 30% over an hour: one alert, no flapping on the way up.
+  r = run(60, (i) => ({ ...ok(100), s5: Math.round(i / 2) }));
+  check('an error ramp: one alert, no flapping', r.opens.length === 1 && r.closes.length === 0, JSON.stringify(r.events.map((e) => [e.i, e.type])));
+
+  // Bots-only 4xx storm: scanners on /wp-login.php page nobody; people's own 404s on /checkout do.
+  r = run(30, () => ({ upstream: 230, humans: 30, h4: 1, pathsH4: { '/favicon.ico': 1 }, lat: lat(50, 80) }));
+  check('a bots-only 4xx storm (200 scanner hits a minute): no alert', r.opens.length === 0);
+  r = run(30, (i) => (i >= 5 ? { upstream: 230, humans: 30, h4: 18, pathsH4: { '/checkout': 15, '/cart': 3 }, lat: lat(50, 80) } : { upstream: 230, humans: 30, h4: 1, lat: lat(50, 80) }), { baseline: { ...base, rateH4: 0.03 } });
+  const cl = r.notices.find((n) => n.type === 'open');
+  check('people getting 4xx: one alert naming the paths, bots not counted', r.opens.length === 1 && cl?.event === 'traffic.errors' && r.opens[0].spike.kind === 'client' && /bots not counted/.test(cl.message) && /\/checkout \(\d+\)/.test(cl.message), cl?.message);
+
+  // The container goes away: the router's own 502s. One "unreachable" alert, not errors + slow + unreachable.
+  r = run(40, (i) => (i < 10 || i >= 20 ? ok(60) : i < 12 ? { upstream: 30, humans: 30, s5: 20, lat: lat(30, 9000), down: 30 } : { down: 60 }), { baseline: { ...base, rate5: 0.002, p95: 120 } });
+  check('an outage: one "unreachable" alert and one "reachable again"', r.notices.length === 2 && r.notices[0].kind === 'down' && /unreachable/.test(r.notices[0].title) && /reachable again/.test(r.notices[1].title), JSON.stringify(r.notices.map((n) => [n.i, n.kind, n.title])));
+  r = run(40, (i) => (i < 10 ? ok(60) : i < 14 ? { ...ok(60), s5: 30 } : i < 20 ? { down: 60 } : ok(60)), { baseline: { ...base, rate5: 0.002 } });
+  check('…an errors alert already out is superseded quietly (no stray all-clear)', r.notices.length === 3 && r.notices.map((n) => n.kind).join() === 'errors,down,down' && r.closes.some((e) => e.spike.kind === 'errors' && e.spike.closeReason === 'superseded'), JSON.stringify(r.notices.map((n) => [n.i, n.kind, n.type])));
+  r = run(30, (i) => (i < 10 ? ok(60) : i < 20 ? { down: 60 } : ok(60)), { crashed: (i) => i >= 10 && i < 20 });
+  check('…and when Servify already sent "is down" (crashed), it is recorded but not sent again', r.opens.length === 1 && r.notices.length === 0 && /already sent/.test(r.opens[0].spike.quiet ?? ''));
+
+  // Hovering at the line: 9% / 11% minute by minute — the margin keeps it to one alert, no on/off stream.
+  r = run(90, (i) => ({ ...ok(100), s5: i % 2 ? 11 : 9 }));
+  check('a rate hovering at the line: at most one alert, no flapping', r.opens.length <= 1 && r.closes.length === 0, `${r.opens.length} opens, ${r.closes.length} closes`);
+  // Slow flapping: 12 bad minutes, 12 good, for four hours: each cycle is a real spike, but at most 6 notices an hour.
+  const flap = (o) => run(240, (i) => (i % 24 < 12 ? { ...ok(100), s5: 40 } : ok(100)), o);
+  const maxPerHour = (res) => Math.max(...Array.from({ length: 4 }, (_, h) => res.notices.filter((n) => n.type !== 'close' && n.i >= h * 60 && n.i < h * 60 + 60).length));
+  r = flap();
+  const sentIds = new Set(r.events.filter((e) => e.notice && (e.type === 'open' || e.type === 'late')).map((e) => e.spike.id));
+  const strayClear = r.events.some((e) => e.type === 'close' && e.notice && !sentIds.has(e.spike.id));
+  check('flapping every 12 minutes: ≤ 6 alerts in any hour, never an all-clear for an alert not sent', maxPerHour(r) <= 6 && r.opens.length >= 8 && !strayClear, `max ${maxPerHour(r)}/h, ${r.opens.length} spikes`);
+  r = flap({ cfg: { maxPerHour: 2 } });
+  check('…2 an hour with maxPerHour 2, held ones sent late while still going on', maxPerHour(r) <= 2 && r.notices.some((n) => n.type === 'late' && /Going on since/.test(n.message)), JSON.stringify(r.notices.map((n) => [n.i, n.type])));
+
+  // Traffic stops during a spike: closed after 30 quiet minutes, saying it can't tell — not "recovered".
+  r = run(60, (i) => (i < 5 ? { ...ok(60), s5: 30 } : {}));
+  const idle = r.notices.find((n) => n.type === 'close');
+  check('traffic stops mid-spike: closed after 30 quiet minutes, without claiming it recovered', !!idle && /no more traffic/.test(idle.title) && idle.level === 'info' && r.closes[0].spike.closeReason === 'idle', JSON.stringify(idle));
+
+  // Lines: a service that always fails 8% needs 16% to alert; 0.2% usual → 2.2%.
+  const t1 = R.thresholds(R.DEFAULT_SPIKE_CONFIG, { ...base, rate5: 0.08 });
+  const t2 = R.thresholds(R.DEFAULT_SPIKE_CONFIG, { ...base, rate5: 0.002 });
+  check('lines follow the usual share (8% usual → 16%, 0.2% usual → 2.2%)', Math.abs(t1.errors - 0.16) < 1e-9 && Math.abs(t2.errors - 0.022) < 1e-9, JSON.stringify([t1, t2]));
+}
+
+async function spikeChecks(P) {
+  await spikeRuleChecks();
+  console.log('\n▸ error-spike alerts end to end (nginx, webhook channel)');
+  const UNIT = Number(process.env.SERVIFY_SPIKE_UNIT_MS);
+  if (!UNIT || UNIT > 10_000) return console.log('  – skipped (run Servify and this script with SERVIFY_SPIKE_UNIT_MS ≤ 10000, e.g. 3000)');
+  const got = [];
+  const sink = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => (b += c));
+    req.on('end', () => {
+      try {
+        got.push(JSON.parse(b));
+      } catch {}
+      res.end('ok');
+    });
+  });
+  await new Promise((r) => sink.listen(0, '127.0.0.1', r));
+  cleanups.push(async () => sink.close());
+  const ch = await api('POST', '/settings/notifications/channels', { name: 'acc-spikes', type: 'webhook', url: `http://127.0.0.1:${sink.address().port}/hook`, events: ['traffic.errors', 'traffic.slow', 'traffic.recovered'] });
+  cleanups.push(() => api('DELETE', `/settings/notifications/channels/${ch.id}`).catch(() => {}));
+  const before = (await api('GET', '/settings')).trafficAlerts;
+  check('traffic alert settings are on by default', before?.enabled === true && before.errorPct === 10 && before.minRequests === 20, JSON.stringify(before));
+  const saved = await api('PATCH', '/settings/traffic-alerts', { recoverMinutes: 2 });
+  check('…and can be changed (all-clear after 2 minutes)', saved.trafficAlerts?.recoverMinutes === 2);
+  cleanups.push(() => api('PATCH', '/settings/traffic-alerts', { recoverMinutes: before.recoverMinutes }).catch(() => {}));
+  let refused = false;
+  try {
+    await api('PATCH', '/settings/traffic-alerts', { errorPct: 0 });
+  } catch {
+    refused = true;
+  }
+  check('…out-of-range values are refused', refused);
+
+  const conf = 'server { listen 80; location /api/ { return 500 "boom\\n"; } location / { return 200 "ok\\n"; } }';
+  const host = `spikes-${Date.now().toString(36)}.localhost`;
+  const svc = (await api('POST', `/projects/${P.id}/services`, { name: 'shop', image: 'nginx:alpine', port: 80, domains: [host], startCommand: `echo ${Buffer.from(conf).toString('base64')} | base64 -d > /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'` })).service;
+  await running(P.id, 'shop');
+  const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+  const get = (path) =>
+    new Promise((resolve) => {
+      const req = http.get({ host: '127.0.0.1', port: PROXY, path, headers: { host, 'user-agent': UA }, agent: false, timeout: 8000 }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      });
+      req.on('error', () => resolve(0));
+      req.on('timeout', () => req.destroy());
+    });
+  check('the service answers 200 and 500', (await get('/')) === 200 && (await get('/api/submit')) === 500);
+  /** Requests for `ms`, ~8 a second: `fail` of every 10 go to the failing paths. */
+  const traffic = async (ms, fail) => {
+    const end = Date.now() + ms;
+    let i = 0;
+    while (Date.now() < end) {
+      const k = i++ % 10;
+      await Promise.all([get(k < fail ? (k % 3 ? '/api/submit' : '/api/login') : `/page/${k}`), sleep(120)]);
+    }
+  };
+  // Healthy first, then 40% failing.
+  await traffic(UNIT * 2, 0);
+  const t0 = Date.now();
+  const failing = traffic(UNIT * 6, 4);
+  const alert = await waitFor(() => got.find((n) => n.event === 'traffic.errors'), UNIT * 8, 'the error alert');
+  const took = (Date.now() - t0) / UNIT;
+  await failing;
+  check(`the error alert reached the webhook channel (after ${took.toFixed(1)} "minutes")`, !!alert, JSON.stringify(got));
+  if (alert) {
+    check('…in plain words with numbers and the top paths', /^shop: \d+% of requests failed with 5xx in the last 15 seconds \(\d+ of \d+\) — top paths \/api\/submit \(\d+\), \/api\/login \(\d+\)/.test(alert.message), alert.message);
+    check('…naming the service, linking to its traffic view', alert.serviceId === svc.id && alert.links?.some((l) => l.url.endsWith(`/${svc.id}/metrics`)), JSON.stringify(alert.links));
+  }
+  const live = await api('GET', `/services/${svc.id}/traffic-alerts`);
+  check('the service shows the alert as active', live.active?.length === 1 && live.active[0].kind === 'errors', JSON.stringify(live.active));
+  const all = await api('GET', '/traffic/spikes');
+  check('…and so does the read endpoint across services', !!all.spikes?.some((s) => s.serviceId === svc.id && s.active && s.path.endsWith(`/${svc.id}/metrics`)));
+  check('only one alert for the spike (no repeats)', got.filter((n) => n.event === 'traffic.errors').length === 1, String(got.length));
+  // Healthy again: the all-clear.
+  const healing = traffic(UNIT * 12, 0);
+  const clear = await waitFor(() => got.find((n) => n.event === 'traffic.recovered'), UNIT * 14, 'the all-clear');
+  await healing;
+  check('the all-clear arrived once it was normal for a few minutes', !!clear && /back to normal/.test(clear.title) && /It lasted/.test(clear.message), JSON.stringify(clear));
+  const after = await api('GET', `/services/${svc.id}/traffic-alerts`);
+  check('…the spike is in the history, ended', after.active.length === 0 && !!after.spikes[0]?.endedAt && after.spikes[0].closeReason === 'recovered' && after.spikes[0].peak.rate >= 0.2, JSON.stringify(after.spikes[0]));
+  const acts = (await api('GET', `/projects/${P.id}/activity`)).filter((a) => a.serviceId === svc.id);
+  check('both are in the activity feed', acts.some((a) => a.action === 'traffic.errors') && acts.some((a) => a.action === 'traffic.recovered'), JSON.stringify(acts.map((a) => a.action)));
+
+  // Muted: errors again, nothing sent.
+  const muted = await api('PATCH', `/services/${svc.id}`, { trafficAlerts: { muted: true } });
+  check('a service can be muted', (muted.service ?? muted).trafficAlerts?.muted === true, JSON.stringify((muted.service ?? muted).trafficAlerts));
+  got.length = 0;
+  await traffic(UNIT * 5, 5);
+  check('…and a muted service stays quiet', got.length === 0, JSON.stringify(got));
+  const cleared = await api('PATCH', `/services/${svc.id}`, { trafficAlerts: null });
+  check('…null brings back the instance settings', !(cleared.service ?? cleared).trafficAlerts);
+  await api('DELETE', `/services/${svc.id}`).catch(() => {});
+}
+
+/**
  * Registry logins from the dashboard (ONLY=registry): a local registry:2 with htpasswd (servify-acc-ghcr, removed
  * afterwards) stands in for a private ghcr.io image. Run Servify with DOCKER_CONFIG set to an empty scratch folder so
  * neither its Engine pull nor the docker CLI retry can fall back to a docker login; this script pushes with its own
@@ -1952,6 +2140,7 @@ async function registryLoginChecks(P) {
 }
 
 async function main() {
+  if (process.env.ONLY === 'spike-rules') return spikeRuleChecks();
   const settings = await api('GET', '/settings');
   const secret = settings.webhooks.secret;
   if (!secret || secret.includes('•')) throw new Error('needs owner access: set SERVIFY_COOKIE or run Servify with SERVIFY_AUTH=none');
@@ -1969,6 +2158,7 @@ async function main() {
   if (process.env.ONLY === 'mobileapp') return mobileAppChecks();
   if (process.env.ONLY === 'moveproject') return moveProjectChecks();
   if (process.env.ONLY === 'registry') return registryLoginChecks(P);
+  if (process.env.ONLY === 'spikes') return spikeChecks(P);
 
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ secrets at rest');

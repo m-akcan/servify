@@ -28,6 +28,9 @@ export const NOTIFY_EVENTS = [
   'image.update',
   'servify.update',
   'auth.failed',
+  'traffic.errors',
+  'traffic.slow',
+  'traffic.recovered',
 ] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
@@ -108,7 +111,27 @@ export type Settings = {
   updateEventAdded?: boolean;
   /** …and auth.failed (bursts of failed sign-ins), when that was introduced. */
   authEventAdded?: boolean;
+  /** Error-spike alerts (spikes.ts): when a service suddenly fails, gets slow or can't be reached. */
+  trafficAlerts: z.infer<typeof trafficAlertsSchema>;
+  /** …and traffic.errors / traffic.slow / traffic.recovered, when those were introduced. */
+  trafficEventsAdded?: boolean;
 };
+
+export const trafficAlertsSchema = z.object({
+  enabled: z.boolean(),
+  /** Server errors: alert when this share of requests fails with 5xx (or well above the service's usual share). */
+  errorPct: z.number().min(1).max(100),
+  /** Windows with fewer requests never alert. */
+  minRequests: z.number().int().min(5).max(100_000),
+  /** 4xx answers to people (bots left out) well above usual. */
+  clientErrors: z.boolean(),
+  /** p95 latency line in ms; 0 = slow alerts off. */
+  slowMs: z.number().int().min(0).max(600_000),
+  /** Minutes back to normal before the all-clear. */
+  recoverMinutes: z.number().int().min(1).max(60),
+  /** Notices per service per hour. */
+  maxPerHour: z.number().int().min(1).max(60),
+});
 
 const alertsSchema = z.object({
   enabled: z.boolean(),
@@ -139,6 +162,7 @@ function defaults(): Settings {
     backups: { destinations: [] },
     webhooks: { secret: secret(24) },
     alerts: { enabled: true, diskPct: 90, memPct: 90, cpuPct: 95, failureRemindHours: 24 },
+    trafficAlerts: { enabled: true, errorPct: 10, minRequests: 20, clientErrors: true, slowMs: 1500, recoverMinutes: 3, maxPerHour: 6 },
     disk: { warnPct: null, warnGb: null, protectPct: null, protectGb: null, autoClean: null },
   };
 }
@@ -159,6 +183,7 @@ export function getSettings(): Settings {
     backups: { destinations: stored.backups?.destinations ?? [] },
     webhooks: { secret: stored.webhooks?.secret || base.webhooks.secret },
     alerts: { ...base.alerts, ...(stored.alerts ?? {}) },
+    trafficAlerts: { ...base.trafficAlerts, ...(stored.trafficAlerts ?? {}) },
     disk: { ...base.disk, ...(stored.disk ?? {}) },
   };
   if (!raw || !stored.webhooks?.secret) save(cache);
@@ -171,6 +196,12 @@ export function getSettings(): Settings {
   if (!cache.authEventAdded) {
     for (const ch of cache.notifications.channels) if (ch.events.includes('service.crashed') && !ch.events.includes('auth.failed')) ch.events.push('auth.failed');
     cache.authEventAdded = true;
+    save(cache);
+  }
+  if (!cache.trafficEventsAdded) {
+    const added = ['traffic.errors', 'traffic.slow', 'traffic.recovered'] as const;
+    for (const ch of cache.notifications.channels) if (ch.events.includes('service.crashed')) for (const e of added) if (!ch.events.includes(e)) ch.events.push(e);
+    cache.trafficEventsAdded = true;
     save(cache);
   }
   if (!cache.updateEventAdded) {
@@ -231,6 +262,7 @@ export function publicSettings(reveal: boolean) {
     backups: { destinations: [LOCAL_DESTINATION, ...s.backups.destinations.map(maskDestination)] },
     webhooks: { secret: reveal ? s.webhooks.secret : MASK },
     alerts: s.alerts,
+    trafficAlerts: s.trafficAlerts,
     disk: s.disk,
   };
 }
@@ -292,6 +324,15 @@ export function updateAlerts(actor: Actor, patch: Partial<z.infer<typeof alertsS
   const remind = s.alerts.failureRemindHours ? `every ${s.alerts.failureRemindHours} h` : 'never';
   recordActivity(actor, 'settings.updated', patch.failureRemindHours !== undefined && Object.keys(patch).length === 1 ? `Reminders for scheduled runs that keep failing: ${remind}` : `Usage alerts ${s.alerts.enabled ? `at disk ${s.alerts.diskPct}%, memory ${s.alerts.memPct}%, CPU ${s.alerts.cpuPct}%` : 'off'}`);
   return s.alerts;
+}
+
+export function updateTrafficAlerts(actor: Actor, patch: Partial<z.infer<typeof trafficAlertsSchema>>) {
+  const s = structuredClone(getSettings());
+  s.trafficAlerts = trafficAlertsSchema.parse({ ...s.trafficAlerts, ...patch });
+  save(s);
+  const t = s.trafficAlerts;
+  recordActivity(actor, 'settings.updated', t.enabled ? `Error-spike alerts at ${t.errorPct}% server errors (from ${t.minRequests} requests), ${t.slowMs ? `slow above ${t.slowMs} ms` : 'slow alerts off'}, visitor 4xx ${t.clientErrors ? 'on' : 'off'}` : 'Error-spike alerts off');
+  return t;
 }
 
 export function updateDisk(actor: Actor, patch: Partial<z.infer<typeof diskSchema>>) {
