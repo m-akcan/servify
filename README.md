@@ -631,7 +631,7 @@ Containers already running on this machine outside Servify — an old `docker co
 - **Image:** the exact one (a tag that has moved on since doesn't matter).
 - **Variables:** only the ones the container changed from its image, so a later image update doesn't inherit a stale `PATH`. Secret-looking ones are marked secret.
 - **Command, user and working folder:** `command`/`entrypoint`, `user` and `working_dir`.
-- **Ports:** every published host port as it was. Proxies in front need no change, and routing through a domain is a later step you can take yourself.
+- **Ports:** every published host port as it was. Proxies in front need no change. No router route or domain is created; that is a later step you can take yourself (the service's networking settings).
 - **Data:** volumes are taken over in place. A volume several picked containers share is owned by one service and shared with the others. Bind mounts become host folders.
 - **Names:** Compose service names stay service names, and container names, network aliases and hostnames stay as aliases, so container DNS keeps working.
 - **Start order:** `depends_on` and links set it.

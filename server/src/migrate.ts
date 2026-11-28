@@ -93,7 +93,7 @@ async function inspectAll(ids: string[]) {
 }
 
 function migrationOf(cid: string, except?: string) {
-  const m = loadAll().find((r) => r.id !== except && r.containers.some((c) => c.id === cid && !c.removed) && r.status !== 'rolled-back');
+  const m = loadAll().find((r) => r.id !== except && r.containers.some((c) => c.id === cid && !c.removed) && (r.status === 'running' || r.status === 'rolling-back' || r.status === 'done'));
   return m ? { id: m.id, status: m.status, projectName: m.projectName } : null;
 }
 
@@ -436,10 +436,9 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
           mounts.push({ kind: 'host', hostPath, mountPath: dest, readOnly: m.RW === false });
           if (m.Propagation && !/^r?private$/.test(m.Propagation)) w('warn', 'volumes', `${src}: bind propagation "${m.Propagation}" isn't kept.`);
         } catch (e) {
-          const parent = src.split('/').slice(0, -1).join('/') || src;
           const why = (e as Error).message;
           const fix = /SERVIFY_HOST_MOUNTS|host folders are off/.test(why)
-            ? ` Add the folder to SERVIFY_HOST_MOUNTS (e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, parent].join(',')}) and restart Servify, then plan again.`
+            ? ` Add it (or a folder above it) to SERVIFY_HOST_MOUNTS (e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, src].join(",")}) and restart Servify, then plan again.`
             : '';
           w('block', 'volumes', `host folder ${src} → ${dest}: ${why}.${fix}`);
         }
@@ -830,6 +829,7 @@ async function run(rec: MigrationRecord) {
         icon: s.icon || svc.icon,
         aliases: s.aliases.filter((a) => a !== svc.slug),
         publicTcpPort: null,
+        publicHttp: false,
         imageAutoUpdate: false,
         secretKeys: Object.keys(env.get(s.containerId) ?? {}).filter((k) => SECRET_RE.test(k)),
         cmd: s.cmd,
@@ -997,7 +997,19 @@ async function rollback(rec: MigrationRecord) {
     });
   }
   for (const c of order) {
-    if (!c.wasRunning || !c.stopped) continue;
+    if (!c.wasRunning) continue;
+    // Not only the ones recorded as stopped: a stop that failed half-way, or a restart during it, never got recorded.
+    const now = await d.inspectContainer(c.id).catch(() => null);
+    if (!now) {
+      problems.push(`${c.name} no longer exists`);
+      continue;
+    }
+    if (now.State?.Running) {
+      if (c.stopped) logLine(rec, `${c.name} is already running`);
+      c.stopped = false;
+      save(rec);
+      continue;
+    }
     await attempt(`starting ${c.name} again`, async () => {
       let last: Error | null = null;
       for (let i = 0; i < 6; i++) {
