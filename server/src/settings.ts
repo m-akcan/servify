@@ -120,6 +120,8 @@ export type Settings = {
   trafficAlerts: z.infer<typeof trafficAlertsSchema>;
   /** …and traffic.errors / traffic.slow / traffic.recovered, when those were introduced. */
   trafficEventsAdded?: boolean;
+  /** …and monitor.down / monitor.up / monitor.cert_expiring (uptime checks), when those were introduced. */
+  monitorEventsAdded?: boolean;
 };
 
 export const trafficAlertsSchema = z.object({
@@ -207,6 +209,12 @@ export function getSettings(): Settings {
     const added = ['traffic.errors', 'traffic.slow', 'traffic.recovered'] as const;
     for (const ch of cache.notifications.channels) if (ch.events.includes('service.crashed')) for (const e of added) if (!ch.events.includes(e)) ch.events.push(e);
     cache.trafficEventsAdded = true;
+    save(cache);
+  }
+  if (!cache.monitorEventsAdded) {
+    const added = ['monitor.down', 'monitor.up', 'monitor.cert_expiring'] as const;
+    for (const ch of cache.notifications.channels) if (ch.events.includes('service.crashed')) for (const e of added) if (!ch.events.includes(e)) ch.events.push(e);
+    cache.monitorEventsAdded = true;
     save(cache);
   }
   if (!cache.updateEventAdded) {
