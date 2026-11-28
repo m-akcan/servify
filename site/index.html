@@ -6,7 +6,7 @@
     <title>Servify — your own deploy platform, on your machine</title>
     <meta
       name="description"
-      content="Servify is an open-source, local-first platform for running your services. Deploy from git, Docker images or a folder, scale behind a built-in load balancer, and let AI agents drive it over MCP."
+      content="Servify is an open-source, local-first platform for running your services. Deploy from git, Docker images or a folder, scale behind a built-in load balancer, watch uptime and errors with alerts on your phone, and let AI agents drive it over MCP."
     />
     <meta name="theme-color" content="#0b0c0a" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
@@ -65,6 +65,7 @@
       <div class="wrap nav-inner">
         <a class="brand" href="#top" aria-label="Servify home"><img src="favicon.svg" alt="" />servify</a>
         <nav class="nav-links" aria-label="Sections">
+          <a class="nav-new" href="#new">New</a>
           <a href="#deploy">Deploy</a>
           <a href="#scale">Scale</a>
           <a href="#agents">Agents</a>
@@ -89,6 +90,7 @@
         <div class="wrap">
           <div class="hero-copy">
             <span class="pill reveal"><span class="dot"></span>Open source <span class="sep">/</span> MIT <span class="sep">/</span> Local-first</span>
+            <a class="pill pill-new reveal" href="#new"><b>New in 0.5</b><span class="sep pn-long">/</span><span class="pn-long">Uptime, phone alerts, log search</span><svg><use href="#i-arrow" /></svg></a>
             <h1 class="reveal" style="--d: 60ms">Your own deploy platform.<br /><em>On your own machine.</em></h1>
             <p class="hero-sub reveal" style="--d: 120ms">
               Deploy from GitHub, Docker images or a folder on your disk. Scale any service to as many replicas as you need behind a built-in load
@@ -119,6 +121,121 @@
         </div>
       </section>
 
+      <!-- ───────────── what's new ───────────── -->
+      <section class="section" id="new">
+        <div class="wrap">
+          <div class="section-head reveal">
+            <span class="mono-label">New in 0.5</span>
+            <h2>Know when something breaks. <em>Even when you’re not looking.</em></h2>
+            <p class="lede">
+              Servify now checks your sites from the outside, notices when a service starts failing, searches every log at once and tells your
+              phone, without Google in the middle.
+            </p>
+          </div>
+
+          <div class="news-grid">
+            <article class="card news reveal">
+              <div class="news-copy">
+                <div class="prod-ico"><svg><use href="#i-bell" /></svg></div>
+                <h3>Alerts on your phone</h3>
+                <p>
+                  The Android app shows a notification when a service goes down, a deploy or backup fails, or the disk fills up. With the ntfy app
+                  as your UnifiedPush distributor they arrive within seconds, encrypted for your phone only, so the push server sees nothing but
+                  ciphertext. No Google account. Without ntfy, the phone checks every 15 minutes.
+                </p>
+              </div>
+              <div class="news-art art-phone" aria-hidden="true">
+                <div class="phone">
+                  <div class="phone-bar"><span>9:41</span><i></i></div>
+                  <div class="notif">
+                    <img class="notif-ico" src="favicon.svg" alt="" />
+                    <div><b>Servify <span>now</span></b><span>next.example.com is down: connection timed out after 10 s</span></div>
+                  </div>
+                  <div class="notif dim">
+                    <img class="notif-ico" src="favicon.svg" alt="" />
+                    <div><b>Servify <span>2 h</span></b><span>Backup of db failed</span></div>
+                  </div>
+                  <div class="phone-foot"><span class="pill-s ok">instant via ntfy</span><span class="pill-s">encrypted</span></div>
+                </div>
+              </div>
+            </article>
+
+            <article class="card news reveal" style="--d: 80ms">
+              <div class="news-copy">
+                <div class="prod-ico"><svg><use href="#i-heart" /></svg></div>
+                <h3>Uptime checks and a status page</h3>
+                <p>
+                  Every domain of every web service gets a check, every minute, through its real public address, so DNS, port forwarding and
+                  certificates are tested too. Add your own URLs and TCP ports. Then pick the checks for a public status page, on its own domain or
+                  at a path like <code>/status</code>.
+                </p>
+                <p class="news-next"><span class="pill-s build">next release</span>More than one status page: one per product, each on its own domain or path.</p>
+              </div>
+              <div class="news-art art-status" aria-hidden="true">
+                <div class="status-head"><span class="mono">status.example.com</span><span class="pill-s ok">all systems up</span></div>
+                <div class="uptime-row"><span class="u-name">Shop</span><span class="u-pct">99.98%</span><span class="u-bars"></span></div>
+                <div class="uptime-row"><span class="u-name">API</span><span class="u-pct">100%</span><span class="u-bars"></span></div>
+                <div class="uptime-row"><span class="u-name">Blog</span><span class="u-pct">99.2%</span><span class="u-bars"><i style="left: 71%"></i><i class="warn" style="left: 88%"></i></span></div>
+                <div class="status-foot mono"><span>90 days</span><span>today</span></div>
+              </div>
+            </article>
+
+            <article class="card news reveal">
+              <div class="news-copy">
+                <div class="prod-ico"><svg><use href="#i-search" /></svg></div>
+                <h3>Search every log at once</h3>
+                <p>
+                  Press <kbd>/</kbd> anywhere in the dashboard and search the logs of all your services together, up to 7 days back, in milliseconds.
+                  Filter by project, service, level and time, or watch new matches arrive live. The phone app has the same search, and AI agents get
+                  it as MCP tools.
+                </p>
+              </div>
+              <div class="news-art art-logs" aria-hidden="true">
+                <div class="log-search"><svg><use href="#i-search" /></svg><span class="mono">"payment failed"</span><kbd>/</kbd></div>
+                <div class="log-hit"><span class="t">12:04:31</span><span class="s">shop</span><span class="lv err">error</span><span class="m">payment failed: card declined</span></div>
+                <div class="log-hit"><span class="t">12:03:58</span><span class="s">api</span><span class="lv err">error</span><span class="m">payment failed: provider timed out</span></div>
+                <div class="log-hit"><span class="t">11:59:12</span><span class="s">worker</span><span class="lv warn">warn</span><span class="m">retrying job 81 after payment failed</span></div>
+                <div class="log-foot mono"><span>3 matches · all services · 7 days</span><span>4 ms</span></div>
+              </div>
+            </article>
+
+            <article class="card news reveal" style="--d: 80ms">
+              <div class="news-copy">
+                <div class="prod-ico"><svg><use href="#i-chart" /></svg></div>
+                <h3>Error-spike alerts</h3>
+                <p>
+                  Servify compares each service with its own usual figures and tells you when it suddenly fails many requests (5xx), turns away real
+                  visitors (4xx from people, bots and scanners left out) or gets slow (p95). One alert with the paths behind it, and an all-clear
+                  when it’s over.
+                </p>
+              </div>
+              <div class="news-art art-spike" aria-hidden="true">
+                <svg class="spike" viewBox="0 0 320 84" preserveAspectRatio="none">
+                  <path class="usual" d="M0 66H320" />
+                  <path class="area" d="M0 72 L40 71 L80 72 L120 70 L150 71 L165 22 L185 16 L205 26 L220 69 L260 71 L320 70 V84 H0 Z" />
+                  <path class="line" d="M0 72 L40 71 L80 72 L120 70 L150 71 L165 22 L185 16 L205 26 L220 69 L260 71 L320 70" />
+                </svg>
+                <div class="spike-legend mono"><span><i class="k-err"></i>5xx share</span><span><i class="k-usual"></i>usual</span></div>
+                <div class="alert-line"><span class="pill-s err">alert</span><span>shop: 38% of requests failed with 5xx in the last 5 minutes, usually 0.2%, top path /api/submit</span></div>
+                <div class="alert-line"><span class="pill-s ok">all clear</span><span>shop is back to normal after 14 minutes</span></div>
+              </div>
+            </article>
+          </div>
+
+          <div class="card news-more reveal">
+            <span class="mono-label">Also new, since 0.4</span>
+            <ul class="more-grid">
+              <li><svg><use href="#i-disk" /></svg><div><b>Reclaim space</b><span>See what deleted services left behind (volumes, images, networks) with sizes, and delete it after a check.</span></div></li>
+              <li><svg><use href="#i-swap" /></svg><div><b>Move a service</b><span>To another project, or to another server with its data. If it doesn’t start healthy there, it goes back.</span></div></li>
+              <li><svg><use href="#i-folder" /></svg><div><b>Shared folders, read and write</b><span>Let a job work on an app’s files, like Nextcloud’s background jobs as a Servify cron job.</span></div></li>
+              <li><svg><use href="#i-bell" /></svg><div><b>Notifications that explain</b><span>When a channel can’t deliver, Servify says what went wrong and how to fix it, in plain words.</span></div></li>
+              <li><svg><use href="#i-key" /></svg><div><b>Registry logins</b><span>Pull private images from GHCR and other registries with a login you add in Settings.</span></div></li>
+              <li><svg><use href="#i-gauge" /></svg><div><b>Traffic on your phone</b><span>The Android app’s Traffic screen, and a Requests tab for every service.</span></div></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
       <!-- ───────────── deploy anything ───────────── -->
       <section class="section" id="deploy">
         <div class="wrap">
@@ -141,7 +258,7 @@
             <article class="card source reveal" style="--d: 80ms">
               <div class="ico"><svg><use href="#i-box" /></svg></div>
               <h3>Docker images</h3>
-              <p>Any public image, or private registries using your existing <code>docker login</code>.</p>
+              <p>Any public image, or private ones from GHCR and other registries, with a login you add in Settings or your existing <code>docker login</code>.</p>
               <div class="input-mock">ghcr.io/acme/api:1.4.2<span class="ok">PULLED</span></div>
             </article>
             <article class="card source reveal" style="--d: 160ms">
@@ -254,7 +371,7 @@
               the dashboard.
             </p>
             <ul class="agent-points">
-              <li><span class="n">01</span><div><b>48 tools over MCP</b><span>HTTP and stdio. Deploy, scale, read logs, back up, open environments, import compose files.</span></div></li>
+              <li><span class="n">01</span><div><b>50+ tools over MCP</b><span>HTTP and stdio. Deploy, scale, search every log, back up, open environments, import compose files.</span></div></li>
               <li><span class="n">02</span><div><b>Scoped tokens</b><span>Give an agent full control or read-only access. Read-only tokens can't see secret values.</span></div></li>
               <li><span class="n">03</span><div><b>Every action is attributed</b><span>The activity feed shows which token did what, and when.</span></div></li>
               <li><span class="n">04</span><div><b>A REST API too</b><span>The same operations for scripts, CI and anything else.</span></div></li>
@@ -287,8 +404,8 @@
             <article class="card prod reveal" style="--d: 120ms">
               <div class="prod-ico"><svg><use href="#i-bell" /></svg></div>
               <h3>Alerts where you look</h3>
-              <p>Slack, Discord, Telegram, ntfy, email or a webhook when a deploy fails, a service goes down, a backup breaks or a server runs low on disk or memory.</p>
-              <div class="prod-demo brands"><i data-brand="discord"></i><i data-brand="telegram"></i><span class="mono faint">+ Slack · email · ntfy</span></div>
+              <p>Slack, Discord, Telegram, ntfy, email, a webhook or the phone app when a deploy fails, a site stops answering, errors spike, a backup breaks or a server runs low on disk or memory.</p>
+              <div class="prod-demo brands"><i data-brand="discord"></i><i data-brand="telegram"></i><span class="mono faint">+ Slack · email · ntfy · phone</span></div>
             </article>
             <article class="card prod reveal">
               <div class="prod-ico" data-brand="postgres"><svg><use href="#i-disk" /></svg></div>
@@ -317,7 +434,7 @@
             <article class="card prod reveal" style="--d: 60ms">
               <div class="prod-ico"><svg><use href="#i-server" /></svg></div>
               <h3>More than one server</h3>
-              <p>Add a machine with one command; it only needs Docker and dials out, so no ports to open. Place or move services there, and they still reach each other by name.</p>
+              <p>Add a machine with one command; it only needs Docker and dials out, so no ports to open. Place services there or move them over with their data, and they still reach each other by name.</p>
               <div class="prod-demo"><span class="dot ok"></span><span class="mono">home-server</span><span class="arrow">↔</span><span class="dot ok"></span><span class="mono">laptop</span></div>
             </article>
             <article class="card prod reveal" style="--d: 120ms">
@@ -328,7 +445,7 @@
             </article>
           </div>
           <div class="prod-strip reveal">
-            <span><svg><use href="#i-lines" /></svg>7 days of logs and metrics, searchable</span>
+            <span><svg><use href="#i-lines" /></svg>7 days of logs and metrics, all logs searchable at once</span>
             <span><svg><use href="#i-lock" /></svg>Secrets encrypted at rest</span>
             <span><svg><use href="#i-heart" /></svg>Health checks that wait for databases to be ready</span>
           </div>
@@ -349,7 +466,7 @@
             <div class="cell reveal"><svg class="ci"><use href="#i-link" /></svg><h3>Variable references</h3><p>Point one service at another and it stays in sync. Drag between nodes to wire it up.</p><code>${{ postgres.DATABASE_URL }}</code></div>
             <div class="cell reveal" style="--d: 60ms"><svg class="ci"><use href="#i-undo" /></svg><h3>One-click rollback</h3><p>Go back to any previous deploy, with a diff of what changed in its config.</p></div>
             <div class="cell reveal" style="--d: 120ms"><svg class="ci"><use href="#i-clock" /></svg><h3>Cron jobs</h3><p>Give a service a schedule and it runs on time, with history, exit codes and output.</p><code>0 9 * * 1-5 → Weekdays at 09:00</code></div>
-            <div class="cell reveal"><svg class="ci"><use href="#i-disk" /></svg><h3>Volumes you can move</h3><p>Detach a volume and drag it onto another service; the data stays. Mount host folders for media, or give each replica its own volume.</p></div>
+            <div class="cell reveal"><svg class="ci"><use href="#i-disk" /></svg><h3>Volumes you can move</h3><p>Detach a volume and drag it onto another service; the data stays. Share it with a job, read-only or read and write, mount host folders for media, or give each replica its own volume.</p></div>
             <div class="cell reveal" style="--d: 60ms"><svg class="ci"><use href="#i-file" /></svg><h3>Projects as code</h3><p>Export a whole project to one file and import it anywhere.</p><code>servify.json</code></div>
             <div class="cell reveal" style="--d: 120ms"><svg class="ci"><use href="#i-bolt" /></svg><h3>Built-in load tester</h3><p>Send real traffic through the balancer and watch replicas and autoscaling react.</p></div>
             <div class="cell reveal"><svg class="ci"><use href="#i-table" /></svg><h3>Database browser</h3><p>Browse tables and rows in Postgres and MySQL, and run SQL that stays read-only until you allow writes. Nothing extra to install or expose.</p></div>
@@ -478,6 +595,21 @@
               <div class="ans">Any MCP client: Claude Code, Claude Desktop, Cursor and others. It supports Streamable HTTP at <code>/mcp</code> and a stdio bridge for clients that launch a command.</div>
             </details>
             <details class="reveal">
+              <summary>Do phone alerts need Google?<span class="plus"></span></summary>
+              <div class="ans">
+                No. Install the free ntfy app (F-Droid or Google Play) and the Servify app uses it to receive alerts within seconds. Each alert is encrypted with your phone’s
+                own keys, so ntfy.sh or your own ntfy server only passes along ciphertext. Without ntfy, the app checks for new alerts every 15 minutes instead.
+              </div>
+            </details>
+            <details class="reveal">
+              <summary>Can I check sites that Servify doesn’t host?<span class="plus"></span></summary>
+              <div class="ans">
+                Yes. Besides the automatic checks for your own domains, add any <code>http(s)://</code> address (with the status codes you expect, or text the page must
+                contain) or a TCP <code>host:port</code>, checked every 30 seconds to 10 minutes. Checking your own public domain from inside your network needs a router that
+                supports NAT loopback.
+              </div>
+            </details>
+            <details class="reveal">
               <summary>What happens to my services if Servify stops?<span class="plus"></span></summary>
               <div class="ans">Your containers keep running in Docker, but the <code>:8080</code> router stops with Servify, so their <code>.localhost</code> addresses go quiet. When Servify starts again it re-adopts everything and picks up where it left off.</div>
             </details>
@@ -513,6 +645,7 @@
         <a class="brand" href="#top"><img src="favicon.svg" alt="" />servify</a>
         <span>MIT licensed. Fonts: Geist (SIL OFL).</span>
         <nav aria-label="Footer">
+          <a href="#new">What’s new</a>
           <a href="#deploy">Deploy</a>
           <a href="#agents">Agents</a>
           <a href="#start">Quick start</a>
