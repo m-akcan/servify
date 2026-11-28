@@ -109,7 +109,9 @@ export async function runJob(svc: Service, trigger: JobRun['trigger'], actor: Ac
     const spec: any = {
       Image: dep.image,
       Env: Object.entries(env).map(([k, v]) => `${k}=${v}`),
-      Labels: { 'servify.job': 'true', [LABEL.instance]: INSTANCE_ID, [LABEL.project]: project.id, [LABEL.service]: svc.id, 'servify.run': run.id },
+      // servify.managed is set explicitly: a container inherits its image's labels, and an image Servify built for
+      // another service carries servify.managed=true, which would make the reconciler stop this run as a stray replica.
+      Labels: { 'servify.job': 'true', [LABEL.managed]: 'false', [LABEL.instance]: INSTANCE_ID, [LABEL.project]: project.id, [LABEL.service]: svc.id, [LABEL.deployment]: dep.id, 'servify.run': run.id },
       HostConfig: {
         Mounts: [...mountsFor(svc.id, dep.config.volumes, 0), ...host.mounts],
         ...(host.binds.length ? { Binds: host.binds } : {}),

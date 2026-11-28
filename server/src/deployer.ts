@@ -203,7 +203,8 @@ async function runPreDeploy(svc: Service, dep: Deployment, env: Record<string, s
     Env: Object.entries({ ...env, SERVIFY_PRE_DEPLOY: '1' }).map(([k, v]) => `${k}=${v}`),
     Entrypoint: ['/bin/sh', '-c'],
     Cmd: [command],
-    Labels: { 'servify.predeploy': 'true', [LABEL.instance]: INSTANCE_ID, [LABEL.project]: svc.projectId, [LABEL.service]: svc.id, [LABEL.deployment]: dep.id },
+    // Not a replica, whatever labels the image carries (see the job containers in cronjobs.ts).
+    Labels: { 'servify.predeploy': 'true', [LABEL.managed]: 'false', [LABEL.instance]: INSTANCE_ID, [LABEL.project]: svc.projectId, [LABEL.service]: svc.id, [LABEL.deployment]: dep.id },
     HostConfig: {
       Mounts: [...mountsFor(svc.id, dep.config.volumes, 0), ...host.mounts],
       ...(host.binds.length ? { Binds: host.binds } : {}),
