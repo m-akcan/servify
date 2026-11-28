@@ -5,6 +5,7 @@ import { PullScroll } from '../ui/pull.tsx';
 import { timeAgo, num } from '../../../web/src/lib/format.ts';
 import type { ProjectListItem } from '../../../web/src/lib/types.ts';
 import type { Overview } from '../../../server/src/types.ts';
+import { serverHas } from '../lib/appversion.ts';
 
 const PROBLEM = new Set(['crashed', 'failed', 'degraded']);
 
@@ -57,6 +58,11 @@ export function Home() {
         }
         right={
           <>
+            {serverHas(api.base, 'uptime') && (
+              <button className="icon-btn" onClick={() => nav.push({ name: 'uptime' })} aria-label="Uptime">
+                <Icon name="wave" size={20} />
+              </button>
+            )}
             <button className="icon-btn" onClick={() => nav.push({ name: 'traffic' })} aria-label="Traffic">
               <Icon name="pulse" size={20} />
             </button>
