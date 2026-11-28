@@ -60,6 +60,10 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     // App lock: BiometricPrompt with fingerprint/face or the screen lock (SecureStorePlugin).
     implementation "androidx.biometric:biometric:1.1.0"
+    // Push alerts without Google: UnifiedPush (a distributor app such as ntfy delivers Servify's Web Push messages),
+    // and a WorkManager check every 15 minutes when no distributor is installed (PushAlertsPlugin).
+    implementation "org.unifiedpush.android:connector:3.3.6"
+    implementation "androidx.work:work-runtime:2.10.5"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

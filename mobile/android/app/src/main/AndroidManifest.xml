@@ -31,6 +31,15 @@
             android:name=".InstallStatusReceiver"
             android:exported="false" />
 
+        <!-- Push alerts from a UnifiedPush distributor app such as ntfy (AlertPushService); never exported. -->
+        <service
+            android:name=".AlertPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -47,4 +56,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Updates of this app, downloaded from the user's own Servify (AppUpdatePlugin). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Alerts from the user's Servify (Android 13+ asks the user). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

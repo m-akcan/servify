@@ -14,6 +14,8 @@ import { ProjectView } from './views/Project.tsx';
 import { ServiceView } from './views/Service.tsx';
 import { Settings } from './views/Settings.tsx';
 import { Traffic } from './views/Traffic.tsx';
+import { Alerts } from './views/Alerts.tsx';
+import { syncPush, forgetPush, collectLaunchTarget, peekLaunchTarget, takeLaunchTargetFor, onLaunchTarget, onPushEvent } from './lib/push.ts';
 import { UpdateBanner } from './views/UpdateBanner.tsx';
 import { resetOffer } from './lib/appupdate.ts';
 import type { ServerEvent } from '../../server/src/types.ts';
@@ -71,6 +73,22 @@ export function App() {
     [],
   );
 
+  // A tapped alert notification for another signed-in server: switch to it (SignedIn then opens the service).
+  useEffect(() => {
+    if (boot.phase !== 'ready') return;
+    const go = () => {
+      const t = peekLaunchTarget();
+      if (t && t.instance !== boot.server.id && servers.list().some((s) => s.id === t.instance)) void open(t.instance);
+    };
+    void collectLaunchTarget().then(go);
+    const offOpened = onPushEvent('opened', () => void collectLaunchTarget());
+    const offTarget = onLaunchTarget(go);
+    return () => {
+      offOpened();
+      offTarget();
+    };
+  }, [boot, open]);
+
   // Offer the app lock once: to new users after their first sign-in, to existing ones after the update.
   const offered = useRef(false);
   useEffect(() => {
@@ -121,6 +139,8 @@ export function App() {
             // out by hand removes the server from this phone.
             if (reason !== undefined) await servers.forgetToken(id).catch(() => {});
             else await servers.remove(id).catch(() => {});
+            // Signed out: no more alerts from that server on this phone (Servify forgets the phone's push setup too).
+            await forgetPush(id);
             stacks.current.delete(id);
             // Keep the address so signing back in is one step.
             setBoot({ phase: 'connect', prefill: boot.server, reason, canCancel: servers.list().some((s) => s.id !== id) });
@@ -261,7 +281,7 @@ function SignedIn({
           throw e;
         }
       };
-    return { base: base.base, get: guard(base.get), post: guard(base.post), del: guard(base.del) } as typeof base;
+    return { base: base.base, get: guard(base.get), post: guard(base.post), put: guard(base.put), del: guard(base.del) } as typeof base;
   }, [server.url, token]);
 
   // One live event stream for the whole app.
@@ -303,6 +323,18 @@ function SignedIn({
       .catch(() => {});
   }, [api, server.id, server.version]);
 
+  // Push alerts: keep the phone's registration and Servify in step at every start (lib/push.ts). After /auth/status
+  // has answered, so the server's features are known.
+  useEffect(() => {
+    const t = setTimeout(() => void syncPush(server, api).catch(() => {}), 1500);
+    // The distributor handed out a new endpoint while the app is open: give it to Servify.
+    const off = onPushEvent('endpoint', (e) => e.instance === server.id && void syncPush(server, api).catch(() => {}));
+    return () => {
+      clearTimeout(t);
+      off();
+    };
+  }, [server, api]);
+
   // Another server's (or no) offer until this one has answered.
   useEffect(() => () => resetOffer(), [server.id]);
 
@@ -333,6 +365,19 @@ function SignedIn({
     [],
   );
 
+  // A tapped alert notification: open its service (or project, or the alert list).
+  useEffect(() => {
+    const go = () => {
+      const t = takeLaunchTargetFor(server.id);
+      if (!t) return;
+      if (t.serviceId && t.serviceName) nav.push({ name: 'service', id: t.serviceId, title: t.serviceName });
+      else if (t.projectId && t.projectName) nav.push({ name: 'project', id: t.projectId, title: t.projectName });
+      else nav.push({ name: 'alerts' });
+    };
+    go();
+    return onLaunchTarget(go);
+  }, [server.id, nav]);
+
   // Android back: close a sheet, else go back a screen, else leave the app.
   const depth = useRef(stack.length);
   depth.current = stack.length;
@@ -358,6 +403,7 @@ function SignedIn({
           {top.name === 'project' && <ProjectView id={top.id} title={top.title} />}
           {top.name === 'service' && <ServiceView id={top.id} title={top.title} />}
           {top.name === 'traffic' && <Traffic />}
+          {top.name === 'alerts' && <Alerts />}
           {top.name === 'settings' && (
             <Settings
               onSwitch={onSwitch}

@@ -93,6 +93,7 @@ export type Client = {
   base: string;
   get<T>(path: string): Promise<T>;
   post<T>(path: string, body?: unknown): Promise<T>;
+  put<T>(path: string, body?: unknown): Promise<T>;
   del<T>(path: string): Promise<T>;
 };
 
@@ -101,6 +102,7 @@ export function client(base: string, token: string): Client {
     base,
     get: (p) => call(base, token, 'GET', p),
     post: (p, b) => call(base, token, 'POST', p, b ?? {}),
+    put: (p, b) => call(base, token, 'PUT', p, b ?? {}),
     del: (p) => call(base, token, 'DELETE', p),
   };
 }

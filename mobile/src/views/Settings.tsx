@@ -7,6 +7,7 @@ import { appUpdate, checkForAppUpdate, currentOffer, onOffer, dismiss } from '..
 import { APP_VERSION, APP_VERSION_CODE } from '../lib/appversion.ts';
 import { Icon, TopBar, confirmSheet, toast, toastError } from '../ui/kit.tsx';
 import { timeAgo } from '../../../web/src/lib/format.ts';
+import { AlertSettings } from './AlertSettings.tsx';
 
 export function Settings({ onSwitch, onAddServer, onSignOut }: { onSwitch: (id: string) => void; onAddServer: () => void; onSignOut: () => void }) {
   const { server } = useSession();
@@ -89,14 +90,7 @@ export function Settings({ onSwitch, onAddServer, onSignOut }: { onSwitch: (id: 
 
         <AppUpdates />
 
-        <div className="section-title">
-          <span className="label">Alerts</span>
-        </div>
-        <div className="card" style={{ padding: 14, fontSize: 13 }}>
-          <div className="dim">
-            For push alerts when a service crashes or a deploy fails, add an <b>ntfy</b> channel in the dashboard (Settings → Notifications) and install the ntfy app on this phone.
-          </div>
-        </div>
+        <AlertSettings />
 
         <div className="faint mono" style={{ fontSize: 11, textAlign: 'center', marginTop: 32 }}>
           Servify for Android {APP_VERSION}
