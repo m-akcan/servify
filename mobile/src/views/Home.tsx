@@ -8,12 +8,46 @@ import type { Overview } from '../../../server/src/types.ts';
 
 const PROBLEM = new Set(['crashed', 'failed', 'degraded']);
 
+// Same choices and order as the dashboard's project list (web/src/views/Home.tsx).
+type SortKey = 'name' | 'recent' | 'services' | 'newest';
+const SORTS: [SortKey, string][] = [
+  ['name', 'Name'],
+  ['recent', 'Recently deployed'],
+  ['services', 'Most services'],
+  ['newest', 'Newest'],
+];
+const SORT_KEY = 'servify.app.projects.sort';
+function savedSort(): SortKey {
+  try {
+    const v = localStorage.getItem(SORT_KEY);
+    return SORTS.some(([k]) => k === v) ? (v as SortKey) : 'name';
+  } catch {
+    return 'name';
+  }
+}
+const byName = (a: ProjectListItem, b: ProjectListItem) => a.name.localeCompare(b.name);
+const SORTERS: Record<SortKey, (a: ProjectListItem, b: ProjectListItem) => number> = {
+  name: byName,
+  recent: (a, b) => (b.lastDeployAt ?? 0) - (a.lastDeployAt ?? 0) || byName(a, b),
+  services: (a, b) => b.serviceCount - a.serviceCount || byName(a, b),
+  newest: (a, b) => b.createdAt - a.createdAt || byName(a, b),
+};
+
 export function Home() {
   const { api, server, live } = useSession();
   const nav = useNav();
   const [projects, setProjects] = useState<ProjectListItem[] | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sort, setSortState] = useState<SortKey>(savedSort);
+  const setSort = (v: SortKey) => {
+    setSortState(v);
+    try {
+      localStorage.setItem(SORT_KEY, v);
+    } catch {
+      /* not remembered; the choice still applies */
+    }
+  };
   useTick();
 
   const load = useCallback(async () => {
@@ -38,7 +72,7 @@ export function Home() {
     if (ev.type === 'service.updated' || ev.type === 'service.deleted' || ev.type === 'project.updated' || ev.type === 'project.deleted' || ev.type === 'deployment.updated') refetch();
   });
 
-  const top = projects?.filter((p) => !p.parentId) ?? [];
+  const top = (projects?.filter((p) => !p.parentId) ?? []).sort(SORTERS[sort]);
   const all = top.flatMap((p) => p.services.map((s) => ({ ...s, project: p })));
   const problems = all.filter((s) => PROBLEM.has(s.status));
   const running = all.filter((s) => s.status === 'running').length;
@@ -131,8 +165,22 @@ export function Home() {
             )}
 
             <div className="section-title">
-              <span className="label">Projects</span>
-              <span className="label">{top.length}</span>
+              <span className="label">
+                Projects <span className="faint">{top.length}</span>
+              </span>
+              {top.length > 1 && (
+                <label className="sort-pick">
+                  <Icon name="sliders" size={12} />
+                  <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort projects">
+                    {SORTS.map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <Icon name="chevronDown" size={12} />
+                </label>
+              )}
             </div>
             {top.length === 0 ? (
               <div className="card empty">

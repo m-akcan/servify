@@ -1573,3 +1573,32 @@ button.bar-row:active {
   font-size: var(--fs-12);
   text-align: center;
 }
+
+/* ───────────── project sort ───────────── */
+.sort-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  font-weight: 550;
+}
+.sort-pick:focus-within {
+  border-color: var(--signal-line);
+}
+.sort-pick select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: none;
+  border: 0;
+  outline: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+}
