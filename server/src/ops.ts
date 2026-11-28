@@ -574,6 +574,17 @@ export const updateServiceInput = z.object({
   buildTarget: z.string().max(64).nullable().optional().describe('Multi-stage build target'),
   sleepAfterMinutes: z.number().int().min(1).max(1440).nullable().optional().describe('HTTP services: stop after this many idle minutes; the next request starts it again (takes a few seconds)'),
   accessLog: z.boolean().optional().describe('HTTP services: record the router access log (requests, referrers, user agents; no IPs). On by default; takes effect immediately'),
+  trafficAlerts: z
+    .object({
+      muted: z.boolean().optional().describe('No error-spike alerts for this service'),
+      errorPct: z.number().min(1).max(100).nullable().optional().describe('Alert when this share of requests fails with 5xx (null = the instance setting)'),
+      minRequests: z.number().int().min(5).max(100_000).nullable().optional().describe('Windows with fewer requests never alert (null = the instance setting)'),
+      clientErrors: z.boolean().nullable().optional().describe('Alert on 4xx answers to people well above usual (null = the instance setting)'),
+      slowMs: z.number().int().min(0).max(600_000).nullable().optional().describe('p95 latency line in ms, 0 = no slow alerts (null = the instance setting)'),
+    })
+    .nullable()
+    .optional()
+    .describe('HTTP services: error-spike alerts (server errors, visitor 4xx, slow, unreachable). Fields left out stay; null fields use the instance setting; null clears them all'),
   access: z
     .object({
       allow: z.array(z.string()).max(500).nullable().optional().describe('Only these IPs/CIDRs (IPv4 or IPv6) may connect; "private" = private networks only (RFC 1918, loopback, ULA, link-local, 100.64.0.0/10 for Tailscale). Empty/null = anyone'),
@@ -790,6 +801,11 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
   if (patch.imageAutoUpdate !== undefined) set('imageAutoUpdate', patch.imageAutoUpdate, 'image auto-update');
   if (patch.pullOnDeploy !== undefined) set('pullOnDeploy', patch.pullOnDeploy, 'pull before every deploy');
   if (patch.accessLog !== undefined) set('accessLog', patch.accessLog, 'access log');
+  if (patch.trafficAlerts !== undefined) {
+    const t: Record<string, unknown> = patch.trafficAlerts === null ? {} : { ...(svc.trafficAlerts ?? {}), ...patch.trafficAlerts };
+    for (const k of Object.keys(t)) if (t[k] === null || t[k] === undefined || (k === 'muted' && t[k] === false)) delete t[k];
+    set('trafficAlerts', Object.keys(t).length ? (t as Service['trafficAlerts']) : undefined, 'traffic alerts');
+  }
   let accessPassword: string | null = null;
   if (patch.access !== undefined) {
     const merged = mergeAccess(svc, patch.access as any);
@@ -1591,7 +1607,7 @@ export async function duplicateService(actor: Actor, serviceId: string) {
   else Object.assign(input, { path: s.path, dockerfile: s.dockerfile });
   const r = await createService(actor, src.projectId, input, { trustedPath: true }); // the same folder as the original
   if (s.type === 'upload' && s.uploadId) copyUpload(src.id, r.service.id, s);
-  await updateService(actor, r.service.id, { volumes: portableMounts(actor, src.nodeId, structuredClone(src.volumes), []).map(({ volumeId, ...v }) => v), healthcheck: src.healthcheck, strategy: src.strategy, secretKeys: src.secretKeys, resources: src.resources, schedule: src.schedule ?? null, scheduleTz: src.scheduleTz ?? null, scheduleCatchUp: src.scheduleCatchUp ?? null, cmd: src.cmd ?? null, entrypoint: src.entrypoint ?? null, buildArgs: src.buildArgs ?? null, buildTarget: src.buildTarget ?? null, watchPaths: src.watchPaths ?? null, preDeployCommand: src.preDeployCommand ?? null, imageAutoUpdate: src.imageAutoUpdate ?? false, pullOnDeploy: src.pullOnDeploy ?? false, accessLog: src.accessLog !== false, ...(src.sleepAfterMinutes ? { sleepAfterMinutes: src.sleepAfterMinutes } : {}) }, { quiet: true });
+  await updateService(actor, r.service.id, { volumes: portableMounts(actor, src.nodeId, structuredClone(src.volumes), []).map(({ volumeId, ...v }) => v), healthcheck: src.healthcheck, strategy: src.strategy, secretKeys: src.secretKeys, resources: src.resources, schedule: src.schedule ?? null, scheduleTz: src.scheduleTz ?? null, scheduleCatchUp: src.scheduleCatchUp ?? null, cmd: src.cmd ?? null, entrypoint: src.entrypoint ?? null, buildArgs: src.buildArgs ?? null, buildTarget: src.buildTarget ?? null, watchPaths: src.watchPaths ?? null, preDeployCommand: src.preDeployCommand ?? null, imageAutoUpdate: src.imageAutoUpdate ?? false, pullOnDeploy: src.pullOnDeploy ?? false, accessLog: src.accessLog !== false, trafficAlerts: src.trafficAlerts ?? null, ...(src.sleepAfterMinutes ? { sleepAfterMinutes: src.sleepAfterMinutes } : {}) }, { quiet: true });
   const svc = servicesTable.get(r.service.id)!;
   if (src.templateId) {
     svc.templateId = src.templateId;
@@ -1620,7 +1636,7 @@ export type ProjectSpec = {
 
 const SPEC_KEYS = [
   'name', 'icon', 'templateId', 'source', 'protocol', 'port', 'replicas', 'strategy', 'healthcheck', 'autoscale',
-  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'cluster', 'x', 'y',
+  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'cluster', 'x', 'y',
 ] as const;
 
 export function exportProject(projectId: string, opts: { secrets?: boolean } = {}): ProjectSpec {
@@ -1708,6 +1724,7 @@ export async function importProject(actor: Actor, spec: ProjectSpec, opts: { dep
       imageAutoUpdate: raw.imageAutoUpdate ?? false,
       pullOnDeploy: raw.pullOnDeploy ?? false,
       accessLog: raw.accessLog !== false,
+      trafficAlerts: raw.trafficAlerts ?? null,
       sleepAfterMinutes: raw.sleepAfterMinutes ?? null,
       preDeployCommand: raw.preDeployCommand ?? null,
       resources: { ...svc.resources, ...(raw.resources ?? {}) },

@@ -1617,3 +1617,87 @@
     margin-left: 2px;
   }
 }
+
+/* ───────────── error-spike alerts (TrafficAlerts.tsx) ───────────── */
+.chart-band {
+  fill: var(--err-soft);
+  stroke: none;
+}
+.chart-band.warn {
+  fill: var(--warn-soft);
+}
+.spike-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.spike-callout {
+  overflow-wrap: anywhere;
+}
+.spike-callout b {
+  color: var(--text);
+}
+.spike-past {
+  padding: 0;
+}
+.spike-past-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 14px;
+  font-size: var(--fs-13);
+  color: var(--text-2);
+  text-align: left;
+}
+.spike-past .spike-list {
+  padding: 0 14px 8px;
+}
+.spike-list {
+  display: flex;
+  flex-direction: column;
+}
+.spike-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 2px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.spike-row:first-child {
+  border-top: 0;
+}
+.spike-row:not(:disabled):hover .spike-row-title {
+  color: var(--signal);
+}
+.spike-row:disabled {
+  cursor: default;
+}
+.spike-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.spike-row-meta {
+  font-size: 11.5px;
+}
+.spike-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.spike-lines {
+  font-size: 12px;
+  line-height: 1.55;
+}
+.spike-edit {
+  padding-top: 4px;
+}

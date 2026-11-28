@@ -84,6 +84,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /events': { level: 'read', filtered: true, query: { project: 'project' } },
   'GET /access-log/recent': { level: 'read', filtered: true },
   'GET /access-log/totals': { level: 'read', filtered: true },
+  'GET /traffic/spikes': { level: 'read', filtered: true },
   // Static or public: the template catalog and the local CA certificate.
   'GET /templates': { level: 'read', filtered: true },
   'GET /certs/local-ca.pem': { level: 'read', filtered: true },
@@ -125,6 +126,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /services/:id/logs/stream': { level: 'read', params: S },
   'GET /services/:id/access-log': { level: 'read', params: S },
   'GET /services/:id/access-log/summary': { level: 'read', params: S },
+  'GET /services/:id/traffic-alerts': { level: 'read', params: S },
   'GET /services/:id/backups': { level: 'read', params: S },
   'GET /services/:id/runs': { level: 'read', params: S },
   // Secrets and data: the handlers also require write (revealSecrets).
@@ -198,6 +200,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'PUT /settings/autostart': { level: 'owner', ownerMessage: SETTINGS },
   'PATCH /settings/general': { level: 'owner', ownerMessage: SETTINGS },
   'PATCH /settings/alerts': { level: 'owner', ownerMessage: SETTINGS },
+  'PATCH /settings/traffic-alerts': { level: 'owner', ownerMessage: SETTINGS },
   'PATCH /settings/disk': { level: 'owner', ownerMessage: SETTINGS },
   'PATCH /settings/https': { level: 'owner', ownerMessage: SETTINGS },
   'POST /settings/notifications/channels': { level: 'owner', ownerMessage: SETTINGS },

@@ -7,6 +7,7 @@ import { Icon } from '../components/Icon.tsx';
 import { ProjectMark } from '../components/ProjectMark.tsx';
 import { Tooltip, Segmented } from '../components/ui.tsx';
 import { ticker, reducedMotion } from '../motion/spring.ts';
+import { TrafficSpikesStrip } from '../components/TrafficAlerts.tsx';
 
 // ───────────────────────────── data ─────────────────────────────
 
@@ -272,6 +273,7 @@ export function TrafficView() {
           <Stat label="Bots · 24 h" value={fmtCount(dayAll.bots)} hint="Crawlers and AI bots (GPTBot, ClaudeBot, PerplexityBot…), recognised by user agent." />
         </div>
 
+        <TrafficSpikesStrip />
         <div className="traffic-layout rise-in" style={{ animationDelay: '80ms' }}>
           {!loaded ? (
             <div className="traffic-board traffic-empty faint">Loading…</div>

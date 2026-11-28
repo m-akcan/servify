@@ -20,6 +20,7 @@ import { publicDomain } from './vars.ts';
 import { challengeResponse, hasPublicCert, sniCallback, defaultContextOptions } from './certs.ts';
 import { getSettings } from './settings.ts';
 import { recordAccess } from './accesslog.ts';
+import { noteRequest, type RouterTag } from './spikes.ts';
 import { compiledFor, cachedAccess, httpGate, ipGate, hookGate, hookFailed, compileRules, matches, normalizeIp, isPrivateIp, noteUntrustedProxy, parseRule, type Denial, type IpMatcher, type CompiledAccess } from './access.ts';
 
 type Upstream = ReturnType<typeof upstreamsFor>[number];
@@ -164,6 +165,9 @@ export function clientIpOf(req: http.IncomingMessage): string {
 
 type Access = { ts: number; t0: number; replica: number | null; bytes: number };
 const ACCESS = Symbol('servify.access');
+/** What Servify itself answered for a request (its own 502/503, access rules), for the error-spike alerts (spikes.ts). */
+const ROUTER = Symbol('servify.router');
+const tagRouter = (res: http.ServerResponse, tag: RouterTag) => ((res as any)[ROUTER] = tag);
 const one = (h: string | string[] | undefined) => (Array.isArray(h) ? h[0] : h) ?? '';
 
 /**
@@ -173,11 +177,14 @@ const one = (h: string | string[] | undefined) => (Array.isArray(h) ? h[0] : h) 
 function trackAccess(req: http.IncomingMessage, res: http.ServerResponse, svc: Service): Access | null {
   const prev = (req as any)[ACCESS] as Access | undefined;
   if (prev !== undefined) return prev;
-  if (svc.accessLog === false) return ((req as any)[ACCESS] = null);
   const a: Access = { ts: Date.now(), t0: performance.now(), replica: null, bytes: 0 };
-  (req as any)[ACCESS] = a;
-  (res as any)[ACCESS] = a;
-  res.once('close', () =>
+  // With the access log off, the error-spike alerts still count the request (without its path).
+  const off = svc.accessLog === false;
+  (req as any)[ACCESS] = off ? null : a;
+  if (!off) (res as any)[ACCESS] = a;
+  res.once('close', () => {
+    noteRequest(svc.id, res.headersSent ? res.statusCode : 499, performance.now() - a.t0, off ? null : (req.url ?? ''), one(req.headers['user-agent']), (res as any)[ROUTER]);
+    if (off) return;
     recordAccess({
       serviceId: svc.id,
       ts: a.ts,
@@ -191,9 +198,9 @@ function trackAccess(req: http.IncomingMessage, res: http.ServerResponse, svc: S
       userAgent: one(req.headers['user-agent']),
       replica: a.replica,
       ip: clientIpOf(req),
-    }),
-  );
-  return a;
+    });
+  });
+  return off ? null : a;
 }
 
 /** A page Servify answers itself (404/502/503): sized, so the access log knows its bytes. */
@@ -233,6 +240,7 @@ function unavailable(res: http.ServerResponse, svc: Service | null, host: string
   }
   const starting = anyReplicaStarting(svc) || svc.status === 'building' || svc.status === 'deploying';
   const h = { 'content-type': 'text/html; charset=utf-8', 'retry-after': '3', 'cache-control': 'no-store' };
+  tagRouter(res, svc.stopped || svc.sleeping || starting ? 'expected' : 'down');
   if (svc.stopped) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is stopped`, 'Start it from the dashboard to bring it back online.'));
   else if (svc.sleeping) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is waking up`, 'It was asleep after a while without visitors. This page refreshes automatically.', true));
   else if (starting) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is starting`, 'A deploy is in progress. This page refreshes automatically.', true));
@@ -302,6 +310,7 @@ function noticeProxy(svc: Service, c: CompiledAccess, req: http.IncomingMessage)
 
 function deny(req: http.IncomingMessage, res: http.ServerResponse, d: Denial) {
   req.resume(); // drain the body so the connection can be reused
+  tagRouter(res, 'gate');
   sendHtml(res, d.status, { 'content-type': 'text/html; charset=utf-8', ...d.headers }, page(d.status, escapeHtml(d.title), escapeHtml(d.message)));
 }
 
@@ -583,6 +592,7 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
       const connectFail = err.code === 'ECONNREFUSED' || err.code === 'ECONNRESET' || err.code === 'EHOSTUNREACH';
       if (retry && connectFail && !sentBody && !res.headersSent) return attempt(false);
       count(svc.id, up.containerId, performance.now() - t0, true);
+      if (!res.headersSent) tagRouter(res, 'down');
       if (!res.headersSent) sendHtml(res, 502, { 'content-type': 'text/html; charset=utf-8' }, page(502, 'Bad gateway', `Replica ${up.index} of ${escapeHtml(svc.name)} did not respond (${err.code ?? err.message}).`));
       else res.destroy();
     });

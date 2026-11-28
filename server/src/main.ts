@@ -5,6 +5,7 @@ import { startAutoRestart } from './autorestart.ts';
 import { startImageChecks } from './imageupdates.ts';
 import { startMobileMirror } from './mobileapp.ts';
 import { startUsageAlerts } from './alerts.ts';
+import { startSpikeAlerts } from './spikes.ts';
 import { startHostStats } from './hoststats.ts';
 import { startDiskGuard, onProtectCleanup } from './diskguard.ts';
 import { Hono } from 'hono';
@@ -155,6 +156,7 @@ async function main() {
   startMetrics();
   startHostStats();
   startUsageAlerts();
+  startSpikeAlerts();
   // Entering low-disk protection runs the clean-ups that are always safe, once: built images beyond the ones kept for
   // rollbacks, leftover build checkouts, and log/metric/access-log rows past their retention. Never volumes or backups.
   onProtectCleanup(async () => {

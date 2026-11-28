@@ -42,7 +42,7 @@ function linkFor(n: Notice): string {
   const p = n.projectId ? projectsTable.get(n.projectId) : null;
   if (!p) return base;
   const s = n.serviceId ? servicesTable.get(n.serviceId) : null;
-  return `${base}/p/${encodeURIComponent(p.slug)}${s ? `/${s.id}${n.event.startsWith('deploy') ? '/deployments' : ''}` : ''}`;
+  return `${base}/p/${encodeURIComponent(p.slug)}${s ? `/${s.id}${n.event.startsWith('deploy') ? '/deployments' : n.event.startsWith('traffic.') ? '/metrics' : ''}` : ''}`;
 }
 
 const COLORS = { info: 0x93a8ff, success: 0x5fe3a1, error: 0xff6b5b };
