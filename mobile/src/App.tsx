@@ -14,6 +14,7 @@ import { ProjectView } from './views/Project.tsx';
 import { ServiceView } from './views/Service.tsx';
 import { Settings } from './views/Settings.tsx';
 import { Traffic } from './views/Traffic.tsx';
+import { LogSearch } from './views/LogSearch.tsx';
 import { UpdateBanner } from './views/UpdateBanner.tsx';
 import { resetOffer } from './lib/appupdate.ts';
 import type { ServerEvent } from '../../server/src/types.ts';
@@ -358,6 +359,7 @@ function SignedIn({
           {top.name === 'project' && <ProjectView id={top.id} title={top.title} />}
           {top.name === 'service' && <ServiceView id={top.id} title={top.title} />}
           {top.name === 'traffic' && <Traffic />}
+          {top.name === 'logs' && <LogSearch />}
           {top.name === 'settings' && (
             <Settings
               onSwitch={onSwitch}

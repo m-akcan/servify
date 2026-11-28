@@ -1573,3 +1573,130 @@ button.bar-row:active {
   font-size: var(--fs-12);
   text-align: center;
 }
+
+/* ───────────── search logs (LogSearch.tsx) ───────────── */
+.ls-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-4);
+}
+.ls-live-dot[data-on='true'] {
+  background: var(--signal);
+  box-shadow: 0 0 0 3px var(--signal-soft);
+}
+.ls-svc-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  margin-bottom: 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  font-size: var(--fs-13);
+  color: var(--text-2);
+  text-align: left;
+}
+.ls-picker {
+  padding: 4px 12px 12px;
+  margin-bottom: 12px;
+}
+.ls-picker-proj {
+  margin-top: 10px;
+}
+.ls-picker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ls-list {
+  overflow: hidden;
+}
+.ls-item + .ls-item {
+  border-top: 1px solid var(--line);
+}
+.ls-item[data-open] {
+  background: var(--bg-2);
+}
+.ls-row {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+}
+.ls-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-11);
+  margin-bottom: 4px;
+}
+.ls-svc {
+  font-weight: 600;
+  color: var(--text);
+  max-width: 50%;
+}
+.ls-text {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ls-item[data-open] .ls-text {
+  -webkit-line-clamp: unset;
+}
+.ls-text[data-level='error'],
+.ls-ctx-line[data-level='error'] {
+  color: var(--err);
+}
+.ls-text[data-level='warn'],
+.ls-ctx-line[data-level='warn'] {
+  color: var(--warn);
+}
+.ls-text mark,
+.ls-ctx-line mark {
+  background: var(--signal);
+  color: var(--signal-ink);
+  border-radius: 2px;
+}
+.ls-ctx {
+  background: var(--bg-inset);
+  border-top: 1px solid var(--line);
+  padding: 8px 12px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  user-select: text;
+  animation: rq-open 180ms var(--ease-out) both;
+}
+.ls-ctx-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-3);
+  padding: 0 4px;
+}
+.ls-ctx-line .ts {
+  color: var(--text-4);
+  margin-right: 8px;
+}
+.ls-ctx-line[data-hit] {
+  color: var(--text);
+  background: var(--signal-soft);
+  box-shadow: inset 2px 0 0 var(--signal);
+}
+.ls-ctx-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-12);
+}
