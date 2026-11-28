@@ -25,6 +25,9 @@ const EVENTS = [
   ['image.update', 'Image update available'],
   ['servify.update', 'Servify updated (or an update failed)'],
   ['auth.failed', 'Repeated failed sign-ins'],
+  ['monitor.down', 'Site or port down (uptime check)'],
+  ['monitor.up', 'Site or port back up'],
+  ['monitor.cert_expiring', 'Certificate expires within 14 days'],
 ] as const;
 type EventKey = (typeof EVENTS)[number][0];
 
