@@ -8,6 +8,7 @@ import { serviceTone, timeAgo } from '../lib/format.ts';
 import { ProjectMark } from '../components/ProjectMark.tsx';
 import { OverviewPanel } from '../components/Overview.tsx';
 import type { Project, ProjectListItem, PublicServer } from '../lib/types.ts';
+import { BringInModal } from './BringIn.tsx';
 
 type ProjectsView = 'grid' | 'list';
 const VIEW_KEY = 'servify.projects.view';
@@ -412,6 +413,7 @@ export function Home() {
   const system = useStore((s) => s.system);
   const [open, setOpen] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [bringing, setBringing] = useState(false);
   const [view, setViewState] = useState<ProjectsView | null>(savedView);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -484,6 +486,9 @@ export function Home() {
             )}
             <Button icon="download" onClick={() => setImporting(true)}>
               Import
+            </Button>
+            <Button icon="box" onClick={() => setBringing(true)} title="Move containers that run outside Servify (docker compose, docker run) into a project">
+              Bring in containers
             </Button>
             <Button variant="primary" icon="plus" onClick={() => setOpen(true)}>
               New project
@@ -592,6 +597,7 @@ export function Home() {
       </div>
       <NewProjectModal open={open} onClose={() => setOpen(false)} />
       <ImportModal open={importing} onClose={() => setImporting(false)} />
+      <BringInModal open={bringing} onClose={() => setBringing(false)} />
     </div>
   );
 }

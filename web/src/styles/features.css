@@ -1701,3 +1701,242 @@
 .spike-edit {
   padding-top: 4px;
 }
+
+/* ───────────── bring in existing containers ───────────── */
+.bringin {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: min(86vh, 900px);
+  overflow-y: auto;
+}
+.bringin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 42vh;
+  overflow-y: auto;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  background: var(--bg-1);
+  padding: 6px;
+}
+.bringin-group {
+  display: flex;
+  flex-direction: column;
+}
+.bringin-group-head,
+.bringin-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  min-width: 0;
+  font-size: var(--fs-13);
+}
+.bringin-group-head {
+  color: var(--text);
+}
+.bringin-row {
+  padding-left: 30px;
+}
+.bringin-row:hover,
+.bringin-group-head:hover {
+  background: var(--bg-2);
+}
+.bringin-row.is-off {
+  opacity: 0.55;
+  cursor: default;
+}
+.bringin-state {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-4);
+  flex: none;
+}
+.bringin-state.on {
+  background: var(--ok);
+}
+.bringin-target {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.bringin-run-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  text-align: left;
+}
+.bringin-run-row:hover {
+  background: var(--bg-2);
+  color: var(--text);
+}
+.bringin-plan,
+.bringin-run {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: var(--fs-13);
+}
+.bringin-services {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bringin-svc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+}
+.bringin-order {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bg-3);
+  color: var(--text-2);
+  font-size: 11px;
+  flex: none;
+}
+.bringin-facts {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.bringin-facts dt {
+  color: var(--text-3);
+}
+.bringin-facts dd {
+  margin: 0;
+  color: var(--text-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bringin-env {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 6px 2px 0;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-3);
+  font-size: 11px;
+}
+.bringin-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--err-soft);
+  color: var(--text-2);
+  font-size: 12px;
+}
+.bringin-blocks b {
+  color: var(--err);
+}
+.bringin-blocks ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+.bringin-steps-preview ol {
+  margin: 6px 0;
+  padding-left: 20px;
+  color: var(--text-2);
+  font-size: 12px;
+  display: grid;
+  gap: 3px;
+}
+.bringin-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bringin-steps li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  color: var(--text-3);
+}
+.bringin-steps li[data-status='running'],
+.bringin-steps li[data-status='done'] {
+  color: var(--text);
+}
+.bringin-step-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bg-3);
+  flex: none;
+}
+.bringin-steps li[data-status='done'] .bringin-step-icon {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.bringin-steps li[data-status='failed'] .bringin-step-icon {
+  background: var(--err-soft);
+  color: var(--err);
+}
+.bringin-steps li[data-status='running'] .bringin-step-icon svg {
+  animation: spin 1s linear infinite;
+}
+.bringin-done,
+.bringin-old,
+.bringin-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bringin-old {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--warn-soft);
+  color: var(--text-2);
+  font-size: 12px;
+  align-items: flex-start;
+}
+.bringin-log pre {
+  max-height: 220px;
+  overflow: auto;
+  font-size: 11px;
+  padding: 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-inset);
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+@media (max-width: 640px) {
+  .bringin-target {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bringin-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bringin-facts dt {
+    margin-top: 4px;
+  }
+}

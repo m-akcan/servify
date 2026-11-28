@@ -603,6 +603,68 @@ The **production ▾** menu next to the project name creates environments: a ful
 
 **Import → Docker Compose**: paste the file (and optionally the folder it lives in, for `build:` contexts, `env_file` and `.env`). Preview shows exactly what each service becomes. Images and builds, ports, `environment`/`env_file`/`${VAR:-default}` interpolation, named volumes, `command`/`entrypoint`, `deploy.replicas`, resource limits, HTTP healthchecks and `depends_on` (layout) carry over; services stay reachable by their compose names. Host folders are kept only when the owner imports and `SERVIFY_HOST_MOUNTS` allows them (with `:ro` / `:z` / `:Z`), UDP ports become published ports, and named volumes can be taken over in place. `privileged`, host networking/PID, extra capabilities, devices and the Docker socket are never honoured — each produces a warning instead.
 
+## Bring existing containers into Servify
+
+Containers already running on this machine outside Servify — an old `docker compose` setup or something started with `docker run` — can move into a project without copying data. Go to **Projects → Bring in containers**:
+
+1. **Pick** containers from the list. It is grouped by Compose project, with the folder of each project. Search works on names, images and projects. Servify's own containers, and those of any other Servify, are left out.
+2. **Review the plan.** For each container it shows the service Servify will create:
+   - the exact image it runs, pinned as `servify-migrate/<project>-<service>:pre-migration` (never pulled, so a database doesn't upgrade itself)
+   - the command, user and working folder, and the variable names (secret-looking ones marked)
+   - the published ports, the volumes and host folders, the health check and the start order
+   
+   A warning tells you what will differ. Some things would break or leave no way back, and those are refused:
+   - a host folder outside `SERVIFY_HOST_MOUNTS` (the message says which value to add)
+   - the Docker socket
+   - `network_mode: host` or `container:`
+   - `--rm` containers
+   - a volume also used by a container you didn't pick
+3. **Bring them in.** Servify runs the steps below in the background. Progress shows in the dashboard and at `GET /api/migrate/runs/:id`.
+   1. It pins the images.
+   2. It sets the old containers' restart policy to `no` (the old policy is remembered) and stops them, dependents first.
+   3. It creates the services and takes the named and anonymous volumes over in place.
+   4. It backs up the volumes while nothing runs, so database files are consistent. These are safety backups to *This machine*, listed in each service's Backups tab, and the done screen shows where.
+   5. It starts the services in dependency order and waits for each one to be healthy. A service is healthy when its port accepts connections, or its image's Docker health check passes; one without a port only has to keep running. The old containers are offline from the stop until their service is up, longer when the backup is big. You can skip the backup.
+4. **Done.** The old containers stay stopped. **Remove the old containers** deletes them, never their volumes. For a Compose project you also get the `docker compose down` hint (without `-v`) to remove its network. Until you remove them, don't start the old containers and don't run `docker compose up` in that folder: they would use the same data as Servify.
+
+**What's kept:**
+- **Image:** the exact one (a tag that has moved on since doesn't matter).
+- **Variables:** only the ones the container changed from its image, so a later image update doesn't inherit a stale `PATH`. Secret-looking ones are marked secret.
+- **Command, user and working folder:** `command`/`entrypoint`, `user` and `working_dir`.
+- **Ports:** every published host port as it was. Proxies in front need no change, and routing through a domain is a later step you can take yourself.
+- **Data:** volumes are taken over in place. A volume several picked containers share is owned by one service and shared with the others. Bind mounts become host folders.
+- **Names:** Compose service names stay service names, and container names, network aliases and hostnames stay as aliases, so container DNS keeps working.
+- **Start order:** `depends_on` and links set it.
+- **Resources:** CPU and memory limits.
+
+**What isn't kept** (each one shows as a warning in the plan):
+- **Network settings:** custom `dns`, `extra_hosts`, and other Docker networks shared with containers you don't bring in.
+- **Privileges and devices:** `privileged`, `cap_add`/`cap_drop`, `devices`, GPUs, host PID/IPC.
+- **Kernel and limits:** `sysctls`, `ulimits`, read-only root filesystems. A custom `shm_size` isn't carried either, and gets no warning: new containers get Docker's default.
+- **Logging:** non-default logging drivers.
+- **Temporary files:** `tmpfs` mounts.
+- **Health checks:** a custom one from Compose (Servify checks the port instead).
+- **Labels:** Traefik and Caddy labels.
+
+A service whose container wasn't running is set up but not started. Moving it to a domain, or letting it follow the registry tag again for image updates (`POST /api/services/:id/track-image {"image": "postgres:16"}`), is up to you afterwards.
+
+**Rollback:** if anything fails (a service that doesn't come up healthy, a backup that doesn't fit, an error):
+1. The new services are removed, and their data stays.
+2. The taken-over volumes are released.
+3. A project created by this run is deleted, and the pin tags go.
+4. The old containers get their restart policy back and start again, in dependency order.
+
+If Servify restarts in the middle, it rolls back on start. If the restart came during the final check, after everything started, it checks again and finishes. Only one run at a time.
+
+**API.** Starting a run and removing old containers are owner only (the dashboard, a signed-in phone, `SERVIFY_AUTH=none`). Listing needs read. The dry run needs write: commands are shown with secret-looking values masked below write, and variable values are never shown.
+- `GET /api/migrate/containers[?size=1]`: containers outside Servify, grouped. `size=1` adds disk sizes, which is slow.
+- `POST /api/migrate/plan {"group": "compose:<project>"}` or `{"containers": ["name", …], "project": "<existing>", "name": "<new project>"}`: the dry run.
+- `POST /api/migrate {…the same…, "skipBackup": false}`: starts the run (owner) and returns its record.
+- `GET /api/migrate/runs` and `GET /api/migrate/runs/:id`: steps, log, backups, outcome.
+- `POST /api/migrate/runs/:id/remove-old`: deletes the old stopped containers (owner).
+
+Agents get the MCP tools `list_docker_containers` (read) and `plan_container_migration` (write, a dry run). Running the migration stays in the dashboard. This works on this machine only, not on connected servers.
+
 ## Configuration
 
 | Variable | Default | |
