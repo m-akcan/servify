@@ -2035,8 +2035,10 @@ async function uptimeChecks(A) {
   check('…and nginx answers it: up', !!autoUp);
   const del = await fetch(`${BASE}/api/uptime/monitors/${auto.id}`, { method: 'DELETE', headers: { cookie: COOKIE } });
   check('an automatic monitor can be turned off but not deleted', del.status === 400);
+  await hit(domain, '/acc-real-visit');
+  await sleep(1500);
   const accessRows = (await api('GET', `/services/${site.id}/access-log?limit=200`)).entries ?? [];
-  check("probes aren't visits: none in the service's access log", !JSON.stringify(accessRows).includes('Servify-Uptime'), `${accessRows.length} rows`);
+  check("probes aren't visits: a real visit is in the service's access log, none of the probes", accessRows.some((r) => r.path === '/acc-real-visit') && !JSON.stringify(accessRows).includes('Servify-Uptime'), `${accessRows.length} rows`);
 
   console.log('\n▸ uptime: a custom monitor goes down and comes back');
   const t0 = Date.now();
@@ -2095,10 +2097,22 @@ async function uptimeChecks(A) {
   check('stopping the service pauses its monitor: no checks, no incident', !!paused && before === after && (await api('GET', `/uptime/incidents?monitor=${auto.id}`)).length === 0, `${before} → ${after}`);
   await api('POST', `/services/${site.id}/start`);
   check('starting it resumes the checks', !!(await waitFor(async () => (await api('GET', `/uptime/monitor?id=${auto.id}`)).monitor.state.status === 'up', 60_000, 'resumed')));
+  // A check tied to the service that always fails (a dead port): during the deploy (and 5 s after, the test grace)
+  // its failures are maintenance; afterwards they count.
+  const dead = 19390 + Math.floor(Math.random() * 50);
   const dep = await api('POST', `/services/${site.id}/deploy`);
+  const tied = await api('POST', '/uptime/monitors', { name: 'Tied to site', url: `http://127.0.0.1:${dead}/`, intervalSec: 2, timeoutSec: 2, serviceId: site.id });
+  const inMaint = await waitFor(async () => (await api('GET', `/uptime/monitor?id=${tied.id}`)).monitor.state.status === 'maintenance', 20_000, 'maintenance');
+  check('failed checks during a deploy of its service are maintenance', !!inMaint && dbq('SELECT COUNT(*) AS n FROM uptime_checks WHERE monitor_id = ? AND status = 2', tied.id)[0].n > 0);
+  check('…with no incident and no notification', (await api('GET', `/uptime/incidents?monitor=${tied.id}`)).length === 0 && !hooks.some((h) => h.title === 'Tied to site is down'));
   await waitFor(async () => !['queued', 'building', 'deploying'].includes((await api('GET', `/deployments/${dep.id}`)).status), 120_000, 'deploy');
-  await sleep(3000);
-  check('a redeploy opens no incident', (await api('GET', `/uptime/incidents?monitor=${auto.id}`)).length === 0);
+  check('a redeploy opens no incident on the domain', (await api('GET', `/uptime/incidents?monitor=${auto.id}`)).length === 0);
+  const tiedDown = await waitFor(async () => (await api('GET', `/uptime/monitor?id=${tied.id}`)).monitor.state.status === 'down', 30_000, 'down after the deploy');
+  const tr = dbq('SELECT status, COUNT(*) AS n FROM uptime_checks WHERE monitor_id = ? GROUP BY status', tied.id);
+  const tn = (s) => Number(tr.find((r) => r.status === s)?.n ?? 0);
+  const tdet = await api('GET', `/uptime/monitor?id=${tied.id}`);
+  check('after the deploy (and its grace) the failures count: down, and maintenance is left out of the uptime', !!tiedDown && tn(2) > 0 && tn(0) >= 2 && tdet.summary.uptime['24h'] === 0 && tdet.incidents.length === 1, `${tn(2)} maint ${tn(0)} down ${tdet.summary.uptime['24h']}`);
+  await api('DELETE', `/uptime/monitors/${tied.id}`);
   await api('PATCH', `/services/${site.id}`, { sleepAfterMinutes: 1 });
   const asleep = await waitFor(async () => (await svcOf(A.id, 'site'))?.sleeping, 40_000, 'asleep');
   check('probes every 2 s do not keep a sleeping-enabled service awake (it sleeps after 1 "minute" = 5 s)', !!asleep);
@@ -2142,6 +2156,51 @@ async function uptimeChecks(A) {
   await api('PUT', '/uptime/status-page', { showErrors: false });
   const anon = await fetch(`${BASE}/api/uptime/monitors`);
   check('the API itself still needs sign-in', anon.status === 401);
+
+  // HTTPS: a site with a certificate of a throwaway CA (Servify trusts it through NODE_EXTRA_CA_CERTS), 10 days left.
+  const tlsDir = process.env.SERVIFY_UPTIME_TEST_TLS;
+  if (tlsDir) {
+    console.log('\n▸ uptime: HTTPS and certificate expiry');
+    const srv = https.createServer({ key: readFileSync(join(tlsDir, 'leaf.key')), cert: readFileSync(join(tlsDir, 'leaf.crt')) }, (req, res) => res.end('secure hello'));
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise((r) => srv.close(r)));
+    const tm = await api('POST', '/uptime/monitors', { name: 'TLS site', url: `https://127.0.0.1:${srv.address().port}/`, keyword: 'secure', intervalSec: 2, timeoutSec: 3 });
+    cleanups.push(() => api('DELETE', `/uptime/monitors/${tm.id}`).catch(() => {}));
+    const tup = await waitFor(async () => {
+      const x = await api('GET', `/uptime/monitor?id=${tm.id}`);
+      return x.monitor.state.status === 'up' && x;
+    }, 20_000, 'https up');
+    check('an HTTPS check verifies the certificate and is up', !!tup, tup ? '' : JSON.stringify((await api('GET', `/uptime/monitor?id=${tm.id}`)).monitor.state.lastError));
+    check('certificate days left: 9, with a warning (under 14)', tup?.summary.cert?.daysLeft === 9 && tup.summary.cert.warn === true, JSON.stringify(tup?.summary.cert));
+    await sleep(5000);
+    const certHooks = hooks.filter((h) => h.event === 'monitor.cert_expiring');
+    check('one monitor.cert_expiring notification for that certificate, not one per check', certHooks.length === 1 && /expires in 9 days/.test(certHooks[0].title), JSON.stringify(certHooks.map((h) => h.title)));
+    const untrusted = await api('POST', '/uptime/monitors', { name: 'Untrusted', url: `https://localhost:${srv.address().port}/`, intervalSec: 2, timeoutSec: 3, failuresBeforeDown: 1 });
+    cleanups.push(() => api('DELETE', `/uptime/monitors/${untrusted.id}`).catch(() => {}));
+    const uerr = await waitFor(async () => (await api('GET', `/uptime/monitor?id=${untrusted.id}`)).monitor.state.lastError, 15_000, 'certificate error');
+    check('a certificate for another name is a clear failure', /doesn't cover this domain/.test(uerr ?? ''), uerr);
+    await api('DELETE', `/uptime/monitors/${untrusted.id}`);
+  } else console.log('  – skipped HTTPS checks (set SERVIFY_UPTIME_TEST_TLS and start Servify with NODE_EXTRA_CA_CERTS=<dir>/ca.crt)');
+
+  // The status page path on the dashboard domain: open to everyone, while the rest of the dashboard keeps its allowlist.
+  console.log('\n▸ uptime: the status page path on the dashboard domain');
+  const settings0 = await api('GET', '/settings');
+  const DD = `dash-${Date.now().toString(36)}.localhost`;
+  const patchGeneral = (body) => fetch(`${BASE}/api/settings/general`, { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: COOKIE }, body: JSON.stringify(body) }).then((r) => r.status);
+  cleanups.push(() => patchGeneral({ dashboardDomain: settings0.dashboardDomain ?? null, dashboardAllow: settings0.dashboardAllow }));
+  check('a dashboard domain whose allowlist leaves this machine out', (await patchGeneral({ dashboardDomain: DD, dashboardAllow: ['203.0.113.0/24'] })) === 200);
+  const dget = (path) =>
+    new Promise((resolve) => {
+      const r = https.get({ host: '127.0.0.1', port: HTTPS_PORT, path, servername: DD, rejectUnauthorized: false, headers: { host: `${DD}:${HTTPS_PORT}` }, agent: false }, (res) => {
+        let b = '';
+        res.on('data', (c) => (b += c));
+        res.on('end', () => resolve({ status: res.statusCode, body: b }));
+      });
+      r.on('error', (e) => resolve({ status: 0, body: e.message }));
+    });
+  const [dStatus, dRoot, dApi] = [await dget('/status'), await dget('/'), await dget('/api/system')];
+  check('/status answers 200 while / and /api stay refused (403)', dStatus.status === 200 && /Public API/.test(dStatus.body) && dRoot.status === 403 && dApi.status === 403, `${dStatus.status} ${dRoot.status} ${dApi.status}`);
+  await patchGeneral({ dashboardDomain: settings0.dashboardDomain ?? null, dashboardAllow: settings0.dashboardAllow });
 
   console.log('\n▸ uptime: tokens');
   const B = await api('POST', '/projects', { name: `uptime-b-${Date.now().toString(36)}` });

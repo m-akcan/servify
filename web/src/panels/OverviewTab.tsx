@@ -247,7 +247,7 @@ export function OverviewTab({ service: s, onTab }: { service: ServiceView; onTab
         </section>
       )}
 
-      {s.protocol === 'http' && s.domains.length > 0 && <ServiceUptime serviceId={s.id} />}
+      {s.protocol === 'http' && <ServiceUptime serviceId={s.id} />}
 
       <section>
         <div className="row" style={{ marginBottom: 8 }}>

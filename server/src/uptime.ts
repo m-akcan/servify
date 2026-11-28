@@ -456,7 +456,11 @@ async function runCheck(m: Monitor): Promise<void> {
     // The monitor may have been edited or deleted while the probe ran.
     const cur = monitors.get(m.id);
     if (!cur) return;
-    apply(cur, r, cond.maintenance || serviceCondition(cur).maintenance);
+    // …or turned off, or its service stopped or went to sleep: then the answer doesn't count.
+    if (!cur.enabled) return pause(cur, 'off', null);
+    const now = serviceCondition(cur);
+    if (now.paused) return pause(cur, 'paused', now.paused);
+    apply(cur, r, cond.maintenance || now.maintenance);
   } catch (e) {
     console.error('[uptime]', (e as Error).message);
   } finally {
@@ -540,6 +544,8 @@ export function syncAutoMonitors() {
 const bootAt = Date.now();
 /** First checks are spread over the first interval instead of all at once. */
 const offsets = new Map<string, number>();
+/** Paused monitors: when their service was last looked at. */
+const lookedAt = new Map<string, number>();
 
 function tick() {
   if (Date.now() - bootAt < BOOT_GRACE_MS) return;
@@ -559,8 +565,11 @@ function tick() {
       if (!offsets.has(m.id)) offsets.set(m.id, now + Math.floor(Math.random() * Math.min(every, 10_000)));
       due = offsets.get(m.id)!;
     }
-    // Paused monitors look again every 10 s, so checks resume soon after the service is back.
-    if (m.state.status === 'paused') due = Math.min(due, (m.state.since ?? 0) + 10_000, now);
+    // Paused monitors look at their service every 10 s, so checks resume soon after it is back.
+    if (m.state.status === 'paused') {
+      due = (lookedAt.get(m.id) ?? 0) + 10_000;
+      if (due <= now) lookedAt.set(m.id, now);
+    }
     if (due <= now) void runCheck(m);
   }
 }
