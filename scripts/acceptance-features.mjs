@@ -2148,6 +2148,7 @@ async function uptimeChecks(A) {
   projectsToDelete.push(B.id);
   const other = (await api('POST', `/projects/${B.id}/services`, { name: 'other', image: 'nginx:alpine', deploy: false })).service;
   const monB = await api('POST', '/uptime/monitors', { name: 'B port', kind: 'tcp', host: '127.0.0.1', port, intervalSec: 60, serviceId: other.id });
+  cleanups.push(() => api('DELETE', `/uptime/monitors/${monB.id}`).catch(() => {}));
   check('a custom monitor can be tied to a service (its project)', monB.projectId === B.id);
   const mk = async (name, scope, projects) => (await api('POST', '/tokens', { name, scope, ...(projects ? { projects } : {}) }));
   const tA = await mk('acc-uptime-a', 'write', [A.id]);
