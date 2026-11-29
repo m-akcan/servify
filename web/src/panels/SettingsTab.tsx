@@ -462,6 +462,134 @@ function PublishedPorts({ service: s }: { service: ServiceView }) {
   );
 }
 
+/** What Docker gives every container; after "drop all", these are the ones worth adding back. */
+const DEFAULT_CAPS: [string, string][] = [
+  ['CHOWN', 'change file owners'],
+  ['DAC_OVERRIDE', 'ignore file permissions'],
+  ['FOWNER', 'act on files it doesn’t own'],
+  ['FSETID', 'keep setuid bits'],
+  ['KILL', 'signal other users’ processes'],
+  ['SETUID', 'switch user'],
+  ['SETGID', 'switch group'],
+  ['SETPCAP', 'pass capabilities on'],
+  ['SETFCAP', 'set file capabilities'],
+  ['NET_BIND_SERVICE', 'listen on ports below 1024'],
+  ['NET_RAW', 'raw sockets (ping)'],
+  ['SYS_CHROOT', 'chroot'],
+  ['MKNOD', 'create device files'],
+  ['AUDIT_WRITE', 'write audit logs'],
+];
+const capsText = (v: string[] | null | undefined) => (v ?? []).join(', ');
+const capsParse = (v: string) => v.split(/[\s,]+/).map((c) => c.trim().toUpperCase().replace(/^CAP_/, '')).filter(Boolean);
+
+/** Capabilities, no-new-privileges, read-only root filesystem and tmpfs (hardening.ts). Applies on the next deploy. */
+function ServiceHardening({ service: s }: { service: ServiceView }) {
+  const id = s.id;
+  const dropAll = (s.capDrop ?? []).includes('ALL');
+  const add = s.capAdd ?? [];
+  const tmpfs = s.tmpfs ?? [];
+  const [draft, setDraft] = useState({ path: '', size: '' });
+  const toggleCap = (c: string) => void patch(id, { capAdd: add.includes(c) ? add.filter((x) => x !== c) : [...add, c] }, true);
+  const saveTmpfs = (next: NonNullable<ServiceView['tmpfs']>) => patch(id, { tmpfs: next.length ? next : null }, true);
+  return (
+    <>
+      <div className="setting-row">
+        <div className="grow">
+          <div className="title">Drop all capabilities</div>
+          <div className="desc">Linux capabilities are special powers a process can have (change file owners, bind low ports…). Docker gives a container 14 by default; most apps need few or none.</div>
+        </div>
+        <Switch checked={dropAll} onChange={(v) => void patch(id, v ? { capDrop: ['ALL'] } : { capDrop: null })} />
+      </div>
+      {dropAll ? (
+        <div className="fade-in" style={{ display: 'grid', gap: 8 }}>
+          <div className="faint" style={{ fontSize: 12 }}>Add back only what the app needs — e.g. nginx needs CHOWN, SETUID, SETGID and NET_BIND_SERVICE.</div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {DEFAULT_CAPS.map(([c, what]) => (
+              <Tooltip key={c} label={what}>
+                <button
+                  type="button"
+                  className="chip mono"
+                  aria-pressed={add.includes(c)}
+                  style={add.includes(c) ? { borderColor: 'var(--signal-line)', background: 'var(--signal-soft)', color: 'var(--text)', cursor: 'pointer' } : { cursor: 'pointer' }}
+                  onClick={() => toggleCap(c)}
+                >
+                  {add.includes(c) && <Icon name="check" size={11} />}
+                  {c}
+                </button>
+              </Tooltip>
+            ))}
+          </div>
+          <Field label="Other capabilities to add" hint="Beyond Docker’s default set (e.g. SYS_TIME); owner only">
+            <CommitInput mono value={capsText(add.filter((c) => !DEFAULT_CAPS.some(([d]) => d === c)))} placeholder="none" onCommit={(v) => void patch(id, { capAdd: [...add.filter((c) => DEFAULT_CAPS.some(([d]) => d === c)), ...capsParse(v)] })} />
+          </Field>
+        </div>
+      ) : (
+        <div className="ns-grid">
+          <Field label="Drop capabilities" hint="Comma-separated, e.g. NET_RAW, MKNOD">
+            <CommitInput mono value={capsText(s.capDrop)} placeholder="none" onCommit={(v) => void patch(id, { capDrop: capsParse(v) })} />
+          </Field>
+          <Field label="Add capabilities" hint="Beyond Docker’s default set: owner only">
+            <CommitInput mono value={capsText(add)} placeholder="none" onCommit={(v) => void patch(id, { capAdd: capsParse(v) })} />
+          </Field>
+        </div>
+      )}
+      <div className="setting-row">
+        <div className="grow">
+          <div className="title">No new privileges</div>
+          <div className="desc">Processes can never gain more rights than they started with — setuid programs like sudo stop working. Safe for almost every app.</div>
+        </div>
+        <Switch checked={!!s.noNewPrivileges} onChange={(v) => void patch(id, { noNewPrivileges: v })} />
+      </div>
+      <div className="setting-row">
+        <div className="grow">
+          <div className="title">Read-only root filesystem</div>
+          <div className="desc">The app can’t change its own files: it can only write to volumes and the tmpfs folders below. Config files can’t be used with this (Docker can’t place them).</div>
+        </div>
+        <Switch
+          checked={!!s.readOnlyRootfs}
+          onChange={async (v) => {
+            if (!v) return void patch(id, { readOnlyRootfs: false });
+            // Most apps write temporary files: suggest /tmp right away.
+            const ok = await patch(id, { readOnlyRootfs: true, ...(tmpfs.length ? {} : { tmpfs: [{ path: '/tmp' }] }) }, true);
+            if (ok) toast({ title: 'Read-only on next deploy', body: tmpfs.length ? 'Check that every folder the app writes to is a tmpfs or a volume.' : 'Added a tmpfs at /tmp. Add more for other folders the app writes to (e.g. /var/run, /var/cache/nginx).', tone: 'ok' });
+          }}
+        />
+      </div>
+      {(s.readOnlyRootfs || tmpfs.length > 0) && (
+        <div className="fade-in" style={{ display: 'grid', gap: 8 }}>
+          <div className="faint" style={{ fontSize: 12 }}>Tmpfs: folders kept in memory, empty on every start. Empty size = up to half the server’s memory.</div>
+          {tmpfs.map((t) => (
+            <div key={t.path} className="setting-row volume-row">
+              <Icon name="layers" size={14} />
+              <span className="mono grow truncate">{t.path}</span>
+              <span className="faint mono" style={{ fontSize: 12 }}>
+                {t.sizeMb ? `${t.sizeMb} MB` : 'no size limit'}
+                {t.mode ? ` · mode ${t.mode}` : ''}
+              </span>
+              <Button size="sm" variant="ghost" icon="x" onClick={() => void saveTmpfs(tmpfs.filter((x) => x.path !== t.path))}>
+                Remove
+              </Button>
+            </div>
+          ))}
+          <div className="row ports-add" style={{ gap: 8 }}>
+            <input className="input mono grow" placeholder="/var/run" value={draft.path} spellCheck={false} onChange={(e) => setDraft({ ...draft, path: e.target.value.trim() })} />
+            <input className="input mono" style={{ width: 110 }} placeholder="size MB" inputMode="numeric" value={draft.size} onChange={(e) => setDraft({ ...draft, size: e.target.value.replace(/\D/g, '') })} />
+            <Button
+              icon="plus"
+              disabled={!draft.path.startsWith('/') || tmpfs.some((t) => t.path === draft.path)}
+              onClick={async () => {
+                if (await saveTmpfs([...tmpfs, { path: draft.path, ...(draft.size ? { sizeMb: Number(draft.size) } : {}) }])) setDraft({ path: '', size: '' });
+              }}
+            >
+              Add tmpfs
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Where a redirect service sends visitors. */
 function RedirectSettings({ service: s }: { service: ServiceView }) {
   const src = s.source.type === 'redirect' ? s.source : null;
@@ -1256,6 +1384,10 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
             <CommitInput mono value={s.resources.memoryMb ? String(s.resources.memoryMb) : ''} placeholder="unlimited" onCommit={(v) => void patch(id, { resources: { memoryMb: v ? Number(v) : null } })} />
           </Field>
         </div>
+      </Section>
+
+      <Section title="Security" icon="shield" desc="Limit what the app may do inside its container, so a bug or break-in in it can do less harm. Changes apply on the next deploy; if the app then fails to start, the running version stays.">
+        <ServiceHardening service={s} />
       </Section>
 
       <Section title="Server" icon="server" desc="The machine this service runs on.">

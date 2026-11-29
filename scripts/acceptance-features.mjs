@@ -2941,7 +2941,7 @@ networks:
     const cache = plan.services.find((x) => x.slug === 'cache');
     check('plan: services named after Compose, cache first, pinned images', plan.project.isNew && plan.services[0].slug === 'cache' && web?.dependsOn.includes('cache') && /^servify-migrate\/.*:pre-migration$/.test(web?.image.pin ?? ''));
     check('plan: the published port is kept, volumes taken over, only changed variables (names only)', !!web?.ports.some((p) => p.host === port && p.container === 80) && web.mounts.some((m) => m.kind === 'volume' && m.dockerName === `${MPFX}-acc_html`) && JSON.stringify(cache?.env) === JSON.stringify([{ key: 'CACHE_GREETING', secret: false }]) && JSON.stringify(cache?.cmd) === '["redis-server","--appendonly","yes"]', JSON.stringify(cache?.env));
-    check('plan: a warning for cap_add', plan.warnings.some((w) => w.service === 'cache' && w.setting === 'cap_add'), JSON.stringify(plan.warnings));
+    check('plan: cap_add is carried (no warning)', JSON.stringify(cache?.hardening?.capAdd) === '["NET_ADMIN"]' && !plan.warnings.some((w) => w.service === 'cache' && /cap_/.test(w.setting)), JSON.stringify({ h: cache?.hardening, w: plan.warnings }));
 
     const run = await api('POST', '/migrate', { group: `compose:${MPFX}-acc` });
     const done = await waitRun(run.id);
@@ -2954,11 +2954,13 @@ networks:
     const cacheSvc = proj?.services.find((x) => x.slug === 'cache');
     const got = cacheSvc ? (await exec(cacheSvc.id, 'redis-cli get marker').catch(() => ({ output: '' }))).output.trim() : '';
     check('same data (redis), services running in Servify', got === 'kept' && proj.services.every((x) => x.status === 'running'), got);
+    const capNow = cacheSvc ? sh(`docker inspect -f '{{json .HostConfig.CapAdd}}' $(docker ps -q --filter label=servify.service=${cacheSvc.id} | head -1)`) : '';
+    check('the extra capability is granted in Servify too', /NET_ADMIN/.test(capNow) && JSON.stringify(cacheSvc?.capAdd) === '["NET_ADMIN"]', capNow);
     check('old containers stopped with restart policy "no"', policy(`${MPFX}-acc-web-1`) === 'no exited' && policy(`${MPFX}-acc-cache-1`) === 'no exited');
     const again = await api('POST', '/migrate/plan', { group: `compose:${MPFX}-acc` });
     check("the old containers can't be brought in twice", again.blocked && again.warnings.some((w) => w.setting === 'already'));
     const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
-    check('remove the old containers: gone, volumes kept, compose hint', rm.removed.length === 2 && !sh("docker ps -a --format '{{.Names}}'").includes(`${MPFX}-acc-web-1`) && sh('docker volume ls -q').includes(`${MPFX}-acc_data`) && /docker compose down/.test(rm.compose?.hint ?? ''));
+    check('remove the old containers: gone, volumes kept, compose hint', rm.removed.length === 2 && !sh("docker ps -a --format '{{.Names}}'").includes(`${MPFX}-acc-web-1`) && sh('docker volume ls -q').includes(`${MPFX}-acc_data`) && /docker compose down/.test(rm.compose?.hint ?? ''), JSON.stringify(rm));
 
     // ── a migration that fails: everything goes back
     up(`${MPFX}-acc-rb`, port + 1, false);
@@ -3312,6 +3314,203 @@ async function filesChecks() {
   } else console.log('  – skipped the on-disk checks (set SERVIFY_DATA_DIR)');
 }
 
+/**
+ * Container hardening (ONLY=hardening): the rules (hardening.ts, no server needed), then an nginx with every capability
+ * dropped but four, no-new-privileges, a read-only root and tmpfs folders deploys healthy (docker inspect, writes to /
+ * fail and to /tmp work), refusals (bad names, extra capabilities stay possible for the owner, config files vs read-only
+ * both ways), the "security" pending change, a rollback bringing back the previous settings, a cron job run carrying
+ * them, a Compose import mapping cap_add / cap_drop / security_opt / read_only / tmpfs (short and long syntax), and
+ * "Bring in" of a hardened Compose container (no warnings for those, the new container inspects the same). Docker:
+ * names start with HARD_PREFIX (default hard-test). About 3 minutes.
+ */
+async function hardeningChecks() {
+  const PFX = process.env.HARD_PREFIX ?? 'hard-test';
+  const sh = (cmd, cwd) => execSync(cmd, { cwd, stdio: 'pipe' }).toString().trim();
+  const H = await import(new URL('../server/src/hardening.ts', import.meta.url).href);
+  console.log('\n▸ hardening: the rules (unit)');
+  const n1 = H.normalizeHardening({ capAdd: ['cap_chown', 'NET_BIND_SERVICE', 'chown'], capDrop: ['ALL', 'NET_RAW'], noNewPrivileges: true, readOnlyRootfs: false, tmpfs: [{ path: '/tmp/', sizeMb: 64, mode: 1777 }, '/run'] }, { strict: false });
+  check('normalize: CAP_ prefix and case, duplicates, ALL covers the rest, false = default, tmpfs trimmed and sorted', JSON.stringify(n1.value) === JSON.stringify({ capAdd: ['CHOWN', 'NET_BIND_SERVICE'], capDrop: ['ALL'], noNewPrivileges: true, tmpfs: [{ path: '/run' }, { path: '/tmp', sizeMb: 64, mode: '1777' }] }) && !n1.problems.length, JSON.stringify(n1));
+  const n2 = H.normalizeHardening({ capAdd: ['ALL', 'FOO'], tmpfs: [{ path: '/' }, { path: '/proc/x' }, { path: 'tmp' }, { path: '/a' }, { path: '/a/b' }, { path: '/x', mode: '999' }] }, { strict: false });
+  check('normalize: ALL and unknown names in capAdd, /, /proc, relative, nested and bad modes are problems', n2.problems.length === 7 && JSON.stringify(n2.value.tmpfs) === '[{"path":"/a"}]' && n2.value.capAdd === undefined, JSON.stringify(n2));
+  let threw = '';
+  try {
+    H.normalizeHardening({ capDrop: ['NOPE'] }, { strict: true });
+  } catch (e) {
+    threw = `${e.status} ${e.message}`;
+  }
+  check('normalize strict: a 400 naming the bad capability', /^400 .*NOPE/.test(threw), threw);
+  const hc = H.hardeningHostConfig({ capAdd: ['CHOWN'], capDrop: ['ALL'], noNewPrivileges: true, readOnlyRootfs: true, tmpfs: [{ path: '/tmp', sizeMb: 16, mode: '1777' }, { path: '/data' }] }, [{ mountPath: '/data' }]);
+  check('HostConfig: CapAdd/CapDrop/SecurityOpt/ReadonlyRootfs/Tmpfs, a tmpfs where a volume is mounted now is left out', JSON.stringify(hc) === JSON.stringify({ CapAdd: ['CHOWN'], CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], ReadonlyRootfs: true, Tmpfs: { '/tmp': 'size=16m,mode=1777' } }), JSON.stringify(hc));
+  check('tmpfs vs volumes: same path, around and inside are refused; next to it is fine', !!H.tmpfsClash([{ path: '/data' }], [{ mountPath: '/data' }]) && !!H.tmpfsClash([{ path: '/srv' }], [{ mountPath: '/srv/db' }]) && !!H.tmpfsClash([{ path: '/data/tmp' }], [{ mountPath: '/data' }]) && !H.tmpfsClash([{ path: '/tmp' }], [{ mountPath: '/data' }]));
+  const so = H.parseSecurityOpts(['no-new-privileges', 'seccomp=unconfined', 'label=disable']);
+  const so2 = H.parseSecurityOpts(['no-new-privileges:false']);
+  check('security_opt: no-new-privileges (bare, :true, :false), others reported, label=disable ignored', so.noNewPrivileges && JSON.stringify(so.other) === '["seccomp=unconfined"]' && !so2.noNewPrivileges && H.parseSecurityOpts(['no-new-privileges=true']).noNewPrivileges);
+  check('tmpfs options from inspect: size and mode', JSON.stringify(H.parseTmpfsOptions('/tmp', 'rw,noexec,size=65536k,mode=1777')) === '{"path":"/tmp","sizeMb":64,"mode":"1777"}');
+
+  console.log('\n▸ hardening: an nginx locked down');
+  const P = await api('POST', '/projects', { name: `${PFX}-hard` });
+  projectsToDelete.push(P.id);
+  const composeDirs = [];
+  const raw = async (method, path, body) => {
+    const r = await fetch(`${BASE}/api${path}`, { method, headers: { 'content-type': 'application/json', ...(COOKIE ? { cookie: COOKIE } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    let json = null;
+    try {
+      json = await r.json();
+    } catch {}
+    return { status: r.status, error: json?.error ?? '' };
+  };
+  const depActive = (sid, depId) => waitFor(async () => {
+    const d = (await api('GET', `/projects/${P.id}`)).deployments.find((x) => x.id === depId);
+    if (d?.status === 'failed') throw new Error(`deployment failed: ${d.error}`);
+    return d?.status === 'active' ? d : null;
+  }, 180_000, `deployment ${depId} active`);
+  const cidOf = (depId) => sh(`docker ps -q --filter label=servify.deployment=${depId} | head -1`);
+  const inspectHc = (cid) => JSON.parse(sh(`docker inspect -f '{{json .HostConfig}}' ${cid}`));
+  try {
+    const web = (await api('POST', `/projects/${P.id}/services`, { name: 'web', image: 'nginx:alpine', port: 80, deploy: false })).service;
+    for (const [body, re, label] of [
+      [{ capAdd: ['FOO'] }, /unknown Linux capability "FOO"/, 'an unknown capability'],
+      [{ capAdd: ['ALL'] }, /can't be ALL/, 'adding ALL'],
+      [{ tmpfs: [{ path: 'tmp' }] }, /absolute/, 'a relative tmpfs path'],
+      [{ tmpfs: [{ path: '/' }] }, /whole root/, 'a tmpfs at /'],
+      [{ tmpfs: [{ path: '/tmp', sizeMb: 999999 }] }, /.+/, 'a tmpfs too big'],
+    ]) {
+      const r = await raw('PATCH', `/services/${web.id}`, body);
+      check(`refused: ${label}`, r.status === 400 && re.test(r.error), `${r.status} ${r.error}`);
+    }
+    const depA = await api('POST', `/services/${web.id}/deploy`);
+    await depActive(web.id, depA.id);
+    const hcA = inspectHc(cidOf(depA.id));
+    check('first deploy: Docker defaults (no hardening)', !hcA.ReadonlyRootfs && !hcA.CapDrop?.length && !hcA.Tmpfs, JSON.stringify({ r: hcA.ReadonlyRootfs, d: hcA.CapDrop }));
+
+    // Config files and a read-only root: refused both ways.
+    await api('PUT', `/services/${web.id}/files`, { path: '/etc/hard-test.conf', content: 'x' });
+    const r1 = await raw('PATCH', `/services/${web.id}`, { readOnlyRootfs: true });
+    check('refused: read-only root while the service has config files', r1.status === 400 && /config files/.test(r1.error) && /read-only/.test(r1.error), r1.error);
+    await api('DELETE', `/services/${web.id}/files?path=${encodeURIComponent('/etc/hard-test.conf')}`);
+
+    const want = { capDrop: ['ALL'], capAdd: ['CHOWN', 'SETUID', 'SETGID', 'NET_BIND_SERVICE'], noNewPrivileges: true, readOnlyRootfs: true, tmpfs: [{ path: '/tmp', sizeMb: 64 }, { path: '/var/cache/nginx' }, { path: '/run', mode: '0755' }] };
+    const after = await api('PATCH', `/services/${web.id}`, want);
+    check('PATCH: stored normalized, shown in GET, a "security" pending change', JSON.stringify(after.capAdd) === '["CHOWN","NET_BIND_SERVICE","SETGID","SETUID"]' && after.readOnlyRootfs === true && after.noNewPrivileges === true && after.tmpfs.length === 3 && (await api('GET', `/services/${web.id}`)).pendingChanges.includes('security'), JSON.stringify(after.pendingChanges));
+    const r2 = await raw('PUT', `/services/${web.id}/files`, { path: '/etc/x.conf', content: 'x' });
+    check('refused: a config file on a read-only root (says why and what to do)', r2.status === 400 && /read-only root filesystem/.test(r2.error) && /turn/.test(r2.error), r2.error);
+    const spec = await api('GET', `/projects/${P.id}/export`);
+    check('export: carries the hardening', JSON.stringify(spec.services[0].capDrop) === '["ALL"]' && spec.services[0].tmpfs.length === 3);
+
+    const depB = await api('POST', `/services/${web.id}/deploy`);
+    await depActive(web.id, depB.id);
+    const cB = cidOf(depB.id);
+    const hcB = inspectHc(cB);
+    check('deploy: healthy, and docker inspect shows the settings', hcB.ReadonlyRootfs === true && JSON.stringify(hcB.CapDrop) === '["ALL"]' && ['CHOWN', 'SETUID', 'SETGID', 'NET_BIND_SERVICE'].every((c) => hcB.CapAdd.some((x) => x.replace(/^CAP_/, '') === c)) && hcB.SecurityOpt?.includes('no-new-privileges:true') && hcB.Tmpfs?.['/tmp'] === 'size=64m' && hcB.Tmpfs?.['/run'] === 'mode=0755' && '/var/cache/nginx' in (hcB.Tmpfs ?? {}), JSON.stringify({ CapAdd: hcB.CapAdd, CapDrop: hcB.CapDrop, SecurityOpt: hcB.SecurityOpt, Tmpfs: hcB.Tmpfs }));
+    const up = await svcOf(P.id, 'web');
+    const page = up?.url ? await hit(new URL(up.url).host) : { status: 0 };
+    check('it serves through the router', page.status === 200, String(page.status));
+    const ex = (await exec(web.id, 'touch /hard-x 2>&1; echo root=$?; touch /tmp/ok && echo tmp=ok; grep -E "^(NoNewPrivs|CapEff)" /proc/self/status').catch((e) => ({ output: e.message }))).output;
+    check('inside (exec console works): writing to / fails, /tmp works, no new privileges, few capabilities', /Read-only file system/.test(ex) && /root=1/.test(ex) && /tmp=ok/.test(ex) && /NoNewPrivs:\s*1/.test(ex) && !/CapEff:\s*000001ffffffffff/.test(ex), ex);
+    const logs = await waitFor(async () => {
+      const l = JSON.stringify(await api('GET', `/services/${web.id}/logs?tail=100&deployment=${depB.id}`).catch(() => ''));
+      return /worker process/.test(l) ? l : null;
+    }, 20_000, 'nginx logs').catch(() => '');
+    check('logs still arrive (nginx started its workers as another user)', !!logs);
+    check('no pending change after the deploy', !(await api('GET', `/services/${web.id}`)).pendingChanges.includes('security'));
+
+    const rb = await api('POST', `/services/${web.id}/rollback`, { deploymentId: depA.id });
+    await depActive(web.id, rb.id);
+    const hcR = inspectHc(cidOf(rb.id));
+    check('rollback to the first deployment: its settings (writable, Docker capabilities)', !hcR.ReadonlyRootfs && !hcR.CapDrop?.length && !hcR.Tmpfs && !(hcR.SecurityOpt ?? []).length, JSON.stringify({ r: hcR.ReadonlyRootfs, d: hcR.CapDrop, t: hcR.Tmpfs }));
+    check('after the rollback the service settings differ from what runs: "security" pending', (await api('GET', `/services/${web.id}`)).pendingChanges.includes('security'));
+
+    console.log('\n▸ hardening: a cron job run');
+    const job = (await api('POST', `/projects/${P.id}/services`, { name: 'job', image: 'alpine:3.20', deploy: false })).service;
+    await api('PATCH', `/services/${job.id}`, { schedule: '0 0 1 1 *', startCommand: 'touch /x 2>/dev/null; echo root=$?; touch /tmp/y && echo tmp=ok; grep -E "^(NoNewPrivs|CapEff)" /proc/self/status', capDrop: ['ALL'], noNewPrivileges: true, readOnlyRootfs: true, tmpfs: [{ path: '/tmp' }] });
+    const jd = await api('POST', `/services/${job.id}/deploy`);
+    await waitFor(async () => (await api('GET', `/projects/${P.id}`)).deployments.find((x) => x.id === jd.id)?.status === 'active', 120_000, 'job deployed');
+    await api('POST', `/services/${job.id}/run`);
+    const runDone = await waitFor(async () => (await api('GET', `/services/${job.id}/runs`)).find((r) => r.finishedAt), 90_000, 'job run finished');
+    check('cron run: read-only root, /tmp tmpfs, no new privileges, no capabilities', /root=1/.test(runDone?.output ?? '') && /tmp=ok/.test(runDone.output) && /NoNewPrivs:\s*1/.test(runDone.output) && /CapEff:\s*0000000000000000/.test(runDone.output), runDone?.output);
+
+    console.log('\n▸ hardening: Compose import');
+    const yml = `services:
+  app:
+    image: nginx:alpine
+    ports: ["80"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, NET_BIND_SERVICE, NET_ADMIN]
+    security_opt: ["no-new-privileges:true", "seccomp=unconfined"]
+    read_only: true
+    tmpfs:
+      - /run:mode=0755
+      - /tmp:size=32m
+    volumes:
+      - type: tmpfs
+        target: /var/cache/nginx
+        tmpfs: { size: 67108864, mode: 1777 }
+`;
+    const plan = await api('POST', '/projects/import-compose', { yaml: yml, dryRun: true });
+    const ph = plan.services[0]?.hardening;
+    check('compose plan: cap_drop, cap_add, no-new-privileges, read_only, tmpfs short + long syntax (YAML 1777 read as octal)', JSON.stringify(ph) === JSON.stringify({ capAdd: ['CHOWN', 'SETUID', 'SETGID', 'NET_BIND_SERVICE', 'NET_ADMIN'], capDrop: ['ALL'], noNewPrivileges: true, readOnlyRootfs: true, tmpfs: [{ path: '/run', mode: '0755' }, { path: '/tmp', sizeMb: 32 }, { path: '/var/cache/nginx', sizeMb: 64, mode: '1777' }] }), JSON.stringify(ph));
+    check('compose plan: warnings only for seccomp and the owner-only extra capability', plan.warnings.some((w) => /seccomp=unconfined/.test(w)) && plan.warnings.some((w) => /NET_ADMIN.*owner/.test(w)) && !plan.warnings.some((w) => /not granted|read_only|tmpfs/.test(w)), JSON.stringify(plan.warnings));
+    const imp = await api('POST', '/projects/import-compose', { yaml: yml, name: `${PFX}-compose`, deploy: false });
+    projectsToDelete.push(imp.project.id);
+    const isvc = (await api('GET', `/projects/${imp.project.id}`)).services[0];
+    check('compose import (owner): the service has every setting', isvc?.readOnlyRootfs === true && isvc.noNewPrivileges === true && JSON.stringify(isvc.capDrop) === '["ALL"]' && isvc.capAdd.includes('NET_ADMIN') && isvc.tmpfs.length === 3, JSON.stringify(isvc && { a: isvc.capAdd, t: isvc.tmpfs }));
+
+    console.log('\n▸ hardening: bring in a hardened container');
+    const port = Number(process.env.HARD_PORT ?? 18530);
+    const name = `${PFX}-bring`;
+    const d = mkdtempSync(join(tmpdir(), `${PFX}-`));
+    composeDirs.push(d);
+    writeFileSync(join(d, 'docker-compose.yml'), `name: ${name}
+services:
+  web:
+    image: nginx:alpine
+    ports: ["${port}:80"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:size=32m", "/run"]
+    volumes:
+      - type: tmpfs
+        target: /var/cache/nginx
+        tmpfs: { size: 33554432 }
+    restart: unless-stopped
+networks:
+  default: { name: ${name}_default }
+`);
+    sh('docker compose up -d --quiet-pull', d);
+    await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/`).then((r) => r.status).catch(() => 0)) === 200, 30_000, 'hardened nginx up');
+    const mp = await api('POST', '/migrate/plan', { group: `compose:${name}` });
+    const ms = mp.services[0];
+    check('bring-in plan: the hardening is carried, no warnings for it', JSON.stringify(ms?.hardening) === JSON.stringify({ capAdd: ['CHOWN', 'NET_BIND_SERVICE', 'SETGID', 'SETUID'], capDrop: ['ALL'], noNewPrivileges: true, readOnlyRootfs: true, tmpfs: [{ path: '/run' }, { path: '/tmp', sizeMb: 32 }, { path: '/var/cache/nginx', sizeMb: 32 }] }) && !mp.warnings.some((w) => /cap_|security_opt|read_only|tmpfs|hardening/.test(w.setting)) && !mp.blocked, JSON.stringify({ h: ms?.hardening, w: mp.warnings }));
+    const mrun = await api('POST', '/migrate', { group: `compose:${name}` });
+    const mdone = await waitFor(async () => {
+      const r = await api('GET', `/migrate/runs/${mrun.id}`);
+      return r.status !== 'running' && r.status !== 'rolling-back' ? r : null;
+    }, 240_000, 'the migration to finish');
+    if (mdone?.projectId) projectsToDelete.push(mdone.projectId);
+    check('bring-in: done, same port serves', mdone?.status === 'done' && (await fetch(`http://127.0.0.1:${port}/`).then((r) => r.status).catch(() => 0)) === 200, JSON.stringify(mdone?.error));
+    const msvc = mdone?.projectId ? (await api('GET', `/projects/${mdone.projectId}`)).services[0] : null;
+    const oldHc = JSON.parse(sh(`docker inspect -f '{{json .HostConfig}}' ${name}-web-1`));
+    const newHc = msvc ? inspectHc(sh(`docker ps -q --filter label=servify.service=${msvc.id} | head -1`)) : {};
+    const caps = (l) => JSON.stringify((l ?? []).map((c) => c.replace(/^CAP_/, '')).sort());
+    check('bring-in: the new container inspects like the old one (caps, no-new-privileges, read-only, tmpfs)', caps(newHc.CapAdd) === caps(oldHc.CapAdd) && caps(newHc.CapDrop) === caps(oldHc.CapDrop) && newHc.ReadonlyRootfs === true && newHc.SecurityOpt?.some((s) => /^no-new-privileges/.test(s)) && ['/tmp', '/run', '/var/cache/nginx'].every((p) => p in (newHc.Tmpfs ?? {})) && /size=32m/.test(newHc.Tmpfs?.['/tmp'] ?? ''), JSON.stringify({ old: [oldHc.CapAdd, oldHc.CapDrop, oldHc.Tmpfs], new: [newHc.CapAdd, newHc.CapDrop, newHc.SecurityOpt, newHc.Tmpfs] }));
+    await api('POST', `/migrate/runs/${mrun.id}/remove-old`).catch(() => {});
+  } finally {
+    for (const id of projectsToDelete.splice(0)) await api('DELETE', `/projects/${id}`).catch(() => {});
+    await sleep(2000);
+    for (const d of composeDirs) {
+      try {
+        sh('docker compose down -v --remove-orphans', d);
+      } catch {}
+      rmSync(d, { recursive: true, force: true });
+    }
+    try {
+      sh(`docker images --format '{{.Repository}}:{{.Tag}}' | grep '^servify-migrate/${PFX}-' | xargs docker rmi`);
+    } catch {}
+  }
+}
+
 /** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
 async function migrateRemoteChecks() {
   console.log('\n▸ bringing existing containers in on an added server');
@@ -3521,6 +3720,7 @@ async function main() {
   if (process.env.ONLY === 'auth') return authChecks();
   if (process.env.ONLY === 'notify') return notifyChecks();
   if (process.env.ONLY === 'files') return filesChecks();
+  if (process.env.ONLY === 'hardening') return hardeningChecks();
   const P = await api('POST', '/projects', { name: `features-${Date.now().toString(36)}` });
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);

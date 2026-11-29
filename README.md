@@ -373,6 +373,18 @@ A service can have **files** that Servify keeps and puts into each of its contai
 
 API (reads: any token; contents: write tokens and the owner; changes: write): `GET /api/services/:id/files` (path, size, mode, uid, gid, readOnly, text), `GET /api/services/:id/files/content?path=/etc/app/app.conf` (`content` as UTF-8 text, or base64 for binary files with `"encoding": "base64"`; `"masked": true` and no content below write), `GET /api/services/:id/files/download?path=…`, `PUT /api/services/:id/files` (`{"path", "content", "encoding": "utf8"|"base64", "mode": "0644", "uid", "gid", "readOnly", "renameFrom"}`; content may be left out to change only mode, owner or read-only, or to rename), `DELETE /api/services/:id/files?path=…`. MCP: `list_service_files`, `get_service_file`, `set_service_file`, `delete_service_file`.
 
+## Security (container hardening)
+
+**Settings → Security** limits what an app may do inside its container, so a bug or a break-in in it can do less harm. Changes are a pending change ("Deploy changes" lists *security*) and apply on the next deploy; each deployment keeps its own values, so a rollback runs with the settings it had. They apply to every container Servify makes for the service — replicas, pre-deploy commands and cron job runs — on this machine and on added servers. Health checks, logs and the console keep working.
+
+- **Capabilities:** *Drop all capabilities* (`capDrop: ["ALL"]`), then add back only what the app needs (`capAdd`), e.g. nginx needs `CHOWN`, `SETUID`, `SETGID` and `NET_BIND_SERVICE`. Without dropping all you can drop or add single ones. Names are checked against Linux's list (`CAP_` prefix optional). Adding a capability beyond Docker's default set (e.g. `SYS_TIME`, `NET_ADMIN`) is owner only: it widens what the container may do on the machine. `ALL` can't be added.
+- **No new privileges** (`noNewPrivileges`): processes never gain more rights than they started with (setuid programs like `sudo` stop working).
+- **Read-only root filesystem** (`readOnlyRootfs`): the app can only write to its volumes and tmpfs folders. Turning it on in the dashboard adds a tmpfs at `/tmp`.
+- **Tmpfs** (`tmpfs: [{"path": "/var/run", "sizeMb": 16, "mode": "1777"}]`): folders in memory, empty on every start. Up to 16; size 1–16384 MB (empty = Docker's default, up to half the server's memory); mode in octal. Not `/`, `/proc`, `/sys` or `/dev` (except `/dev/shm`), and not at, inside or around a volume or host folder.
+- **Config files and a read-only root don't mix:** Docker places [config files](#config-files) with its archive API before the start and refuses that on a read-only root filesystem, even for a path a tmpfs covers later. So Servify refuses the combination either way, with a message: remove the config files (or keep the file in a volume) to go read-only. A config file under a tmpfs is refused too (the tmpfs would hide it).
+
+They travel with **Duplicate**, environments, previews and project export/import (an import by a token leaves out extra capabilities beyond Docker's defaults and says so). API (write): `PATCH /api/services/:id` with `capAdd`, `capDrop`, `noNewPrivileges`, `readOnlyRootfs`, `tmpfs` (`null` clears one; `GET` shows them). MCP: `update_service` takes the same fields.
+
 ## Published ports
 
 Some things aren't HTTP and don't fit the TCP proxy: game servers, voice chat (UDP), anything that wants a fixed port. **Published ports** in a service's settings open a container port straight on the server (`0.0.0.0:25565 → 25565`, TCP or UDP). Owner only. A service with published ports runs as one replica and is redeployed stop-first (two containers can't hold one port). Servify refuses ports another service publishes, its own ports, and ports already busy on this machine. Anyone who can reach the server can reach them — check your firewall. Environment copies never get them.
@@ -622,7 +634,7 @@ The **production ▾** menu next to the project name creates environments: a ful
 
 ## Docker Compose
 
-**Import → Docker Compose**: paste the file (and optionally the folder it lives in, for `build:` contexts, `env_file` and `.env`). Preview shows exactly what each service becomes. Images and builds, ports, `environment`/`env_file`/`${VAR:-default}` interpolation, named volumes, `command`/`entrypoint`, `deploy.replicas`, resource limits, HTTP healthchecks and `depends_on` (layout) carry over; services stay reachable by their compose names. Host folders are kept only when the owner imports and `SERVIFY_HOST_MOUNTS` allows them (with `:ro` / `:z` / `:Z`), UDP ports become published ports, and named volumes can be taken over in place. `privileged`, host networking/PID, extra capabilities, devices and the Docker socket are never honoured — each produces a warning instead.
+**Import → Docker Compose**: paste the file (and optionally the folder it lives in, for `build:` contexts, `env_file` and `.env`). Preview shows exactly what each service becomes. Images and builds, ports, `environment`/`env_file`/`${VAR:-default}` interpolation, named volumes, `command`/`entrypoint`, `deploy.replicas`, resource limits, HTTP healthchecks and `depends_on` (layout) carry over; services stay reachable by their compose names. Host folders are kept only when the owner imports and `SERVIFY_HOST_MOUNTS` allows them (with `:ro` / `:z` / `:Z`), UDP ports become published ports, and named volumes can be taken over in place. [Hardening](#security-container-hardening) carries over: `cap_drop`, `cap_add` (beyond Docker's default set only when the owner imports), `security_opt: [no-new-privileges:true]`, `read_only` and `tmpfs` (short syntax `- /run` or `- /tmp:size=64m,mode=1777`, and long syntax `type: tmpfs` with `tmpfs.size` / `tmpfs.mode`; YAML reads `mode: 1777` as a number, and its digits are taken as octal). Other `security_opt` values (seccomp, AppArmor, labels), `privileged`, host networking/PID, devices and the Docker socket are never honoured — each produces a warning instead.
 
 ## Bring existing containers into Servify
 
@@ -660,13 +672,13 @@ Containers already running outside Servify — an old `docker compose` setup or 
 - **Names:** Compose service names stay service names, and container names, network aliases and hostnames stay as aliases, so container DNS keeps working.
 - **Start order:** `depends_on` and links set it.
 - **Resources:** CPU and memory limits.
+- **Hardening:** added and dropped capabilities, `no-new-privileges`, a read-only root filesystem and `tmpfs` mounts with their size and mode ([Security](#security-container-hardening)); the plan lists them under *Security*. One exception: a read-only container whose host files are copied into config files becomes writable (Docker can't place files into a read-only root), with a warning — keep the files in place to stay read-only.
 
 **What isn't kept** (each one shows as a warning in the plan):
 - **Network settings:** custom `dns`, `extra_hosts`, and other Docker networks shared with containers you don't bring in.
-- **Privileges and devices:** `privileged`, `cap_add`/`cap_drop`, `devices`, GPUs, host PID/IPC.
-- **Kernel and limits:** `sysctls`, `ulimits`, read-only root filesystems. A custom `shm_size` isn't carried either, and gets no warning: new containers get Docker's default.
+- **Privileges and devices:** `privileged`, `devices`, GPUs, host PID/IPC, and security options other than `no-new-privileges` (seccomp and AppArmor profiles, SELinux labels).
+- **Kernel and limits:** `sysctls`, `ulimits`. A custom `shm_size` isn't carried either, and gets no warning: new containers get Docker's default.
 - **Logging:** non-default logging drivers.
-- **Temporary files:** `tmpfs` mounts.
 - **Health checks:** a custom one from Compose (Servify checks the port instead).
 - **Labels:** Traefik and Caddy labels.
 
