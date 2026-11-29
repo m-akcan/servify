@@ -2983,7 +2983,8 @@ async function migrateRemoteChecks() {
   const onNode = (cmd) => sh(`docker exec ${NODE} ${cmd}`);
   const cleanupNode = () => {
     try {
-      sh(`docker rm -f ${AGENT} ${NODE} 2>/dev/null || true`);
+      // -v: the dind image's anonymous /var/lib/docker volume goes with it.
+      sh(`docker rm -f -v ${AGENT} ${NODE} 2>/dev/null || true`);
       sh(`docker volume rm ${RUNVOL} 2>/dev/null || true`);
     } catch {}
   };
