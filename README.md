@@ -658,14 +658,14 @@ A service whose container wasn't running is set up but not started. Moving it to
 
 If Servify restarts in the middle, it rolls back on start. If the restart came during the final check, after everything started, it checks again and finishes. Only one run at a time.
 
-**API.** Starting a run and removing old containers are owner only (the dashboard, a signed-in phone, `SERVIFY_AUTH=none`). Listing needs read. The dry run needs write: commands are shown with secret-looking values masked below write, and variable values are never shown.
+**API.** Starting a run and removing old containers are owner only (the dashboard, a signed-in phone, `SERVIFY_AUTH=none`). Listing and the dry run need write (they show details of the machine outside Servify): commands are shown with secret-looking values masked below write, and variable values are never shown.
 - `GET /api/migrate/containers[?size=1]`: containers outside Servify, grouped. `size=1` adds disk sizes, which is slow.
 - `POST /api/migrate/plan {"group": "compose:<project>"}` or `{"containers": ["name", …], "project": "<existing>", "name": "<new project>"}`: the dry run.
 - `POST /api/migrate {…the same…, "skipBackup": false}`: starts the run (owner) and returns its record.
 - `GET /api/migrate/runs` and `GET /api/migrate/runs/:id`: steps, log, backups, outcome.
 - `POST /api/migrate/runs/:id/remove-old`: deletes the old stopped containers (owner).
 
-Agents get the MCP tools `list_docker_containers` (read) and `plan_container_migration` (write, a dry run). Running the migration stays in the dashboard. This works on this machine only, not on connected servers.
+Agents get the MCP tools `list_docker_containers` and `plan_container_migration` (both write; the latter is a dry run). Running the migration stays in the dashboard. This works on this machine only, not on connected servers.
 
 ## Configuration
 

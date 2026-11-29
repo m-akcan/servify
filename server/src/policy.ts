@@ -80,7 +80,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'POST /projects': { level: 'write' },
   // Bringing existing Docker containers in (migrate.ts): containers outside Servify are instance-wide (no project list).
   // Listing shows no variable values; the plan reads more (commands, masked below write) like a compose dry run.
-  'GET /migrate/containers': { level: 'read' },
+  // Listing shows details of the machine outside Servify (images, folders, ports): write tokens and the owner only.
+  'GET /migrate/containers': { level: 'write' },
   'POST /migrate/plan': { level: 'write' },
   'GET /migrate/runs': { level: 'read' },
   'GET /migrate/runs/:id': { level: 'read' },
@@ -294,7 +295,7 @@ export const TOOL_POLICIES: Record<string, Policy> = {
   // Even a dry run reads files under base_path.
   import_compose: { level: 'write' },
   // Containers outside Servify (instance-wide). Migrating itself stays owner-only in the dashboard/API.
-  list_docker_containers: { level: 'read' },
+  list_docker_containers: { level: 'write' },
   plan_container_migration: { level: 'write' },
   list_servers: { level: 'read' },
   list_certificates: { level: 'read' },
