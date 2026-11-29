@@ -40,6 +40,8 @@ export const NOTIFY_EVENTS = [
   'monitor.cert_expiring',
   // Env files (envfile.ts): a linked file differs from its service's variables, or can't be read.
   'envfile.drift',
+  // Automatic DNS (dns.ts): a record conflicts or can't be written, or Cloudflare can't be reached.
+  'dns.problem',
 ] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
@@ -48,7 +50,7 @@ const channelSchema = z.object({
   name: z.string().min(1).max(60),
   type: z.enum(['webhook', 'slack', 'discord', 'telegram', 'ntfy', 'email']),
   enabled: z.boolean().default(true),
-  events: z.array(z.enum(NOTIFY_EVENTS)).default(['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'selfbackup.failed', 'cert.failed', 'server.usage', 'auth.failed', 'envfile.drift']),
+  events: z.array(z.enum(NOTIFY_EVENTS)).default(['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'selfbackup.failed', 'cert.failed', 'server.usage', 'auth.failed', 'envfile.drift', 'dns.problem']),
   /** webhook / slack / discord: endpoint URL. ntfy: server URL (default https://ntfy.sh). */
   url: z.string().optional(),
   /** webhook: HMAC-SHA256 signing secret (X-Servify-Signature). ntfy: access token. */
@@ -130,6 +132,8 @@ export type Settings = {
   selfBackupEventAdded?: boolean;
   /** …and envfile.drift (env files), when it was introduced. */
   envFileEventAdded?: boolean;
+  /** …and dns.problem (automatic DNS), when it was introduced. */
+  dnsEventAdded?: boolean;
 };
 
 export const trafficAlertsSchema = z.object({
@@ -233,6 +237,11 @@ export function getSettings(): Settings {
   if (!cache.envFileEventAdded) {
     for (const ch of cache.notifications.channels) if (ch.events.includes('deploy.failed') && !ch.events.includes('envfile.drift')) ch.events.push('envfile.drift');
     cache.envFileEventAdded = true;
+    save(cache);
+  }
+  if (!cache.dnsEventAdded) {
+    for (const ch of cache.notifications.channels) if (ch.events.includes('cert.failed') && !ch.events.includes('dns.problem')) ch.events.push('dns.problem');
+    cache.dnsEventAdded = true;
     save(cache);
   }
   if (!cache.updateEventAdded) {

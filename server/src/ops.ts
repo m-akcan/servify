@@ -2,6 +2,7 @@
  * The service layer. REST handlers, MCP tools and background jobs all call these functions,
  * so every capability is available to humans and agents alike, with the same validation.
  */
+import { dnsOf } from './dns.ts';
 import { assertNotFileOwned, publicEnvFile } from './envfile.ts';
 import { z } from 'zod';
 import { isStatusPageDomain } from './uptimeshared.ts';
@@ -76,6 +77,7 @@ export function serializeService(s: Service, view: View = { revealSecrets: true 
       tls: isLocalHost(d) ? 'local' : !httpsOn ? 'off' : c?.status ?? 'pending',
       expiresAt: c?.expiresAt ?? null,
       error: c?.status === 'issued' ? null : c?.error ?? null,
+      dns: dnsOf(d),
     };
   });
   const live = deployedSchedule(s);

@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import * as dns from './dns.ts';
 import { checkEnvFile, linkEnvFile, takeEnvFile, unlinkEnvFile } from './envfile.ts';
 import { receiveUpload } from './uploads.ts';
 import * as dbb from './dbbrowser.ts';
@@ -1324,6 +1325,12 @@ api.post('/settings/registries/:id/test', async (c) => {
   return c.json(await testRegistryLogin(c.req.param('id')));
 });
 // Servify's own backup (selfbackup.ts) and the recovery after a restore: owner only.
+api.get('/settings/dns', (c) => c.json(dns.publicDns()));
+api.put('/settings/dns', async (c) => c.json(await dns.updateDns(actor(c), await jsonBody(c))));
+api.post('/settings/dns/sync', async (c) => {
+  await dns.syncDns();
+  return c.json(dns.publicDns());
+});
 api.get('/settings/self-backup', (c) => c.json(selfbackup.selfBackupStatus()));
 api.put('/settings/self-backup', async (c) => c.json(selfbackup.updateSelfBackup(actor(c), await jsonBody(c))));
 api.post('/settings/self-backup/key', (c) => c.json(selfbackup.createRecoveryKey(actor(c))));

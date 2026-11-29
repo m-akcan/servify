@@ -262,6 +262,9 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'DELETE /settings/backups/destinations/:id': { level: 'owner', ownerMessage: SETTINGS },
   'GET /settings/webhooks/deliveries': { level: 'owner', ownerMessage: SETTINGS },
   // Servify's own backup: the recovery key opens every secret, so all of it is the owner's.
+  'GET /settings/dns': { level: 'owner', ownerMessage: SETTINGS },
+  'PUT /settings/dns': { level: 'owner', ownerMessage: SETTINGS },
+  'POST /settings/dns/sync': { level: 'owner', ownerMessage: SETTINGS },
   'GET /settings/self-backup': { level: 'owner', ownerMessage: SETTINGS },
   'PUT /settings/self-backup': { level: 'owner', ownerMessage: SETTINGS },
   'POST /settings/self-backup/key': { level: 'owner', ownerMessage: SETTINGS },

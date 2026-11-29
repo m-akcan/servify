@@ -37,6 +37,7 @@ import { startUptime, pruneUptime } from './uptime.ts';
 import { startSelfBackupSchedule } from './selfbackup.ts';
 import { startPortKeepers } from './porthandoff.ts';
 import { startEnvFiles } from './envfile.ts';
+import { startDns } from './dns.ts';
 import { statusResponse } from './statuspage.ts';
 import { statusPageForPath } from './uptimeshared.ts';
 import { acquireLock } from './lock.ts';
@@ -220,6 +221,7 @@ async function main() {
   startUpdateChecks();
   startPortKeepers();
   startEnvFiles();
+  startDns();
   (await import('./volumes.ts')).startVolumes();
   (await import('./pgcluster.ts')).startClusters();
   (await import('./nodes.ts')).startServers();

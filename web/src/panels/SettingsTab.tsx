@@ -661,6 +661,20 @@ function ExternalAddress({ service: s }: { service: ServiceView }) {
   );
 }
 
+const DNS_LABEL: Record<string, string> = {
+  created: 'DNS record created by Servify',
+  updated: 'DNS record updated by Servify',
+  ok: 'DNS record kept by Servify',
+  matches: 'DNS record made outside Servify already points here',
+  conflict: 'DNS conflict',
+  outside: 'DNS not managed: in no Cloudflare zone the token can see',
+  error: 'DNS record could not be written',
+  pending: 'DNS record: waiting for the next sync',
+};
+function dnsLabel(dns: NonNullable<ServiceView['domainInfo'][number]['dns']>) {
+  return `${DNS_LABEL[dns.state] ?? dns.state}${dns.message && dns.state !== 'outside' ? ` — ${dns.message}` : ''}`;
+}
+
 function tlsLabel(info?: ServiceView['domainInfo'][number]) {
   if (!info) return 'HTTP';
   if (info.tls === 'issued') return `HTTPS · certificate valid until ${info.expiresAt ? new Date(info.expiresAt).toLocaleDateString() : '?'}`;
@@ -1250,7 +1264,7 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
               label="Custom domains"
               hint={
                 <>
-                  Point the domain's DNS at this machine. With HTTPS on (<button className="link" onClick={() => navigate('/settings/https')}>Settings → HTTPS</button>) Servify gets a certificate automatically.
+                  {s.domainInfo?.some((x) => x.dns) ? <>Servify creates the DNS record in Cloudflare (<button className="link" onClick={() => navigate('/settings/dns')}>Settings → DNS</button>). </> : <>Point the domain's DNS at this machine, or let Servify do it (<button className="link" onClick={() => navigate('/settings/dns')}>Settings → DNS</button>). </>}With HTTPS on (<button className="link" onClick={() => navigate('/settings/https')}>Settings → HTTPS</button>) Servify gets a certificate automatically.
                 </>
               }
             >
@@ -1265,6 +1279,13 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
                     <a href={info?.url ?? `http://${d}`} target="_blank" rel="noreferrer">
                       {d}
                     </a>
+                    {info?.dns && (
+                      <Tooltip label={dnsLabel(info.dns)}>
+                        <span className="dns-tag" data-dns={info.dns.state}>
+                          DNS
+                        </span>
+                      </Tooltip>
+                    )}
                     <button onClick={() => void patch(id, { domains: s.domains.filter((x) => x !== d) })} aria-label={`Remove ${d}`}>
                       <Icon name="x" size={12} />
                     </button>

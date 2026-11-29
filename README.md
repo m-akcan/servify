@@ -204,7 +204,7 @@ A token has a **scope** and, optionally, a **project list**:
 
 Deploy tokens and project-limited tokens start with `svs_` instead of `svf_`. Servify 0.2.3 and older only accept `svf_`, so if an update is rolled back to such a version, these tokens stop working rather than acting as full-access tokens.
 
-**Owner-only** actions stay owner-only for every token whatever its scope: servers, instance settings, notifications and delivery logs, tokens and devices, HTTPS settings and certificate retries, Servify updates, host folders, linking env files and local-path builds, published ports, external routes and taking over Docker volumes. The dashboard, a signed-in phone and `SERVIFY_AUTH=none` are the owner.
+**Owner-only** actions stay owner-only for every token whatever its scope: servers, instance settings, notifications and delivery logs, tokens and devices, HTTPS settings and certificate retries, Servify updates, host folders, linking env files, automatic DNS and local-path builds, published ports, external routes and taking over Docker volumes. The dashboard, a signed-in phone and `SERVIFY_AUTH=none` are the owner.
 
 **Deploy tokens vs. deploy hooks.** A deploy hook (`/_servify/hooks/deploy/<service>/<secret>`, under a service's Settings) redeploys one service as configured and says nothing back. A deploy token covers several services or projects, can ship a specific image tag, restart or roll back, and can follow the deploy and read its logs, so CI can wait for the result and fail the build:
 
@@ -372,6 +372,18 @@ A service can have **files** that Servify keeps and puts into each of its contai
 - **Added servers:** files go in through the Docker API (`PUT /containers/{id}/archive`), so they work there too, without an agent update.
 
 API (reads: any token; contents: write tokens and the owner; changes: write): `GET /api/services/:id/files` (path, size, mode, uid, gid, readOnly, text), `GET /api/services/:id/files/content?path=/etc/app/app.conf` (`content` as UTF-8 text, or base64 for binary files with `"encoding": "base64"`; `"masked": true` and no content below write), `GET /api/services/:id/files/download?path=…`, `PUT /api/services/:id/files` (`{"path", "content", "encoding": "utf8"|"base64", "mode": "0644", "uid", "gid", "readOnly", "renameFrom"}`; content may be left out to change only mode, owner or read-only, or to rename), `DELETE /api/services/:id/files?path=…`. MCP: `list_service_files`, `get_service_file`, `set_service_file`, `delete_service_file`.
+
+## Automatic DNS (Cloudflare)
+
+Servify can create the DNS records for the domains it routes, in Cloudflare: services' domains, status pages' domains and the dashboard domain. Turn it on under **Settings → DNS** with an API token (My Profile → API Tokens, with **Zone → Read** and **DNS → Edit**, limited to the zones Servify should manage). The token is checked before it is kept, stored encrypted and never shown again.
+
+- **Where records point:** *this machine's public IP* (Servify asks Cloudflare which address it comes from, and moves its records along when that changes, like dynamic DNS for a home connection), a fixed IP (A or AAAA), or a host name (CNAME), for when Servify is reached through another machine. Proxying through Cloudflare (orange cloud) is off by default, so certificates and plain TCP reach Servify directly; with it on, set Cloudflare's SSL mode to *Full*.
+- **Which records:** for each routed name in a zone the token can see, Servify makes an A/AAAA/CNAME record and marks it as its own in the record's comment (`servify:<instance>`). Its own records follow the target, and are deleted once nothing routes the name (a removed domain, a deleted service or project). Names in no visible zone aren't managed (shown as such).
+- **Records made outside Servify are never changed or deleted.** One that already points here counts as fine. One that points elsewhere shows as a conflict on the domain (a red DNS tag) and in Settings → DNS, and the `dns.problem` notification says so.
+- **When:** within about 20 s of a domain being added or removed, every 10 minutes (to follow the IP and retry), and on **Sync now**. Turning it off leaves the records as they are.
+- `*.<SERVIFY_BASE_DOMAIN>` (the automatic `service.project` names) is not created: add a wildcard record yourself if you want those public.
+
+API (owner only): `GET /api/settings/dns` (settings with the token masked, `status` with per-name `state`: created, updated, ok, matches, conflict, outside, error, pending), `PUT /api/settings/dns {"enabled": true, "token": "…", "target": {"type": "auto"} | {"type": "ip", "value": "203.0.113.10"} | {"type": "cname", "value": "edge.example.net"}, "proxied": false}`, `POST /api/settings/dns/sync`. Each service's `domainInfo` has the name's `dns` state.
 
 ## Env files
 
@@ -785,6 +797,7 @@ Agents get the MCP tools `list_docker_containers` and `plan_container_migration`
 | `SERVIFY_AUTH_FAIL_LIMIT` | `10` | Wrong basic-auth passwords per client and service per 5 minutes before it has to wait (`0` = off) |
 | `SERVIFY_HOST_MOUNTS` | | Folders services may mount from the host (comma-separated). Empty = host folders off |
 | `SERVIFY_ENVFILE_CHECK_MS` | `30000` | How often linked env files are read |
+| `SERVIFY_DNS_CHECK_MS` | `20000` | How often automatic DNS looks for added or removed domains |
 | `SERVIFY_AUTH` | `password` | `none` disables the dashboard password (single-user machines only) |
 | `SERVIFY_LOG_RETENTION_DAYS` / `SERVIFY_LOG_MAX_LINES` | `7` / `200000` | Runtime log history per service |
 | `SERVIFY_LOG_SEARCH_INDEX` | on | `off` drops the search index for logs (saves disk; search scans instead) |

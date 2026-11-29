@@ -27,7 +27,8 @@ import type { Service, Project, Deployment, Replica, VolumeRecord, PublicServer 
 
 export type ImageUpdate = { ref: string; base?: boolean; tagArg?: string | null; checkedAt: number; status: 'current' | 'changed' | 'unknown'; reason?: string; newerTag?: string | null; newerMajor?: string | null };
 
-export type DomainInfo = { domain: string; url: string; tls: 'issued' | 'pending' | 'failed' | 'off' | 'local'; expiresAt: number | null; error: string | null };
+export type DnsName = { host: string; state: 'created' | 'updated' | 'ok' | 'matches' | 'conflict' | 'outside' | 'error' | 'pending'; zone: string | null; type: string | null; message: string | null; at: number };
+export type DomainInfo = { domain: string; url: string; tls: 'issued' | 'pending' | 'failed' | 'off' | 'local'; expiresAt: number | null; error: string | null; dns?: DnsName | null };
 
 /** A service's router access rules as the API shows them: the password is never sent, only a mask. */
 export type PublicAccess = {

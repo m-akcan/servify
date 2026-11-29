@@ -3523,6 +3523,88 @@ networks:
   }
 }
 
+/**
+ * Automatic DNS (ONLY=dns): a fake Cloudflare API and IP lookup on 127.0.0.1:DNS_FAKE_PORT (default 7959). Start
+ * Servify with SERVIFY_CLOUDFLARE_API=http://127.0.0.1:7959/client/v4, SERVIFY_PUBLIC_IP_URL=http://127.0.0.1:7959/trace,
+ * SERVIFY_DNS_CHECK_MS=1000. A bad token is refused; records are created for a service's domains (marked as
+ * Servify's), a record made outside Servify that points elsewhere is a conflict and left alone, one that points here
+ * counts as fine, a name in no zone isn't managed; the records follow a new public IP; a removed domain's record goes
+ * (never someone else's); a CNAME target; the token is never shown again.
+ */
+async function dnsChecks() {
+  console.log('\n▸ automatic DNS (fake Cloudflare)');
+  const port = Number(process.env.DNS_FAKE_PORT || 7959);
+  const GOOD = 'good-token';
+  let ip = '203.0.113.7';
+  let nextId = 1;
+  const zones = [{ id: 'z1', name: 'example.com' }, { id: 'z2', name: 'example.org' }];
+  const recs = { z1: [{ id: 'r-taken', type: 'A', name: 'taken.example.com', content: '198.51.100.9', proxied: false, comment: null }, { id: 'r-same', type: 'A', name: 'same.example.com', content: '203.0.113.7', proxied: false, comment: 'mine, not servify' }, { id: 'r-mx', type: 'MX', name: 'example.com', content: 'mail.example.com', comment: null }], z2: [] };
+  const ok = (res, result, extra = {}) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ success: true, errors: [], result, ...extra })); };
+  const fail = (res, code, msg) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ success: false, errors: [{ code: 1000, message: msg }] })); };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x');
+      if (u.pathname === '/trace') return res.end(`fl=1\nh=1.1.1.1\nip=${ip}\nts=1\n`);
+      if (req.headers.authorization !== `Bearer ${GOOD}`) return fail(res, 401, 'Invalid API Token');
+      const p = u.pathname.replace('/client/v4', '');
+      if (p === '/zones') return ok(res, zones, { result_info: { page: 1, total_pages: 1 } });
+      const m = p.match(/^\/zones\/(\w+)\/dns_records(?:\/([\w-]+))?$/);
+      if (!m || !recs[m[1]]) return fail(res, 404, 'not found');
+      const list = recs[m[1]];
+      const b = body ? JSON.parse(body) : {};
+      if (req.method === 'GET') return ok(res, list, { result_info: { page: 1, total_pages: 1 } });
+      if (req.method === 'POST') { const r = { id: `r${nextId++}`, ...b }; list.push(r); return ok(res, r); }
+      const i = list.findIndex((r) => r.id === m[2]);
+      if (i < 0) return fail(res, 404, 'record not found');
+      if (req.method === 'PATCH') { Object.assign(list[i], b); return ok(res, list[i]); }
+      if (req.method === 'DELETE') { const [r] = list.splice(i, 1); return ok(res, { id: r.id }); }
+      fail(res, 405, 'method');
+    });
+  });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  const find = (name) => recs.z1.filter((r) => r.name === name);
+  try {
+    const bad = await api('PUT', '/settings/dns', { enabled: true, token: 'wrong', target: { type: 'auto' } }).catch((e) => e.message);
+    check('a token Cloudflare refuses is not kept', typeof bad === 'string' && /400/.test(bad) && /Invalid API Token/.test(bad), String(bad));
+    const P = await api('POST', '/projects', { name: `dns-${Date.now().toString(36)}` });
+    projectsToDelete.push(P.id);
+    const svc = (await api('POST', `/projects/${P.id}/services`, { name: 'web', image: 'nginx:alpine', port: 80, deploy: false })).service;
+    await api('PATCH', `/services/${svc.id}`, { domains: ['app.example.com', 'taken.example.com', 'same.example.com', 'app.nozone.net'] });
+    const on = await api('PUT', '/settings/dns', { enabled: true, token: GOOD, target: { type: 'auto' } });
+    check('turned on: the token is never shown again', on.settings.token === '••••••••' && on.settings.enabled, JSON.stringify(on.settings));
+    const app = find('app.example.com');
+    check('a record is created for a domain, pointing at the detected IP, marked as Servify\'s', app.length === 1 && app[0].type === 'A' && app[0].content === '203.0.113.7' && /^servify:/.test(app[0].comment ?? '') && app[0].proxied === false, JSON.stringify({ app, status: on.status.error }));
+    const names = on.status.names;
+    check('a record made outside Servify that points elsewhere is a conflict, and left alone', names['taken.example.com']?.state === 'conflict' && find('taken.example.com')[0]?.content === '198.51.100.9' && find('taken.example.com').length === 1, JSON.stringify(names['taken.example.com']));
+    check('one that already points here counts as fine (not touched)', names['same.example.com']?.state === 'matches' && find('same.example.com').length === 1 && find('same.example.com')[0].comment === 'mine, not servify', JSON.stringify(names['same.example.com']));
+    check('a name in no zone is not managed', names['app.nozone.net']?.state === 'outside', JSON.stringify(names['app.nozone.net']));
+    const view = await api('GET', `/services/${svc.id}`);
+    check('the service shows the DNS state per domain', view.domainInfo.find((d) => d.domain === 'app.example.com')?.dns?.state === 'created' && view.domainInfo.find((d) => d.domain === 'taken.example.com')?.dns?.state === 'conflict', JSON.stringify(view.domainInfo.map((d) => [d.domain, d.dns?.state])));
+    ip = '203.0.113.8';
+    await api('POST', '/settings/dns/sync');
+    check('the records follow a new public IP', find('app.example.com')[0]?.content === '203.0.113.8' && find('taken.example.com')[0]?.content === '198.51.100.9', JSON.stringify(recs.z1.map((r) => [r.name, r.content])));
+    await api('PATCH', `/services/${svc.id}`, { domains: ['taken.example.com', 'same.example.com'] });
+    const gone = await waitFor(async () => find('app.example.com').length === 0, 15_000, 'the record of a removed domain deleted').catch(() => false);
+    check('a removed domain\'s record goes by itself; records made outside Servify stay', !!gone && find('taken.example.com').length === 1 && find('same.example.com').length === 1 && recs.z1.some((r) => r.type === 'MX'), JSON.stringify(recs.z1.map((r) => r.name)));
+    await api('PUT', '/settings/dns', { target: { type: 'cname', value: 'edge.example.net' } });
+    await api('PATCH', `/services/${svc.id}`, { domains: ['www.example.org'] });
+    const cname = await waitFor(async () => recs.z2.find((r) => r.name === 'www.example.org'), 15_000, 'the CNAME record').catch(() => null);
+    check('with a host name as target the record is a CNAME (in the right zone)', cname?.type === 'CNAME' && cname.content === 'edge.example.net', JSON.stringify(recs.z2));
+    const tok = await api('PUT', '/settings/dns', { token: '••••••••', proxied: true });
+    await api('POST', '/settings/dns/sync');
+    check('saving with the masked token keeps it; proxied follows', tok.settings.enabled && recs.z2.find((r) => r.name === 'www.example.org')?.proxied === true, JSON.stringify({ s: tok.settings, z2: recs.z2 }));
+    await api('DELETE', `/projects/${P.id}?deleteVolumes=1`);
+    projectsToDelete.splice(projectsToDelete.indexOf(P.id), 1);
+    const left = await waitFor(async () => !recs.z2.some((r) => /^servify:/.test(r.comment ?? '')) && !recs.z1.some((r) => /^servify:/.test(r.comment ?? '')), 15_000, 'Servify\'s records gone after the project').catch(() => false);
+    check('deleting the project removes Servify\'s records, nothing else', !!left && find('taken.example.com').length === 1 && find('same.example.com').length === 1, JSON.stringify([recs.z1, recs.z2]));
+  } finally {
+    await api('PUT', '/settings/dns', { enabled: false }).catch(() => {});
+    server.close();
+  }
+}
+
 /** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
 async function migrateRemoteChecks() {
   console.log('\n▸ bringing existing containers in on an added server');
@@ -3806,6 +3888,7 @@ async function main() {
   if (process.env.ONLY === 'notify') return notifyChecks();
   if (process.env.ONLY === 'files') return filesChecks();
   if (process.env.ONLY === 'hardening') return hardeningChecks();
+  if (process.env.ONLY === 'dns') return dnsChecks();
   const P = await api('POST', '/projects', { name: `features-${Date.now().toString(36)}` });
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);

@@ -9,6 +9,7 @@ import { timeAgo } from '../lib/format.ts';
 import { SignInCards } from './SecuritySignIn.tsx';
 import { ReclaimSpace } from './Reclaim.tsx';
 import { SelfBackup } from './SelfBackup.tsx';
+import { DnsSettings } from './DnsSettings.tsx';
 import { installAndWait, type UpdateStatus, type Release as UpdateRelease } from '../lib/updateflow.ts';
 import { TrafficAlertsCard, type TrafficAlertSettings } from '../components/TrafficAlerts.tsx';
 
@@ -23,6 +24,7 @@ const EVENTS = [
   ['backup.failed', 'Backup or restore failed'],
   ['selfbackup.failed', 'Servify’s own backup failed'],
   ['envfile.drift', 'An env file differs from its variables, or can’t be read'],
+  ['dns.problem', 'Automatic DNS: a record conflicts or can’t be written'],
   ['backup.succeeded', 'Backup succeeded'],
   ['cert.failed', 'Certificate failed'],
   ['preview.ready', 'Preview ready'],
@@ -91,6 +93,7 @@ function ChannelIcon({ type, size = 18 }: { type: ChannelType; size?: number }) 
 const SECTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: 'general', label: 'General', icon: 'sliders' },
   { id: 'https', label: 'HTTPS & domains', icon: 'certificate' },
+  { id: 'dns', label: 'DNS', icon: 'globe' },
   { id: 'notifications', label: 'Notifications', icon: 'bell' },
   { id: 'backups', label: 'Backup storage', icon: 'archive' },
   { id: 'selfbackup', label: 'Servify backup', icon: 'shield' },
@@ -147,6 +150,7 @@ export function SettingsView({ section }: { section?: string }) {
                 {active === 'notifications' && <Notifications settings={settings} reload={load} health={health} reloadHealth={loadHealth} />}
                 {active === 'backups' && <Backups settings={settings} reload={load} />}
                 {active === 'selfbackup' && <SelfBackup destinations={settings.backups.destinations as any} />}
+                {active === 'dns' && <DnsSettings />}
                 {active === 'webhooks' && <Webhooks settings={settings} reload={load} />}
                 {active === 'reclaim' && <ReclaimSpace />}
                 {active === 'registries' && <RegistryLogins />}
