@@ -856,12 +856,18 @@ async function verify(rec: MigrationRecord) {
   // Replica states of an offline server say nothing: wait for it first.
   if (!(await waitOnline(node, OFFLINE_WAIT_SEC * 1000))) throw new Error(`${nodeName(node)} is offline — can't check that the services run`);
   await sleep(5000);
-  const problems: string[] = [];
-  for (const s of rec.services.filter((x) => x.started)) {
-    const svc = servicesTable.get(s.id);
-    const up = replicasOf(s.id).some((r) => r.dockerState === 'running');
-    if (!svc || !up || ['crashed', 'failed'].includes(svc.status)) problems.push(`${s.slug} isn't running (${svc?.status ?? 'gone'})`);
-  }
+  const check = () => {
+    const problems: string[] = [];
+    for (const s of rec.services.filter((x) => x.started)) {
+      const svc = servicesTable.get(s.id);
+      const up = replicasOf(s.id).some((r) => r.dockerState === 'running');
+      if (!svc || !up || ['crashed', 'failed'].includes(svc.status)) problems.push(`${s.slug} isn't running (${svc?.status ?? 'gone'})`);
+    }
+    return problems;
+  };
+  let problems = check();
+  // A server that just (re)connected: its containers are adopted a few seconds after the agent is back.
+  for (const end = Date.now() + 60_000; problems.length && node !== LOCAL && Date.now() < end; problems = check()) await sleep(3000);
   if (problems.length) throw new Error(problems.join('; '));
   setStep(rec, 'verify', 'done', `${rec.services.filter((x) => x.started).length} running`);
 }
@@ -1074,6 +1080,10 @@ async function rollback(rec: MigrationRecord) {
   // Stragglers by label (e.g. after a restart, before the engine re-adopted them).
   let straggling = false;
   for (const s of rec.services) {
+    if (!isOnline(node)) {
+      straggling = true; // gone again: don't wait the full timeout once per service
+      break;
+    }
     const found = await onServer(rec, 'looking for leftover containers', (d) => d.listContainers([`${LABEL.service}=${s.id}`, `${LABEL.instance}=${INSTANCE_ID}`])).catch(() => null);
     if (!found) straggling = true;
     for (const c of found ?? []) {

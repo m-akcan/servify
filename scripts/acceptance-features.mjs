@@ -3085,6 +3085,12 @@ networks:
     const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
     check('remove the old containers on the server, volumes kept', rm.removed.length === 2 && !onNode("docker ps -a --format '{{.Names}}'").includes('migr-test-remote-web-1') && onNode('docker volume ls -q').includes('migr-test-remote_data'));
 
+    // ── port clashes are per server: the same host port on this machine plans without a port block
+    sh(`docker run -d --name migr-test-localport -p 127.0.0.1:${port}:80 nginx:alpine`);
+    const localPlan = await api('POST', '/migrate/plan', { containers: ['migr-test-localport'] });
+    check('a port published by a service on the server does not block the same port here', localPlan.server?.id === 'local' && !localPlan.warnings.some((w) => w.setting === 'ports' && w.level === 'block'), JSON.stringify(localPlan.warnings));
+    sh('docker rm -f migr-test-localport');
+
     // ── a failing start on the server rolls back
     up('migr-test-remote-rb', port + 1);
     await waitFor(async () => page(port + 1).length > 0, 30_000, 'second nginx up on the server');
@@ -3122,6 +3128,9 @@ networks:
     await sleep(3000);
     if (serverId) await api('DELETE', `/servers/${serverId}`).catch(() => {});
     cleanupNode();
+    try {
+      sh('docker rm -f migr-test-localport 2>/dev/null || true');
+    } catch {}
   }
 }
 

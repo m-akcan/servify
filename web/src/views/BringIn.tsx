@@ -205,11 +205,11 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
 
         {stage === 'list' && (
           <>
-            {runs.filter((r) => live(r) || (r.status === 'done' && r.containers.some((c) => !c.removed))).slice(0, 3).map((r) => (
+            {runs.filter((r) => live(r) || r.resumeWhenOnline || (r.status === 'done' && r.containers.some((c) => !c.removed))).slice(0, 3).map((r) => (
               <button key={r.id} className="bringin-run-row" onClick={() => { setRunId(r.id); setStage('run'); }}>
-                <Icon name={live(r) ? 'refresh' : 'archive'} size={14} />
+                <Icon name={live(r) ? 'refresh' : r.resumeWhenOnline ? 'server' : 'archive'} size={14} />
                 <span className="grow truncate">
-                  {live(r) ? `Bringing containers into ${r.projectName}…` : `${r.projectName}: ${r.containers.filter((c) => !c.removed).length} old container(s) kept stopped`}
+                  {live(r) ? `Bringing containers into ${r.projectName}…` : r.resumeWhenOnline ? `${r.projectName}: waiting for ${r.serverName ?? 'its server'} to finish putting things back` : `${r.projectName}: ${r.containers.filter((c) => !c.removed).length} old container(s) kept stopped`}
                   {r.nodeId && r.nodeId !== 'local' && r.serverName ? <span className="faint"> · {r.serverName}</span> : null}
                 </span>
                 <Icon name="chevronRight" size={14} />
@@ -475,7 +475,11 @@ function RunView({ runId, onClose, onBack }: { runId: string; onClose: () => voi
         if (stop) return;
         setRun(r);
         if (live(r)) timer.current = window.setTimeout(tick, 1500);
-        else void loadProjects();
+        else {
+          void loadProjects();
+          // Waiting for an offline server: the rollback finishes by itself once it is back.
+          if (r.resumeWhenOnline) timer.current = window.setTimeout(tick, 5000);
+        }
       } catch (e) {
         if (!stop) toastError(e, 'Could not read the progress');
       }
