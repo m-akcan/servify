@@ -354,6 +354,25 @@ curl -X POST $SERVIFY/api/services/<job id>/run   # run once now; history: GET /
 
 When you update Nextcloud's image, update the job's to the same tag. The new image on the job takes Nextcloud's safety backup first, like Nextcloud's own deploy does.
 
+## Config files
+
+A service can have **files** that Servify keeps and puts into each of its containers at an absolute path before the container starts: an `nginx.conf`, an app's `settings.yml`, a CA bundle. That covers replicas, cron job runs and pre-deploy commands. Use them for files you'd otherwise bake into an image or bind-mount from the server. Add them under **Settings → Files**: paste text or upload a file, then edit text files in place, download or remove them.
+
+- **Size:** up to 1 MB each and 8 MB per service (64 files). Text or binary. Put bigger things in a volume.
+- **Mode and owner:** the mode defaults to `0644` and can be anything like `0600`. The owner is root unless you set a uid/gid.
+- **Read-only:** the file is placed without write permission. A program running as root inside the container could still change its copy, but the next deploy puts the stored one back.
+- **Where:**
+  - The path must be absolute, with no `..`.
+  - Not under `/proc`, `/sys` or `/dev`, and not `/etc/hosts`, `/etc/hostname` or `/etc/resolv.conf` (Docker writes those).
+  - Not inside, or over, one of the service's volume or host folder mounts, which would put the file into that storage.
+  - A file the image already has at that path is replaced; a folder at that path is never replaced. Missing parent folders are created (owned by root, `0755`).
+- **When:** like variables, changes apply on the next deploy or restart (the "Deploy changes" banner lists *config files*); a cron job picks them up on its next run. What the app writes to a config file inside the container doesn't survive a redeploy.
+- **Secrets:** contents are stored encrypted like variables and are never written to logs or the activity feed (only path, size and mode are). Read-only and deploy tokens see the list but not the contents, and can't download them.
+- **Copies:** they come along with **Duplicate**, environments and previews. A project export includes them with *secrets*; without secrets it lists them without contents, and an import of such an export says which files were left out.
+- **Added servers:** files go in through the Docker API (`PUT /containers/{id}/archive`), so they work there too, without an agent update.
+
+API (reads: any token; contents: write tokens and the owner; changes: write): `GET /api/services/:id/files` (path, size, mode, uid, gid, readOnly, text), `GET /api/services/:id/files/content?path=/etc/app/app.conf` (`content` as UTF-8 text, or base64 for binary files with `"encoding": "base64"`; `"masked": true` and no content below write), `GET /api/services/:id/files/download?path=…`, `PUT /api/services/:id/files` (`{"path", "content", "encoding": "utf8"|"base64", "mode": "0644", "uid", "gid", "readOnly", "renameFrom"}`; content may be left out to change only mode, owner or read-only, or to rename), `DELETE /api/services/:id/files?path=…`. MCP: `list_service_files`, `get_service_file`, `set_service_file`, `delete_service_file`.
+
 ## Published ports
 
 Some things aren't HTTP and don't fit the TCP proxy: game servers, voice chat (UDP), anything that wants a fixed port. **Published ports** in a service's settings open a container port straight on the server (`0.0.0.0:25565 → 25565`, TCP or UDP). Owner only. A service with published ports runs as one replica and is redeployed stop-first (two containers can't hold one port). Servify refuses ports another service publishes, its own ports, and ports already busy on this machine. Anyone who can reach the server can reach them — check your firewall. Environment copies never get them.
@@ -616,7 +635,8 @@ Containers already running outside Servify — an old `docker compose` setup or 
    - the published ports, the volumes and host folders (with a choice per folder, see **Host folders** below), the health check and the start order
    
    A warning tells you what will differ. Some things would break or leave no way back, and those are refused:
-   - a host folder that can neither stay in place nor be copied (a single file, or a system path like `/etc/localtime`), and "keep in place" for a folder outside `SERVIFY_HOST_MOUNTS` (the message says which value to add) or on an added server
+   - a host folder or file that can neither stay in place nor be copied (a system path like `/etc`), and "keep in place" for a folder outside `SERVIFY_HOST_MOUNTS` (the message says which value to add) or on an added server
+   - the Docker socket, device files, `/proc` and `/sys`, and files Docker or the system manage: `/etc/hosts`, `/etc/resolv.conf`, and `/etc/localtime` / `/etc/timezone`, for which the plan suggests the `TZ` variable instead
    - copies that don't fit on that server's Docker disk (the message gives the numbers)
    - the Docker socket
    - `network_mode: host` or `container:`
@@ -627,7 +647,7 @@ Containers already running outside Servify — an old `docker compose` setup or 
    2. It sets the old containers' restart policy to `no` (the old policy is remembered) and stops them, dependents first.
    3. It creates the services and takes the named and anonymous volumes over in place.
    4. It backs up the volumes while nothing runs, so database files are consistent. These are safety backups to *This machine* (on an added server the data is streamed from there), listed in each service's Backups tab, and the done screen shows where.
-   5. It copies the host folders you chose to copy into new volumes, checks each copy and mounts it (see below). Progress shows per folder.
+   5. It copies the host folders you chose to copy into new volumes, checks each copy and mounts it, and stores the single files you chose to copy as config files of their services (see below). Progress shows per folder and file.
    6. It starts the services in dependency order and waits for each one to be healthy. A service is healthy when its port accepts connections, or its image's Docker health check passes; one without a port only has to keep running. The old containers are offline from the stop until their service is up, longer when the backup or a folder copy is big. You can skip the backup.
 4. **Done.** The old containers stay stopped. **Remove the old containers** deletes them, never their volumes. For a Compose project you also get the `docker compose down` hint (without `-v`) to remove its network. Until you remove them, don't start the old containers and don't run `docker compose up` in that folder: they would use the same data as Servify.
 
@@ -656,7 +676,7 @@ A service whose container wasn't running is set up but not started. Moving it to
 - **Keep the folder in place:** the service mounts the same folder, as before. Only on this machine, and only under `SERVIFY_HOST_MOUNTS`. Where that isn't possible, the choice is greyed out with the reason.
 - **Copy into a volume:** works on this machine and on added servers. Servify makes a new volume on that server and copies the folder into it. The copy keeps owners, permissions, timestamps and symlinks (as symlinks). Servify then checks that the file count and total bytes match, and mounts the volume at the same path in the container. A read-only bind becomes a read-only volume mount.
 
-The default is keep where that's allowed, otherwise copy. A single bind-mounted file can't be copied, and neither can system paths (the Docker socket, `/proc`, `/sys`, `/dev`, `/etc` and the like); the plan says why. Several picked containers mounting the same folder share one copy. Keep and copy can't be mixed for one folder, and neither can copying a folder and a folder inside it.
+The default is keep where that's allowed, otherwise copy. System paths can't be copied (the Docker socket, `/proc`, `/sys`, `/dev`, `/etc` and the like); the plan says why. Several picked containers mounting the same folder share one copy. Keep and copy can't be mixed for one folder, and neither can copying a folder and a folder inside it.
 
 For each folder to copy, the plan shows its size and file count, measured on that server by a short helper container with the folder mounted read-only (up to 2 minutes per folder while planning, `SERVIFY_MIGRATE_MEASURE_SECONDS`; a folder that takes longer is measured after the stop), and the free space on that server's Docker disk. If the copies don't fit with a margin to spare (5% of the disk, between 2 and 20 GB), the plan is refused with the numbers.
 
@@ -675,13 +695,19 @@ Things to know about copying:
 
 If Servify restarts in the middle, it rolls back on start. That includes the middle of a folder copy: the copy is stopped and its volume deleted. If the restart came during the final check, after everything started, it checks again and finishes. Only one run at a time.
 
+**Single files: keep in place or copy into Servify.** A bind-mounted file (`./nginx.conf:/etc/nginx/nginx.conf:ro`) gets the same two choices:
+- **Keep the file in place:** the service mounts the same file, as before. Only on this machine, under `SERVIFY_HOST_MOUNTS` (a host mount accepts a regular file as well as a folder). Elsewhere the choice is greyed out with the reason.
+- **Copy into Servify:** works on this machine and on added servers. After the stop, a short-lived helper container on that server reads the file (mounted read-only). Servify stores it as a [config file](#config-files) of the new service at the same path, with its mode, owner and read-only flag, and puts it there on every start.
+
+The plan shows each file's size and mode. A file over 1 MB (or over 8 MB together for one service) is refused with the numbers. So is a file inside a volume of the same container. Changes the app writes to a copied file inside the container don't survive a redeploy: edit it under **Settings → Files** instead. The original file is never changed, and a rollback removes the new service together with its config files. The default is keep where allowed, otherwise copy.
+
 **On an added server** everything happens there: the services run on that server, the images are pinned, the volumes taken over and host folders copied in its Docker (with helper containers there), and port clashes are checked against what Servify publishes on that server. If the server goes offline during a run, nothing is deleted. Servify waits for it (5 minutes, `SERVIFY_MIGRATE_OFFLINE_WAIT_SECONDS`) and carries on, or rolls back once it is reachable. If it stays away, the run ends with a list of what is left (new services, stopped old containers and their original restart policies), and Servify finishes the rollback by itself when the server reconnects. The agent needs no update for this, folder copies included.
 
 **API.** Starting a run and removing old containers are owner only (the dashboard, a signed-in phone, `SERVIFY_AUTH=none`). Listing and the dry run need write (they show details of the machine outside Servify): commands are shown with secret-looking values masked below write, and variable values are never shown.
 - `GET /api/migrate/containers[?server=<id or name>][&size=1]`: containers outside Servify on that server (default: this machine), grouped, with `server` (`id`, `name`, `online`). An offline server answers with `"offline": true` and a `message`. `size=1` adds disk sizes, which is slow.
-- `POST /api/migrate/plan {"group": "compose:<project>", "server": "<id or name>"}` or `{"containers": ["name", …], "project": "<existing>", "name": "<new project>"}`: the dry run. `server` defaults to this machine; the plan says which server (`server`) and where backups are streamed from (`backups.from`). Add `"folders": {"<container>:<path in the container>": "keep" | "copy"}` to choose per host folder (a Compose service name works in place of the container name; folders left out get the default). The plan lists every host folder in `folders` (`key`, `choice`, `keep`/`copy` with `allowed` and `reason`, `volumeName`, `sizeBytes`, `files`, `freeBytes`) and the copies together in `copy` (`folders`, `bytes`, `freeBytes`, `totalBytes`, `reserveBytes`).
+- `POST /api/migrate/plan {"group": "compose:<project>", "server": "<id or name>"}` or `{"containers": ["name", …], "project": "<existing>", "name": "<new project>"}`: the dry run. `server` defaults to this machine; the plan says which server (`server`) and where backups are streamed from (`backups.from`). Add `"folders": {"<container>:<path in the container>": "keep" | "copy"}` to choose per host folder or single file (a Compose service name works in place of the container name; ones left out get the default). The plan lists every bind mount in `folders` (`key`, `kind`: `folder` or `file`, `choice`, `keep`/`copy` with `allowed` and `reason`, `volumeName`, `sizeBytes`, `files`, `freeBytes`; files also `mode`, `uid`, `gid`), the file copies in `copyFiles` (`files`, `bytes`) and the copies together in `copy` (`folders`, `bytes`, `freeBytes`, `totalBytes`, `reserveBytes`).
 - `POST /api/migrate {…the same…, "skipBackup": false}`: starts the run (owner) and returns its record. The `folders` choices are fixed when the run starts.
-- `GET /api/migrate/runs` and `GET /api/migrate/runs/:id`: steps, log, backups, copies (per folder: `status`, `sizeBytes`, `files`, `copiedBytes`, `detail`), outcome.
+- `GET /api/migrate/runs` and `GET /api/migrate/runs/:id`: steps, log, backups, copies (per folder: `status`, `sizeBytes`, `files`, `copiedBytes`, `detail`), `fileCopies` (per file: `status`, `sizeBytes`, `detail`; never the content), outcome.
 - `POST /api/migrate/runs/:id/remove-old`: deletes the old stopped containers (owner).
 
 Agents get the MCP tools `list_docker_containers` and `plan_container_migration` (both write; the latter is a dry run), each with an optional `server`; `plan_container_migration` also takes `folders`. Running the migration stays in the dashboard.

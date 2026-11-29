@@ -124,6 +124,8 @@ export function pendingChanges(s: Service): string[] {
   if ((c.startCommand ?? null) !== (s.startCommand ?? null)) out.push('start command');
   if (JSON.stringify(c.cmd ?? null) !== JSON.stringify(s.cmd ?? null) || JSON.stringify(c.entrypoint ?? null) !== JSON.stringify(s.entrypoint ?? null)) out.push('command');
   if (JSON.stringify(c.volumes) !== JSON.stringify(s.volumes)) out.push('volumes');
+  // Config files (files.ts): cron jobs pick them up on their next run, so only always-on services wait for a deploy.
+  if (!deployedSchedule(s, d) && filesPending(s.id)) out.push('config files');
   if (JSON.stringify(c.ports ?? []) !== JSON.stringify(s.ports ?? [])) out.push('published ports');
   if (JSON.stringify(c.resources) !== JSON.stringify(s.resources)) out.push('resources');
   if (c.protocol !== s.protocol) out.push('networking');
@@ -1366,6 +1368,7 @@ export async function deleteService(actor: Actor, serviceId: string, opts: { qui
   }
   servicesTable.delete(svc.id);
   deleteBasicAuth(svc.id);
+  deleteAllServiceFiles(svc.id);
   removeUploads(svc.id);
   bus.publish({ type: 'service.deleted', serviceId: svc.id, projectId: svc.projectId });
   if (!opts.quiet) recordActivity(actor, 'service.deleted', `Deleted ${svc.name}`, svc.projectId, null);
@@ -1526,6 +1529,7 @@ import { cpSync, existsSync } from 'node:fs';
 import httpMod from 'node:http';
 import dgram from 'node:dgram';
 import netMod from 'node:net';
+import { filesPending, deleteAllServiceFiles, copyServiceFiles, exportFiles, importFiles } from './files.ts';
 
 /** Populate a project with a small, realistic stack so new users see everything working. */
 export async function seedDemo(actor: Actor, projectId: string) {
@@ -1613,6 +1617,7 @@ export async function duplicateService(actor: Actor, serviceId: string) {
   else Object.assign(input, { path: s.path, dockerfile: s.dockerfile });
   const r = await createService(actor, src.projectId, input, { trustedPath: true }); // the same folder as the original
   if (s.type === 'upload' && s.uploadId) copyUpload(src.id, r.service.id, s);
+  copyServiceFiles(src.id, r.service.id); // config files come along (sealed as they are)
   await updateService(actor, r.service.id, { volumes: portableMounts(actor, src.nodeId, structuredClone(src.volumes), []).map(({ volumeId, ...v }) => v), healthcheck: src.healthcheck, strategy: src.strategy, secretKeys: src.secretKeys, resources: src.resources, schedule: src.schedule ?? null, scheduleTz: src.scheduleTz ?? null, scheduleCatchUp: src.scheduleCatchUp ?? null, cmd: src.cmd ?? null, entrypoint: src.entrypoint ?? null, buildArgs: src.buildArgs ?? null, buildTarget: src.buildTarget ?? null, watchPaths: src.watchPaths ?? null, preDeployCommand: src.preDeployCommand ?? null, imageAutoUpdate: src.imageAutoUpdate ?? false, pullOnDeploy: src.pullOnDeploy ?? false, accessLog: src.accessLog !== false, trafficAlerts: src.trafficAlerts ?? null, ...(src.sleepAfterMinutes ? { sleepAfterMinutes: src.sleepAfterMinutes } : {}) }, { quiet: true });
   const svc = servicesTable.get(r.service.id)!;
   if (src.templateId) {
@@ -1661,6 +1666,9 @@ export function exportProject(projectId: string, opts: { secrets?: boolean } = {
       // Access rules travel with the spec (environments and previews stay as private); the hash only with secrets.
       out.access = exportAccess(s, !!opts.secrets);
       if (!out.access) delete out.access;
+      // Config files: contents only with secrets (like secret variables); without, which files there are.
+      const files = exportFiles(s.id, !!opts.secrets);
+      if (files.length) out.files = files;
       if (!opts.secrets) {
         for (const k of s.secretKeys) if (k in out.env && !/\$\{\{/.test(out.env[k])) out.env[k] = '';
         if (out.source?.type === 'git') delete out.source.token;
@@ -1761,6 +1769,7 @@ export async function importProject(actor: Actor, spec: ProjectSpec, opts: { dep
     await releaseServiceVolumes({ ...svc, volumes: prevMounts.filter((m) => !svc.volumes.some((x) => x.volumeId === m.volumeId)) }, false);
     servicesTable.put(svc);
     syncServiceVolumes(svc);
+    importFiles(actor, svc, (raw as any).files, droppedMounts);
     bus.publish({ type: 'service.updated', service: svc });
     created.push(svc);
   }

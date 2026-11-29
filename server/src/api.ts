@@ -77,6 +77,7 @@ import { ROUTE_POLICIES, type Policy, type TargetKind } from './policy.ts';
 import { mobileAppInfo, mobileAppFile, openMobileApp, parseRange, refreshMobileApp } from './mobileapp.ts';
 import { checkCall, isScoped, inReach, reachIds, eventFor, isUploadService } from './scopes.ts';
 import { readFeed, listAlerts, latestAlertId, phoneOf, devicePushState, setDevicePush, forgetPushDevice, testDevice, pushSummary } from './push.ts';
+import { listServiceFiles, getServiceFile, serviceFileBytes, setServiceFile, deleteServiceFile, type SetFileInput } from './files.ts';
 
 type Env = { Variables: { principal: Principal } };
 
@@ -704,6 +705,19 @@ api.get('/services/:id/variables/resolved', (c) => {
   noSecrets(c, 'view resolved variables');
   return c.json(ops.previewVariables(c.req.param('id')));
 });
+// Config files (files.ts): placed into every container of the service before it starts. Contents are secrets:
+// only write tokens and the owner see them (masked for read and deploy tokens); the path goes in ?path=.
+api.get('/services/:id/files', (c) => c.json(listServiceFiles(ops.getServiceOrThrow(c.req.param('id')))));
+api.get('/services/:id/files/content', (c) => c.json(getServiceFile(ops.getServiceOrThrow(c.req.param('id')), c.req.query('path'), view(c).revealSecrets)));
+api.get('/services/:id/files/download', (c) => {
+  noSecrets(c, 'download config files');
+  const svc = ops.getServiceOrThrow(c.req.param('id'));
+  const { meta, data } = serviceFileBytes(svc, c.req.query('path'));
+  const name = (meta.path.split('/').pop() || 'file').replace(/[^\w.-]/g, '_');
+  return new Response(new Uint8Array(data), { headers: { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store' } });
+});
+api.put('/services/:id/files', async (c) => c.json(setServiceFile(actor(c), ops.getServiceOrThrow(c.req.param('id')), await jsonBody<SetFileInput>(c))));
+api.delete('/services/:id/files', (c) => c.json(deleteServiceFile(actor(c), ops.getServiceOrThrow(c.req.param('id')), c.req.query('path'))));
 api.get('/services/:id/deployments', (c) => c.json(ops.listDeployments(c.req.param('id'), Number(c.req.query('limit') ?? 30), view(c))));
 api.get('/services/:id/metrics', (c) =>
   c.json(ops.serviceMetrics(c.req.param('id'), Math.max(10, Math.min(7 * 86400, Number(c.req.query('seconds') ?? 300))))),

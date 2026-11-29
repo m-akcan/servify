@@ -8,12 +8,12 @@ import { Writable, type Readable } from 'node:stream';
 
 // ─── writing ───
 
-function header(name: string, size: number, mode: number, type: string, mtime: number): Buffer {
+function header(name: string, size: number, mode: number, type: string, mtime: number, uid = 0, gid = 0): Buffer {
   const h = Buffer.alloc(512);
   h.write(name.slice(0, 100), 0, 'utf8');
   h.write(mode.toString(8).padStart(7, '0') + '\0', 100);
-  h.write('0000000\0', 108);
-  h.write('0000000\0', 116);
+  h.write(uid.toString(8).padStart(7, '0') + '\0', 108);
+  h.write(gid.toString(8).padStart(7, '0') + '\0', 116);
   h.write(size.toString(8).padStart(11, '0') + '\0', 124);
   h.write(Math.floor(mtime / 1000).toString(8).padStart(11, '0') + '\0', 136);
   h.write('        ', 148);
@@ -27,8 +27,8 @@ function header(name: string, size: number, mode: number, type: string, mtime: n
 }
 const pad = (n: number) => Buffer.alloc((512 - (n % 512)) % 512);
 
-/** One tar entry (with a pax header first when the name doesn't fit ustar). */
-export function tarEntry(name: string, data: Buffer, mode = 0o644, mtime = Date.now()): Buffer[] {
+/** One tar entry (with a pax header first when the name doesn't fit ustar). `owner`: uid/gid (up to 2097151 each). */
+export function tarEntry(name: string, data: Buffer, mode = 0o644, mtime = Date.now(), owner: { uid?: number; gid?: number } = {}): Buffer[] {
   const out: Buffer[] = [];
   if (Buffer.byteLength(name) > 99) {
     const rec = (k: string, v: string) => {
@@ -41,10 +41,39 @@ export function tarEntry(name: string, data: Buffer, mode = 0o644, mtime = Date.
     const pax = Buffer.from(rec('path', name));
     out.push(header('PaxHeader', pax.length, 0o644, 'x', mtime), pax, pad(pax.length));
   }
-  out.push(header(name, data.length, mode, '0', mtime), data, pad(data.length));
+  out.push(header(name, data.length, mode, '0', mtime, owner.uid ?? 0, owner.gid ?? 0), data, pad(data.length));
   return out;
 }
 export const tarEnd = () => Buffer.alloc(1024);
+
+/**
+ * The first regular file in a tar held in memory (what Docker's GET /containers/{id}/archive returns for a single
+ * file): its data, permission bits and owner. null when there is none. Long names (pax / GNU) are skipped over.
+ */
+export function readTarFile(buf: Buffer): { name: string; data: Buffer; mode: number; uid: number; gid: number } | null {
+  let off = 0;
+  let longName: string | null = null;
+  while (off + 512 <= buf.length) {
+    const h = buf.subarray(off, off + 512);
+    if (h.every((b) => b === 0)) return null;
+    const size = octal(h.subarray(124, 136));
+    const type = String.fromCharCode(h[156] || 48);
+    const dataStart = off + 512;
+    off = dataStart + size + ((512 - (size % 512)) % 512);
+    if (type === 'x' || type === 'L') {
+      const data = buf.subarray(dataStart, dataStart + size).toString('utf8');
+      longName = type === 'L' ? data.replace(/\0.*$/s, '') : (/(?:^|\n)\d+ path=([^\n]*)\n/.exec(data)?.[1] ?? longName);
+      continue;
+    }
+    if (type !== '0' && type !== '7') {
+      longName = null;
+      continue;
+    }
+    if (dataStart + size > buf.length) throw new Error('the archive ends in the middle of the file');
+    return { name: longName ?? cstr(h.subarray(0, 100)), data: Buffer.from(buf.subarray(dataStart, dataStart + size)), mode: octal(h.subarray(100, 108)) & 0o7777, uid: octal(h.subarray(108, 116)), gid: octal(h.subarray(116, 124)) };
+  }
+  return null;
+}
 
 // ─── reading ───
 

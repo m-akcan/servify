@@ -77,6 +77,12 @@ CREATE INDEX IF NOT EXISTS alerts_ts ON alerts(ts);
 CREATE TABLE IF NOT EXISTS push_devices (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at INTEGER NOT NULL);
 `);
 
+// Config files of services (files.ts): metadata in data, the content sealed apart (listing never opens it). Added in
+// 0.6.3; older versions ignore the table.
+db.exec(`
+CREATE TABLE IF NOT EXISTS service_files (id TEXT PRIMARY KEY, service_id TEXT NOT NULL, path TEXT NOT NULL, data TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (service_id, path));
+`);
+
 type Row = { data: string };
 
 type Codec<T> = { encode: (v: T) => unknown; decode: (stored: any) => T };

@@ -24,6 +24,7 @@ import * as uptime from './uptime.ts';
 import { TOOL_POLICIES, type TargetKind } from './policy.ts';
 import { diskState, diskSummary, fmt } from './diskguard.ts';
 import { checkCall, inReach, reachIds, isScoped } from './scopes.ts';
+import { listServiceFiles, getServiceFile, setServiceFile, deleteServiceFile, FILE_MAX_BYTES, FILES_TOTAL_MAX, type SetFileInput } from './files.ts';
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
@@ -45,6 +46,7 @@ const INSTRUCTIONS = `Servify is a local-first PaaS running on this machine. It 
 - HTTP services get a URL like http://<service>.<project>.localhost:${config.proxyPort} served by a built-in load balancer.
 - Scale with scale_service; replicas sit behind the load balancer (strategy configurable). Services with volumes are single-replica.
 - Variables can reference other services: \${{ postgres.DATABASE_URL }}. Variable/config changes take effect on the next deploy.
+- Config files (set_service_file): files like nginx.conf placed into the service's containers at an absolute path; contents are secrets (masked below write).
 - Deploys are async: call wait_for_deployment after create_service/deploy_service to get the outcome and build log tail.
 - Services can be referred to by id, slug, or "project/service".
 - Projects can have environments (staging, pr-12 previews…): full copies with their own URLs and data. Use list_environments / create_environment.
@@ -313,6 +315,48 @@ export function buildMcpServer(principal: Principal): McpServer {
     wrap(({ service, key }: { service: string; key: string }) => {
       return Object.keys(ops.deleteVariable(actor, service, key).env);
     }),
+  );
+
+  tool(
+    'list_service_files',
+    { description: 'Config files of a service: files Servify places into every container (replicas, cron runs, pre-deploy) at an absolute path before it starts. Lists path, size, mode, owner, read-only — no contents.', inputSchema: { service: svcRef } },
+    wrap(({ service }: { service: string }) => listServiceFiles(ops.getServiceOrThrow(service))),
+  );
+
+  tool(
+    'get_service_file',
+    { description: 'One config file with its content (utf8 text, or base64 for binary files). Read-only and deploy tokens get it masked.', inputSchema: { service: svcRef, path: z.string().describe('Absolute path inside the container, e.g. /etc/nginx/nginx.conf') } },
+    wrap(({ service, path }: { service: string; path: string }) => getServiceFile(ops.getServiceOrThrow(service), path, write)),
+  );
+
+  tool(
+    'set_service_file',
+    {
+      description: `Add or replace a config file: placed into every container of the service at that absolute path before it starts (an image file there is replaced). Max ${FILE_MAX_BYTES / 1024 / 1024} MB each, ${FILES_TOTAL_MAX / 1024 / 1024} MB per service. Not under /proc /sys /dev, and not in or over a volume or host folder mount. Content is optional when only mode/uid/gid/readOnly change or when renaming (renameFrom). readOnly places it without write permission. Takes effect on the next deploy or restart (cron jobs: next run).`,
+      inputSchema: {
+        service: svcRef,
+        path: z.string(),
+        content: z.string().optional(),
+        encoding: z.enum(['utf8', 'base64']).optional(),
+        mode: z.string().optional().describe('Octal permission bits, default "0644"'),
+        uid: z.number().int().min(0).nullable().optional(),
+        gid: z.number().int().min(0).nullable().optional(),
+        readOnly: z.boolean().optional(),
+        renameFrom: z.string().optional(),
+      },
+    },
+    wrap((args: SetFileInput & { service: string }) => {
+      const { service, ...input } = args;
+      const svc = ops.getServiceOrThrow(service);
+      const file = setServiceFile(actor, svc, input);
+      return { file, pendingChanges: ops.pendingChanges(ops.getServiceOrThrow(svc.id)) };
+    }),
+  );
+
+  tool(
+    'delete_service_file',
+    { description: 'Remove a config file from a service (containers keep their copy until the next deploy or restart).', inputSchema: { service: svcRef, path: z.string() } },
+    wrap(({ service, path }: { service: string; path: string }) => deleteServiceFile(actor, ops.getServiceOrThrow(service), path)),
   );
 
   tool(
@@ -629,14 +673,14 @@ export function buildMcpServer(principal: Principal): McpServer {
   tool(
     'plan_container_migration',
     {
-      description: 'Dry run of bringing existing containers into Servify: for a Compose group ("compose:<project>") or a list of containers, the services Servify would create (pinned image, command, user, variable names, published ports kept as they are, volumes taken over in place, host folders kept in place or copied into new volumes with their size and the free disk space, start order) and a warning per setting that differs or blocks (host networking, the Docker socket, host folders outside SERVIFY_HOST_MOUNTS…). Nothing changes. Executing the migration (stop the old containers, back up, start, roll back on failure) is owner-only: the dashboard (Projects → Bring in containers) or POST /api/migrate as the owner — tell the user.',
+      description: 'Dry run of bringing existing containers into Servify: for a Compose group ("compose:<project>") or a list of containers, the services Servify would create (pinned image, command, user, variable names, published ports kept as they are, volumes taken over in place, host folders kept in place or copied into new volumes with their size and the free disk space, single host files kept in place or copied into config files, start order) and a warning per setting that differs or blocks (host networking, the Docker socket, host folders outside SERVIFY_HOST_MOUNTS…). Nothing changes. Executing the migration (stop the old containers, back up, start, roll back on failure) is owner-only: the dashboard (Projects → Bring in containers) or POST /api/migrate as the owner — tell the user.',
       inputSchema: {
         group: z.string().optional().describe('"compose:<project>" from list_docker_containers'),
         containers: z.array(z.string()).optional().describe('Container names or ids (instead of group)'),
         project: z.string().optional().describe('Existing project to add the services to (default: a new project named after the Compose project)'),
         name: z.string().optional().describe('Name for the new project'),
         server: z.string().optional().describe('Server the containers run on (id or name from list_servers; the services stay there). Default: this machine.'),
-        folders: z.record(z.string(), z.enum(['keep', 'copy'])).optional().describe('Per bind-mounted host folder, keyed "<container>:<path in the container>" (see folders[].key in the plan): "keep" = stays a host folder (this machine only, under SERVIFY_HOST_MOUNTS), "copy" = copied into a new Servify volume on that server while the container is stopped (the folder is left untouched). Default: keep where allowed, else copy.'),
+        folders: z.record(z.string(), z.enum(['keep', 'copy'])).optional().describe('Per bind-mounted host folder, keyed "<container>:<path in the container>" (see folders[].key in the plan): "keep" = stays a host folder (this machine only, under SERVIFY_HOST_MOUNTS), "copy" = copied into a new Servify volume on that server while the container is stopped (the folder is left untouched). Bind-mounted single files use the same map (folders[].kind = "file"): "keep" = stays a host-file mount (this machine only, under SERVIFY_HOST_MOUNTS), "copy" = read on that server and stored as a config file of the new service at the same path (mode, owner, read-only kept; max 1 MB; see list_service_files). Default: keep where allowed, else copy.'),
       },
     },
     wrap(async (args: { group?: string; containers?: string[]; project?: string; name?: string; server?: string; folders?: Record<string, 'keep' | 'copy'> }) => (await import('./migrate.ts')).planMigration(args, { reveal: false })),

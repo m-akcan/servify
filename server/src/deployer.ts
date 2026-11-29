@@ -50,6 +50,7 @@ function rollingOrder(svc: Service, want: number): number[] {
 import { iconForStack, referencedServicesOn } from './ops.ts';
 import { betterIcon } from './icons.ts';
 import { isCopyingData } from './relocate.ts';
+import { placeServiceFiles } from './files.ts';
 
 const lock = new KeyedLock();
 
@@ -216,6 +217,7 @@ async function runPreDeploy(svc: Service, dep: Deployment, env: Record<string, s
   };
   const cid = await d.createContainer(`svf-predeploy-${svc.slug}-${dep.id.slice(-6)}`, spec);
   try {
+    if (await placeServiceFiles(d, cid, svc.id, dep.config.volumes)) log('  config files placed');
     await d.startContainer(cid);
     let timedOut = false;
     const killer = setTimeout(() => {

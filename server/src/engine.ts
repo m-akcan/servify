@@ -17,6 +17,7 @@ import { notify } from './notify.ts';
 import { mountsFor, hasSharedVolume, hostMountsFor } from './volumes.ts';
 import { externalUpstreams } from './external.ts';
 import { LOCAL, nodeOf, isOnline, onlineNodes, dockerFor, dockerForContainer, setContainerNode, forgetContainer, containerNodeOf, forwardPort, pruneForwards, onNodeChange } from './nodes.ts';
+import { placeServiceFiles, hasServiceFiles } from './files.ts';
 
 /** Every Servify instance (data dir) gets its own id so instances never touch each other's containers. */
 export const INSTANCE_ID = (() => {
@@ -339,6 +340,13 @@ export async function createReplica(svc: Service, dep: Deployment, index: number
   await d.removeContainer(name, true).catch(() => {});
   const cid = await d.createContainer(name, spec);
   setContainerNode(cid, node);
+  try {
+    // Config files go in before the start (files.ts); a container left "created" without them must never be started.
+    await placeServiceFiles(d, cid, svc.id, dep.config.volumes);
+  } catch (e) {
+    await d.removeContainer(cid, true).catch(() => {});
+    throw e;
+  }
   await d.startContainer(cid);
   await adopt(cid, node);
   return cid;
@@ -866,6 +874,17 @@ async function convergeService(svc: Service, list: ContainerSummary[]) {
     if (c && restarting.has(c.Id)) continue; // being restarted on purpose (a hung replica): it comes back by itself
     if (!c) {
       if (backingOff) continue;
+      try {
+        await createReplica(svc, dep, i);
+      } catch (e) {
+        console.error(`[engine] failed to create replica ${svc.slug}#${i}:`, (e as Error).message);
+      }
+    } else if (c.State === 'created' && hasServiceFiles(svc.id)) {
+      // Created but never started (e.g. Servify stopped between create and start): its config files may be missing,
+      // so it is made again rather than started.
+      if (backingOff) continue;
+      await d.removeContainer(c.Id, true).catch(() => {});
+      dropRuntime(c.Id);
       try {
         await createReplica(svc, dep, i);
       } catch (e) {

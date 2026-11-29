@@ -10,6 +10,7 @@ import { remove, stop, start } from '../lib/actions.ts';
 import { useStore } from '../lib/store.ts';
 import { describeCron, timeAgo } from '../lib/format.ts';
 import { MoveStatus, MoveWithDataDialog } from './MoveCard.tsx';
+import { ServiceFiles } from './FilesCard.tsx';
 
 async function patch(id: string, body: Record<string, unknown>, quiet = false) {
   try {
@@ -1264,6 +1265,10 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
 
       <Section title="Volumes" icon="database" desc="Persistent storage that survives deploys and can move between services. A service with a volume runs as one replica.">
         <ServiceVolumes service={s} />
+      </Section>
+
+      <Section title="Files" icon="edit" desc="Config files Servify keeps and puts into every container of this service at a path you choose, before it starts. Contents are stored encrypted. Changes apply on the next deploy or restart.">
+        <ServiceFiles service={s} />
       </Section>
 
       {s.backupMethod && (
