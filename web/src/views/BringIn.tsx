@@ -8,6 +8,7 @@ import { useStore, loadProjects } from '../lib/store.ts';
 import { navigate, projectPath } from '../lib/router.ts';
 import { Button, Modal, Switch, Field, CopyButton, Badge, confirmDialog, toastError, toast } from '../components/ui.tsx';
 import { Icon, ServiceGlyph } from '../components/Icon.tsx';
+import type { PublicServer } from '../lib/types.ts';
 
 type Mount = { type: string; name: string | null; source: string | null; destination: string; readOnly: boolean; anonymous: boolean };
 type Found = {
@@ -51,7 +52,8 @@ type Planned = {
   backup: boolean;
 };
 type Warning = { container: string; service: string; level: 'warn' | 'block'; setting: string; message: string };
-type Plan = { project: { id: string | null; name: string; slug: string; isNew: boolean }; group: { kind: string; name: string; workingDir: string | null } | null; services: Planned[]; warnings: Warning[]; blocked: boolean; backups: { destination: string; where: string | null }; steps: string[] };
+type ServerRef = { id: string; name: string; online: boolean };
+type Plan = { server?: ServerRef; project: { id: string | null; name: string; slug: string; isNew: boolean }; group: { kind: string; name: string; workingDir: string | null } | null; services: Planned[]; warnings: Warning[]; blocked: boolean; backups: { destination: string; where: string | null; from?: string | null }; steps: string[] };
 type Step = { key: string; label: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; detail: string | null };
 type Run = {
   id: string;
@@ -60,6 +62,9 @@ type Run = {
   projectId: string | null;
   projectName: string;
   projectSlug: string | null;
+  nodeId?: string | null;
+  serverName?: string;
+  resumeWhenOnline?: boolean;
   group: { kind: string; name: string; workingDir: string | null } | null;
   containers: { id: string; name: string; service: string; removed: boolean }[];
   services: { id: string; slug: string; started: boolean }[];
@@ -96,18 +101,30 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
   const [backup, setBackup] = useState(true);
   const [busy, setBusy] = useState(false);
   const [runId, setRunId] = useState<string | null>(initialRun ?? null);
+  const [servers, setServers] = useState<PublicServer[]>([]);
+  const [server, setServer] = useState('local');
+  const [offline, setOffline] = useState<string | null>(null);
   const projects = useStore((s) => s.projects).filter((p) => !p.parentId);
+  const serverName = servers.find((x) => x.id === server)?.name ?? 'This machine';
+  const onServer = server !== 'local' ? { server } : {};
 
-  const load = async () => {
+  const load = async (on = server) => {
     setGroups(null);
+    setOffline(null);
     try {
-      const [list, recent] = await Promise.all([api.get<{ groups: Group[] }>('/migrate/containers'), api.get<Run[]>('/migrate/runs')]);
+      const [list, recent] = await Promise.all([api.get<{ groups: Group[]; offline?: boolean; message?: string }>(`/migrate/containers${on !== 'local' ? `?server=${encodeURIComponent(on)}` : ''}`), api.get<Run[]>('/migrate/runs')]);
       setGroups(list.groups);
+      setOffline(list.offline ? (list.message ?? 'This server is offline.') : null);
       setRuns(recent);
     } catch (e) {
       setGroups([]);
       toastError(e, 'Could not list the Docker containers');
     }
+  };
+  const pickServer = (id: string) => {
+    setServer(id);
+    setPicked(new Set());
+    void load(id);
   };
   useEffect(() => {
     if (!open) return;
@@ -120,6 +137,11 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
       setPicked(new Set());
       void load();
     }
+    if (open)
+      api
+        .get<PublicServer[]>('/servers')
+        .then(setServers)
+        .catch(() => setServers([]));
   }, [open, initialRun]);
 
   const all = useMemo(() => (groups ?? []).flatMap((g) => g.containers), [groups]);
@@ -138,7 +160,7 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
   const review = async () => {
     setBusy(true);
     try {
-      const p = await api.post<Plan>('/migrate/plan', { containers: [...picked], ...(target === 'new' ? { name: name.trim() || suggested } : { project: target }), skipBackup: !backup });
+      const p = await api.post<Plan>('/migrate/plan', { containers: [...picked], ...onServer, ...(target === 'new' ? { name: name.trim() || suggested } : { project: target }), skipBackup: !backup });
       setPlan(p);
       setStage('plan');
     } catch (e) {
@@ -150,7 +172,7 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
   const migrate = async () => {
     if (!plan) return;
     const ok = await confirmDialog({
-      title: `Bring ${plan.services.length} container${plan.services.length === 1 ? '' : 's'} into ${plan.project.name}?`,
+      title: `Bring ${plan.services.length} container${plan.services.length === 1 ? '' : 's'} into ${plan.project.name}${plan.server && plan.server.id !== 'local' ? ` on ${plan.server.name}` : ''}?`,
       body: (
         <>
           The old containers are stopped (not removed) while Servify takes over their volumes and ports, so they are offline for a moment{backup ? ' — and during the volume backup' : ''}. If anything fails, everything is put back and the old containers start again.
@@ -161,7 +183,7 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
     if (!ok) return;
     setBusy(true);
     try {
-      const r = await api.post<Run>('/migrate', { containers: plan.services.map((s) => s.containerId), ...(plan.project.isNew ? { name: plan.project.name } : { project: plan.project.id }), skipBackup: !backup });
+      const r = await api.post<Run>('/migrate', { containers: plan.services.map((s) => s.containerId), ...(plan.server && plan.server.id !== 'local' ? { server: plan.server.id } : {}), ...(plan.project.isNew ? { name: plan.project.name } : { project: plan.project.id }), skipBackup: !backup });
       setRunId(r.id);
       setStage('run');
     } catch (e) {
@@ -188,17 +210,33 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
                 <Icon name={live(r) ? 'refresh' : 'archive'} size={14} />
                 <span className="grow truncate">
                   {live(r) ? `Bringing containers into ${r.projectName}…` : `${r.projectName}: ${r.containers.filter((c) => !c.removed).length} old container(s) kept stopped`}
+                  {r.nodeId && r.nodeId !== 'local' && r.serverName ? <span className="faint"> · {r.serverName}</span> : null}
                 </span>
                 <Icon name="chevronRight" size={14} />
               </button>
             ))}
+            {servers.length > 1 && (
+              <div className="ns-server row">
+                <Icon name="server" size={14} />
+                <span className="faint">Containers on</span>
+                <select className="select" value={server} onChange={(e) => pickServer(e.target.value)} aria-label="Server">
+                  {servers.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                      {x.status !== 'online' ? ' (offline)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <label className="project-filter">
               <Icon name="search" size={14} />
               <input placeholder="Search containers, images, compose projects" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search containers" />
             </label>
             <div className="bringin-list">
               {groups === null && <div className="faint" style={{ padding: 16 }}>Reading Docker…</div>}
-              {groups?.length === 0 && <div className="faint" style={{ padding: 16 }}>No containers outside Servify on this machine.</div>}
+              {groups?.length === 0 && !offline && <div className="faint" style={{ padding: 16 }}>No containers outside Servify on {server === 'local' ? 'this machine' : serverName}.</div>}
+              {offline && <div className="faint" style={{ padding: 16 }}>{offline}</div>}
               {groups?.map((g) => {
                 const shown = g.containers.filter(matches);
                 if (!shown.length) return null;
@@ -295,6 +333,11 @@ function PlanView({ plan }: { plan: Plan }) {
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         <Icon name="layers" size={15} />
         <b>{plan.project.isNew ? `New project ${plan.project.name}` : `Into ${plan.project.name}`}</b>
+        {plan.server && plan.server.id !== 'local' && (
+          <Badge tone="idle">
+            <Icon name="server" size={11} /> on {plan.server.name}
+          </Badge>
+        )}
         <span className="faint" style={{ fontSize: 12 }}>
           {plan.services.length} service{plan.services.length === 1 ? '' : 's'}, started in this order
         </span>
@@ -413,7 +456,7 @@ function PlanView({ plan }: { plan: Plan }) {
             <li key={i}>{s}</li>
           ))}
         </ol>
-        {plan.backups.where && <div className="faint" style={{ fontSize: 12 }}>Backups go to {plan.backups.destination}: <span className="mono">{plan.backups.where}</span> (listed in each service’s Backups tab).</div>}
+        {plan.backups.where && <div className="faint" style={{ fontSize: 12 }}>Backups go to {plan.backups.destination}{plan.backups.from ? ` (streamed from ${plan.backups.from})` : ''}: <span className="mono">{plan.backups.where}</span> (listed in each service’s Backups tab).</div>}
       </div>
     </div>
   );
@@ -467,8 +510,13 @@ function RunView({ runId, onClose, onBack }: { runId: string; onClose: () => voi
   };
   return (
     <div className="bringin-run rise-in">
-      <div className="row" style={{ gap: 8 }}>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         <b>{run.projectName}</b>
+        {run.nodeId && run.nodeId !== 'local' && run.serverName && (
+          <span className="faint" style={{ fontSize: 12 }}>
+            <Icon name="server" size={11} /> {run.serverName}
+          </span>
+        )}
         <Badge tone={run.status === 'done' ? 'ok' : run.status === 'rolled-back' ? 'warn' : run.status === 'failed' ? 'err' : 'build'} live={live(run)}>
           {{ running: 'bringing in…', 'rolling-back': 'putting things back…', done: 'done', 'rolled-back': 'rolled back', failed: 'rollback had problems' }[run.status]}
         </Badge>
@@ -493,15 +541,18 @@ function RunView({ runId, onClose, onBack }: { runId: string; onClose: () => voi
           {run.status === 'rolled-back' && <div className="faint">Nothing was lost: the new services were removed, the volumes released, and the old containers run again as before.</div>}
           {run.rollbackProblems.length > 0 && (
             <div>
-              Check these by hand: <ul>{run.rollbackProblems.map((p, i) => <li key={i}>{p}</li>)}</ul>
+              {run.resumeWhenOnline ? 'Waiting for the server:' : 'Check these by hand:'} <ul>{run.rollbackProblems.map((p, i) => <li key={i}>{p}</li>)}</ul>
             </div>
           )}
         </div>
       )}
       {run.status === 'done' && (
         <div className="bringin-done">
-          <div className="label">Now in Servify</div>
+          <div className="label">Now in Servify{run.nodeId && run.nodeId !== 'local' && run.serverName ? `, running on ${run.serverName}` : ''}</div>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <Button size="sm" variant="primary" iconRight="arrowRight" onClick={() => { onClose(); navigate(projectPath(run.projectSlug ?? run.projectName)); }}>
+              Open {run.projectName}
+            </Button>
             {run.services.map((s) => (
               <Button key={s.id} size="sm" iconRight="arrowRight" onClick={() => { onClose(); navigate(projectPath(run.projectSlug ?? run.projectName, s.slug)); }}>
                 {s.slug}
