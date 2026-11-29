@@ -629,16 +629,17 @@ export function buildMcpServer(principal: Principal): McpServer {
   tool(
     'plan_container_migration',
     {
-      description: 'Dry run of bringing existing containers into Servify: for a Compose group ("compose:<project>") or a list of containers, the services Servify would create (pinned image, command, user, variable names, published ports kept as they are, volumes taken over in place, host folders, start order) and a warning per setting that differs or blocks (host networking, the Docker socket, host folders outside SERVIFY_HOST_MOUNTS…). Nothing changes. Executing the migration (stop the old containers, back up, start, roll back on failure) is owner-only: the dashboard (Projects → Bring in containers) or POST /api/migrate as the owner — tell the user.',
+      description: 'Dry run of bringing existing containers into Servify: for a Compose group ("compose:<project>") or a list of containers, the services Servify would create (pinned image, command, user, variable names, published ports kept as they are, volumes taken over in place, host folders kept in place or copied into new volumes with their size and the free disk space, start order) and a warning per setting that differs or blocks (host networking, the Docker socket, host folders outside SERVIFY_HOST_MOUNTS…). Nothing changes. Executing the migration (stop the old containers, back up, start, roll back on failure) is owner-only: the dashboard (Projects → Bring in containers) or POST /api/migrate as the owner — tell the user.',
       inputSchema: {
         group: z.string().optional().describe('"compose:<project>" from list_docker_containers'),
         containers: z.array(z.string()).optional().describe('Container names or ids (instead of group)'),
         project: z.string().optional().describe('Existing project to add the services to (default: a new project named after the Compose project)'),
         name: z.string().optional().describe('Name for the new project'),
         server: z.string().optional().describe('Server the containers run on (id or name from list_servers; the services stay there). Default: this machine.'),
+        folders: z.record(z.string(), z.enum(['keep', 'copy'])).optional().describe('Per bind-mounted host folder, keyed "<container>:<path in the container>" (see folders[].key in the plan): "keep" = stays a host folder (this machine only, under SERVIFY_HOST_MOUNTS), "copy" = copied into a new Servify volume on that server while the container is stopped (the folder is left untouched). Default: keep where allowed, else copy.'),
       },
     },
-    wrap(async (args: { group?: string; containers?: string[]; project?: string; name?: string; server?: string }) => (await import('./migrate.ts')).planMigration(args, { reveal: false })),
+    wrap(async (args: { group?: string; containers?: string[]; project?: string; name?: string; server?: string; folders?: Record<string, 'keep' | 'copy'> }) => (await import('./migrate.ts')).planMigration(args, { reveal: false })),
   );
 
   tool(

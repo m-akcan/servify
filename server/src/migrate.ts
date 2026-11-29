@@ -18,24 +18,31 @@
  *
  * On an added server, a lost connection never destroys anything: Docker calls wait for the server to come back
  * (SERVIFY_MIGRATE_OFFLINE_WAIT_SECONDS), a rollback waits too, and if the server stays away the run ends with a list
- * of what is left — and finishes rolling back by itself once the server reconnects. Host folders there are refused:
- * SERVIFY_HOST_MOUNTS lists this machine's folders, and Servify can't check a folder (or its symlinks) on another one.
+ * of what is left — and finishes rolling back by itself once the server reconnects. Host folders there can't stay in
+ * place: SERVIFY_HOST_MOUNTS lists this machine's folders, and Servify can't check a folder (or its symlinks) on another.
+ *
+ * Bind-mounted host folders: per folder, "keep" (a host folder in Servify: this machine, under SERVIFY_HOST_MOUNTS) or
+ * "copy" (any server): after the backup, a new Servify volume is made on that server and filled from the folder by a
+ * helper container there (`cp -a`, the folder mounted read-only), the copy is checked (entries and bytes), and the
+ * volume is mounted at the same path. The untouched folder is the way back, so copies aren't backed up; a rollback
+ * deletes them (Servify made them) and removes the copy helpers, also after a restart in the middle of a copy.
  */
 import { kv, projects as projectsTable, services as servicesTable, volumesTable, deployments as deploymentsTable } from './db.ts';
 import { dockerFor, isOnline, LOCAL, nodeName, nodeOf, onNodeChange } from './nodes.ts';
 import type { DockerClient } from './docker.ts';
 import { INSTANCE_ID, LABEL, replicasOf } from './engine.ts';
-import { recordActivity, type Actor } from './events.ts';
+import { bus, recordActivity, type Actor } from './events.ts';
 import { HttpError, id, sleep, slugify } from './util.ts';
 import { config } from './config.ts';
 import { TCP_PORTS } from './compose.ts';
-import { checkHostPath, adoptVolume, shareVolume, deleteVolume } from './volumes.ts';
+import { checkHostPath, adoptVolume, shareVolume, deleteVolume, createVolume, systemPathReason } from './volumes.ts';
 import { iconForImage } from './icons.ts';
-import { ensureSafetyBackup } from './backups.ts';
+import { ensureSafetyBackup, HELPER_IMAGE } from './backups.ts';
 import { destinationById } from './settings.ts';
 import type { PublishedPort, Volume } from './types.ts';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
+import { statSync } from 'node:fs';
 
 const SECRET_RE = /SECRET|PASSWORD|PASSWD|TOKEN|KEY|PASS$|CREDENTIAL|PRIVATE|AUTH/i;
 const ALIAS_RE = /^[a-z0-9]([a-z0-9_.-]*[a-z0-9])?$/;
@@ -218,6 +225,8 @@ export type PlanWarning = { container: string; service: string; level: 'warn' | 
 export type PlannedMount =
   | { kind: 'volume'; dockerName: string; name: string; mountPath: string; readOnly: boolean; anonymous: boolean; sizeBytes: number | null; sharedFrom: string | null }
   | { kind: 'host'; hostPath: string; mountPath: string; readOnly: boolean }
+  /** A host folder copied into a new Servify volume `name` (`sharedFrom`: the service whose copy of the same folder this one shares). */
+  | { kind: 'copy'; hostPath: string; mountPath: string; readOnly: boolean; name: string; sizeBytes: number | null; files: number | null; sharedFrom: string | null }
   | { kind: 'dropped'; what: string; mountPath: string };
 export type PlannedService = {
   containerId: string;
@@ -246,6 +255,29 @@ export type PlannedService = {
   order: number;
   backup: boolean;
 };
+/** What happens to a bind-mounted host folder: it stays where it is (a host folder in Servify) or is copied into a new volume. */
+export type FolderChoice = 'keep' | 'copy';
+export type PlannedFolder = {
+  /** "<container>:<path in the container>": the key of `folders` in the plan and migrate bodies. */
+  key: string;
+  container: string;
+  service: string;
+  hostPath: string;
+  mountPath: string;
+  readOnly: boolean;
+  /** null: neither works (the plan is blocked, `keep.reason` and `copy.reason` say why). */
+  choice: FolderChoice | null;
+  keep: { allowed: boolean; reason: string | null };
+  copy: { allowed: boolean; reason: string | null };
+  /** For a copy: the new volume's name, or the service whose copy of the same folder it shares. */
+  volumeName: string | null;
+  sharedFrom: string | null;
+  /** Measured on that server while planning (copies only): bytes in regular files, and entries (files, folders, links). */
+  sizeBytes: number | null;
+  files: number | null;
+  /** Free space on that server's Docker disk, where the volumes live. */
+  freeBytes: number | null;
+};
 export type MigrationPlan = {
   /** Where the containers run — and where the services, images and volumes stay. */
   server: ServerRef;
@@ -256,12 +288,16 @@ export type MigrationPlan = {
   blocked: boolean;
   /** `from`: the added server the volumes are streamed from (null = this machine). */
   backups: { destination: string; where: string | null; from: string | null };
+  /** Every bind-mounted host folder, with its two choices. */
+  folders: PlannedFolder[];
+  /** The folders to copy, all together, against that server's Docker disk (null when nothing is copied). */
+  copy: { folders: number; bytes: number | null; freeBytes: number | null; totalBytes: number | null; reserveBytes: number | null } | null;
   steps: string[];
 };
 /** In memory only: variable values for creating the services (never stored in the operation record). */
 type PlanSecrets = Map<string, Record<string, string>>;
 
-export type PlanInput = { group?: string; containers?: string[]; project?: string; name?: string; skipBackup?: string[] | boolean; server?: string | null };
+export type PlanInput = { group?: string; containers?: string[]; project?: string; name?: string; skipBackup?: string[] | boolean; server?: string | null; folders?: Record<string, FolderChoice> | null };
 
 /** Hide values after secret-looking flags in a command shown to tokens: `--password=x`, `--requirepass x`, `KEY=x`. */
 export function redactArgv(argv: string[] | null): string[] | null {
@@ -299,6 +335,191 @@ function resolveTarget(input: PlanInput, fallback: string): MigrationPlan['proje
   let slug = slugify(name);
   for (let i = 2; projectsTable.all().some((p) => p.slug === slug); i++) slug = `${slugify(name)}-${i}`;
   return { id: null, name, slug, isNew: true };
+}
+
+// ───────────────────────────── host folders copied into volumes ─────────────────────────────
+
+const GB = 1024 ** 3;
+/** How long measuring one folder may take while planning (a huge folder is measured again after the stop). */
+const MEASURE_SEC = Number(process.env.SERVIFY_MIGRATE_MEASURE_SECONDS ?? 120);
+/** Helper containers of a run carry this label (value: the run's id), so a rollback finds them after a restart. */
+const COPY_LABEL = 'servify.migrate-copy';
+/** Room Servify keeps free on the Docker disk after a copy (like a test restore). */
+const reserveFor = (totalBytes: number | null) => Math.min(20 * GB, Math.max(2 * GB, (totalBytes ?? 0) * 0.05));
+const fmtBytes = (n: number | null | undefined) => {
+  if (n == null || !Number.isFinite(n)) return 'an unknown size';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let x = n;
+  while (x >= 1024 && i < u.length - 1) {
+    x /= 1024;
+    i++;
+  }
+  return `${x < 10 && i ? x.toFixed(1) : Math.round(x)} ${u[i]}`;
+};
+const underDir = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
+const normPath = (p: string) => posix.normalize(p).replace(/(.)\/+$/, '$1');
+
+/**
+ * Prints, for a path in the helper: "dir" (or "notdir" and stops), the entries (files, folders, links; not sockets,
+ * which a copy can't carry), the bytes in regular files, and "uid:gid mode" of the folder itself.
+ */
+const inspectSh = (path: string) =>
+  `if [ ! -d ${path} ]; then echo notdir; exit 0; fi; echo dir; find ${path} ! -type s | wc -l; find ${path} -type f -exec stat -c %s {} + | awk '{s+=$1} END {printf "%.0f\\n", s}'; stat -c '%u:%g %a' ${path}`;
+type FolderFacts = { dir: boolean; entries: number; bytes: number; meta: string };
+function parseFacts(out: string): FolderFacts | null {
+  const lines = out.trim().split('\n').map((l) => l.trim());
+  if (lines[0] === 'notdir') return { dir: false, entries: 0, bytes: 0, meta: '' };
+  if (lines[0] !== 'dir') return null;
+  const entries = Number(lines[1]);
+  const bytes = Number(lines[2]);
+  if (!lines[1] || !lines[2] || !Number.isFinite(entries) || !Number.isFinite(bytes)) return null;
+  return { dir: true, entries, bytes, meta: lines[3] ?? '' };
+}
+const parseDf = (out: string) => {
+  const cols = String(out.trim().split('\n').pop() ?? '').trim().split(/\s+/);
+  const total = Number(cols[1]) * 1024;
+  const free = Number(cols[3]) * 1024;
+  return Number.isFinite(total) && Number.isFinite(free) && total > 0 ? { totalBytes: total, freeBytes: free } : { totalBytes: null, freeBytes: null };
+};
+
+async function ensureHelperImage(d: DockerClient) {
+  if (!(await d.inspectImage(HELPER_IMAGE))) await d.pullImage(HELPER_IMAGE);
+}
+
+/**
+ * A short-lived helper container (no network) with these mounts, kept alive while `fn` runs commands in it, and always
+ * removed afterwards (with its anonymous volumes).
+ */
+async function withHelper<T>(d: DockerClient, name: string, mounts: unknown[], labels: Record<string, string>, fn: (cid: string) => Promise<T>): Promise<T> {
+  await ensureHelperImage(d);
+  await d.removeContainer(name, true, true).catch(() => {});
+  const cid = await d.createContainer(name, { Image: HELPER_IMAGE, Cmd: ['sleep', '86400'], Labels: { 'servify.helper': 'migrate', ...labels }, HostConfig: { Mounts: mounts, NetworkMode: 'none' } });
+  try {
+    await d.startContainer(cid);
+    return await fn(cid);
+  } finally {
+    await d.removeContainer(cid, true, true).catch(() => {});
+  }
+}
+
+const bindRo = (src: string, target = '/from') => ({ Type: 'bind', Source: src, Target: target, ReadOnly: true });
+
+type Measured = { facts: FolderFacts | null; freeBytes: number | null; totalBytes: number | null; error: string | null; missing?: boolean; timedOut?: boolean };
+/**
+ * Measure a host folder on a server, mounted read-only into a helper, and the free space of that server's Docker disk
+ * (`disk`: a volume where the new volumes live — an anonymous one while planning). `missing`: Docker refused the folder.
+ */
+async function measureFolder(d: DockerClient, src: string, opts: { timeoutMs?: number; disk?: string; labels?: Record<string, string> } = {}): Promise<Measured> {
+  const timeoutMs = opts.timeoutMs ?? MEASURE_SEC * 1000;
+  try {
+    const mounts = [bindRo(src), opts.disk ? { Type: 'volume', Source: opts.disk, Target: '/disk', ReadOnly: true } : { Type: 'volume', Target: '/disk' }];
+    return await withHelper(d, `svf-migmeasure-${id().slice(-8)}`, mounts, opts.labels ?? { [COPY_LABEL]: 'plan' }, async (cid) => {
+      const df = await d.execCapture(cid, ['df', '-Pk', '/disk'], { timeoutMs: 15_000 });
+      const disk = parseDf(df.stdout);
+      try {
+        const r = await d.execCapture(cid, ['sh', '-c', inspectSh('/from')], { timeoutMs });
+        const facts = r.exitCode === 0 ? parseFacts(r.stdout) : null;
+        return { facts, ...disk, error: facts ? null : `could not look inside it: ${r.stderr.trim().slice(-200) || `exit ${r.exitCode}`}` };
+      } catch (e) {
+        return { facts: null, ...disk, error: (e as Error).message, timedOut: /timed out/.test((e as Error).message) };
+      }
+    });
+  } catch (e) {
+    if (unreachable(e)) throw e;
+    const msg = (e as Error).message;
+    return { facts: null, freeBytes: null, totalBytes: null, error: msg, missing: /does not exist|no such file|not a directory|invalid mount/i.test(msg) };
+  }
+}
+
+/** The choice asked for a folder: by "<container>:<path>" or "<service>:<path>". */
+function askedChoice(folders: PlanInput['folders'], keys: string[]): FolderChoice | null {
+  if (!folders) return null;
+  if (typeof folders !== 'object') throw new HttpError(400, 'folders must be an object: {"<container>:<path in the container>": "keep" | "copy"}');
+  for (const k of keys) {
+    const v = folders[k];
+    if (v === undefined || v === null) continue;
+    if (v !== 'keep' && v !== 'copy') throw new HttpError(400, `folders["${k}"] must be "keep" or "copy"`);
+    return v;
+  }
+  return null;
+}
+
+type CopyMount = { folder: PlannedFolder; mount: Extract<PlannedMount, { kind: 'copy' }>; slug: string };
+/**
+ * The folders chosen for copying: one copy per folder (other containers mounting the same folder share it, like a
+ * Compose volume), a volume name each, measured on that server, and checked against its Docker disk.
+ */
+async function planCopies(d: DockerClient, nodeId: string, project: MigrationPlan['project'], services: PlannedService[], folders: PlannedFolder[], copyMounts: CopyMount[], warnings: PlanWarning[]): Promise<MigrationPlan['copy']> {
+  const where = serverLabel(nodeId);
+  const w = (f: PlannedFolder, level: PlanWarning['level'], message: string) => warnings.push({ container: f.container, service: f.service, level, setting: 'folders', message });
+  // The same folder kept in place by one container and copied by another would split into two places.
+  for (const c of copyMounts) {
+    const kept = folders.filter((o) => o.choice === 'keep' && normPath(o.hostPath) === c.mount.hostPath);
+    if (kept.length) w(c.folder, 'block', `host folder ${c.mount.hostPath} stays in place for ${kept.map((o) => o.container).join(', ')} but is copied for ${c.folder.container} — they would stop seeing each other's changes. Pick the same choice for both.`);
+  }
+  const owners = new Map<string, CopyMount>();
+  for (const c of copyMounts) {
+    const o = owners.get(c.mount.hostPath);
+    if (o) c.mount.sharedFrom = c.folder.sharedFrom = o.slug;
+    else owners.set(c.mount.hostPath, c);
+  }
+  for (const [p, c] of owners) {
+    const outer = [...owners.keys()].find((q) => q !== p && underDir(p, q));
+    if (outer) w(c.folder, 'block', `host folder ${p} is inside ${outer}, which is copied too — two separate copies would no longer share their files. Keep them in place, or copy only ${outer}.`);
+  }
+  const taken = new Set([...(project.id ? volumesTable.all('WHERE project_id = ?', project.id).map((v) => v.name) : []), ...services.flatMap((s) => s.mounts.flatMap((m) => (m.kind === 'volume' ? [m.name] : [])))]);
+  for (const c of owners.values()) {
+    const base = `${c.slug}-${c.mount.mountPath.split('/').filter(Boolean).pop() ?? 'data'}`.replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 44);
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}-${n}`;
+    taken.add(name);
+    c.mount.name = c.folder.volumeName = name;
+  }
+  for (const c of copyMounts) if (c.mount.sharedFrom) c.mount.name = c.folder.volumeName = owners.get(c.mount.hostPath)!.mount.name;
+  if (!owners.size) return null;
+
+  let freeBytes: number | null = null;
+  let totalBytes: number | null = null;
+  let need = 0;
+  let unknown = false;
+  for (const c of owners.values()) {
+    const r = await measureFolder(d, c.mount.hostPath);
+    if (r.freeBytes !== null) ({ freeBytes, totalBytes } = r);
+    if (r.missing) {
+      c.folder.copy = { allowed: false, reason: `${c.mount.hostPath} doesn't exist on ${where}` };
+      w(c.folder, 'block', `host folder ${c.mount.hostPath} → ${c.mount.mountPath}: it doesn't exist on ${where} (${r.error?.slice(0, 160)}).`);
+    } else if (r.facts && !r.facts.dir) {
+      c.folder.copy = { allowed: false, reason: `${c.mount.hostPath} is a single file, not a folder — only folders can be copied into a volume` };
+      w(c.folder, 'block', `host folder ${c.mount.hostPath} → ${c.mount.mountPath}: it is a single file, not a folder — only folders can be copied into a volume.${c.folder.keep.allowed ? ' Keep it in place instead.' : ''}`);
+    } else if (r.facts) {
+      c.mount.sizeBytes = c.folder.sizeBytes = r.facts.bytes;
+      c.mount.files = c.folder.files = r.facts.entries;
+      need += r.facts.bytes;
+      if (r.facts.entries <= 1) w(c.folder, 'warn', `host folder ${c.mount.hostPath} is empty — when a new, empty volume is first mounted, Docker fills it with whatever the image has at ${c.mount.mountPath} (a bind mount never did that).`);
+    } else {
+      unknown = true;
+      w(c.folder, 'warn', `host folder ${c.mount.hostPath} couldn't be measured (${r.error?.slice(0, 160)}) — it is measured again after the containers stop, and the move rolls back then if it doesn't fit.`);
+    }
+  }
+  for (const c of copyMounts) {
+    const o = owners.get(c.mount.hostPath)!;
+    if (o !== c) {
+      Object.assign(c.mount, { sizeBytes: o.mount.sizeBytes, files: o.mount.files });
+      Object.assign(c.folder, { sizeBytes: o.folder.sizeBytes, files: o.folder.files });
+    }
+    c.folder.freeBytes = freeBytes;
+  }
+  const reserveBytes = totalBytes !== null ? reserveFor(totalBytes) : null;
+  const first = [...owners.values()][0].folder;
+  if (freeBytes !== null && need + (reserveBytes ?? 0) > freeBytes) {
+    w(first, 'block', `copying ${owners.size === 1 ? 'the folder' : `${owners.size} folders`} needs ${fmtBytes(need)}, and the Docker disk on ${where} has ${fmtBytes(freeBytes)} free (Servify keeps ${fmtBytes(reserveBytes)} of it free) — free up space there, or keep the folders in place.`);
+  } else if (freeBytes === null) w(first, 'warn', `the free space of the Docker disk on ${where} couldn't be read — it is checked again before each copy.`);
+  for (const c of owners.values()) {
+    if (!c.folder.copy.allowed) continue;
+    w(c.folder, 'warn', `host folder ${c.mount.hostPath} is copied into the new volume ${c.mount.name} (${fmtBytes(c.mount.sizeBytes)}) while the container is stopped, and ${c.mount.mountPath} uses that volume from then on${c.mount.readOnly ? ' (read-only, as before)' : ''}. Programs on ${where} that use ${c.mount.hostPath} won't see the service's changes any more; the folder itself is left untouched — delete it yourself once you no longer need it. The copy isn't backed up separately: the untouched folder is the way back.`);
+  }
+  return { folders: owners.size, bytes: unknown ? null : need, freeBytes, totalBytes, reserveBytes };
 }
 
 async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = {}): Promise<{ plan: MigrationPlan; env: PlanSecrets }> {
@@ -346,6 +567,8 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
   const otherPorts = servicesTable.all().filter((s) => nodeOf(s) === nodeId).flatMap((s) => (s.ports ?? []).map((p) => ({ ...p, svc: s.name })));
   const own = nodeId === LOCAL ? [config.port, config.proxyPort, config.httpsPort, config.agentPort] : [];
   const services: PlannedService[] = [];
+  const folders: PlannedFolder[] = [];
+  const copyMounts: { folder: PlannedFolder; mount: Extract<PlannedMount, { kind: 'copy' }>; slug: string }[] = [];
 
   for (const info of infos) {
     const labels: Record<string, string> = info.Config?.Labels ?? {};
@@ -484,22 +707,48 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
           w('block', 'volumes', `it mounts the Docker socket (${src}) — Servify never gives a service control over Docker. Keep it outside Servify.`);
           continue;
         }
+        const readOnly = m.RW === false;
+        const folder: PlannedFolder = { key: `${cname}:${dest}`, container: cname, service: slug, hostPath: src, mountPath: dest, readOnly, choice: null, keep: { allowed: false, reason: null }, copy: { allowed: true, reason: null }, volumeName: null, sharedFrom: null, sizeBytes: null, files: null, freeBytes: null };
+        // ── keep in place: a host folder in Servify (this machine only, under SERVIFY_HOST_MOUNTS)
+        let hostPath: string | null = null;
         if (nodeId !== LOCAL) {
           // SERVIFY_HOST_MOUNTS lists this machine's folders; on another server Servify can't check that a folder exists
-          // or where its symlinks lead, so it doesn't take host folders over there.
-          w('block', 'volumes', `host folder ${src} → ${dest}: host folders on an added server can't be brought in — SERVIFY_HOST_MOUNTS only covers folders of the machine Servify runs on, and Servify can't check folders on ${nodeName(nodeId)}. Move the files into a Docker volume first (or keep this container outside Servify).`);
-          continue;
+          // or where its symlinks lead, so it doesn't keep host folders in place there.
+          folder.keep.reason = `host folders on an added server can't stay in place — SERVIFY_HOST_MOUNTS only covers folders of the machine Servify runs on, and Servify can't check folders on ${nodeName(nodeId)}`;
+        } else {
+          try {
+            hostPath = checkHostPath(src, true);
+            folder.keep.allowed = true;
+          } catch (e) {
+            const why = (e as Error).message;
+            const fix = /SERVIFY_HOST_MOUNTS|host folders are off/.test(why) ? ` (to keep it in place, add it or a folder above it to SERVIFY_HOST_MOUNTS, e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, src].join(',')}, and restart Servify)` : '';
+            folder.keep.reason = `${why}${fix}`;
+          }
         }
-        try {
-          const hostPath = checkHostPath(src, true);
-          mounts.push({ kind: 'host', hostPath, mountPath: dest, readOnly: m.RW === false });
+        // ── copy into a new volume: anywhere, but only real folders and never system paths
+        const system = systemPathReason(src) ?? (nodeId === LOCAL && underDir(normPath(src), config.dataDir) ? "Servify's own data" : null);
+        if (system) folder.copy = { allowed: false, reason: `${src} is ${system} — that is never copied` };
+        else if (nodeId === LOCAL && !config.inContainer) {
+          try {
+            if (!statSync(src).isDirectory()) folder.copy = { allowed: false, reason: `${src} is a single file, not a folder — only folders can be copied into a volume` };
+          } catch {
+            /* the helper on that server decides (and says if it is missing) */
+          }
+        }
+        const asked = askedChoice(input.folders, [folder.key, `${svcName}:${dest}`, `${slug}:${dest}`]);
+        folder.choice = asked ?? (folder.keep.allowed ? 'keep' : folder.copy.allowed ? 'copy' : null);
+        folders.push(folder);
+        const what = `host folder ${src} → ${dest}`;
+        if (!folder.choice) w('block', 'volumes', `${what}: it can't stay in place (${folder.keep.reason}) and can't be copied into a volume (${folder.copy.reason}).`);
+        else if (folder.choice === 'keep' && !folder.keep.allowed) w('block', 'volumes', `${what}: it can't stay in place: ${folder.keep.reason}.${folder.copy.allowed ? ' Choose "Copy into a volume" instead.' : ''}`);
+        else if (folder.choice === 'copy' && !folder.copy.allowed) w('block', 'volumes', `${what}: it can't be copied into a volume: ${folder.copy.reason}.${folder.keep.allowed ? ' Keep it in place instead.' : ''}`);
+        else if (folder.choice === 'keep') {
+          mounts.push({ kind: 'host', hostPath: hostPath!, mountPath: dest, readOnly });
           if (m.Propagation && !/^r?private$/.test(m.Propagation)) w('warn', 'volumes', `${src}: bind propagation "${m.Propagation}" isn't kept.`);
-        } catch (e) {
-          const why = (e as Error).message;
-          const fix = /SERVIFY_HOST_MOUNTS|host folders are off/.test(why)
-            ? ` Add it (or a folder above it) to SERVIFY_HOST_MOUNTS (e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, src].join(",")}) and restart Servify, then plan again.`
-            : '';
-          w('block', 'volumes', `host folder ${src} → ${dest}: ${why}.${fix}`);
+        } else {
+          const pm: Extract<PlannedMount, { kind: 'copy' }> = { kind: 'copy', hostPath: normPath(src), mountPath: dest, readOnly, name: '', sizeBytes: null, files: null, sharedFrom: null };
+          mounts.push(pm);
+          copyMounts.push({ folder, mount: pm, slug });
         }
       } else if (m.Type === 'tmpfs') {
         mounts.push({ kind: 'dropped', what: 'tmpfs', mountPath: dest });
@@ -611,6 +860,8 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
     });
   }
 
+  const copy = await planCopies(d, nodeId, project, services, folders, copyMounts, warnings);
+
   // Dependencies → names of planned services; unknown ones are only noted.
   const bySlugOrName = (n: string) => services.find((s) => s.name === n || s.slug === n || s.container === n);
   for (const s of services) {
@@ -646,13 +897,18 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
     warnings,
     blocked: warnings.some((w) => w.level === 'block'),
     backups: { destination: dest?.name ?? 'this machine', where: anyBackup && dest?.path ? join(dest.path, project.slug) : null, from: anyBackup ? remote : null },
+    folders,
+    copy,
     steps: [
       `Pin the exact image each container runs under servify-migrate/…:pre-migration${remote ? ` on ${remote}` : ''} (nothing is pulled)`,
       `Stop the old containers${remote ? ` on ${remote}` : ''} and set their restart policy to "no" (remembered for a rollback)`,
       `${project.isNew ? `Create the project ${project.name}` : `Add the services to ${project.name}`}${remote ? `, running on ${remote},` : ''} and take the volumes over in place (no copy)`,
       anyBackup ? `Back up the volumes while nothing runs (${remote ? `streamed from ${remote} to ` : 'to '}${dest?.name ?? 'this machine'})` : 'No volume backups (none to take, or skipped)',
+      ...(copy
+        ? [`Copy ${copy.folders === 1 ? 'the host folder' : `${copy.folders} host folders`} (${fmtBytes(copy.bytes)}) into new volumes${remote ? ` on ${remote}` : ''} while nothing runs, check each copy (file count and bytes) and mount it at the same path — the copies aren't backed up: the original folders stay untouched`]
+        : []),
       'Start the services in dependency order and wait until each is healthy',
-      'If anything fails: remove the new services (data untouched), release the volumes and start the old containers again',
+      `If anything fails: remove the new services (data untouched), release the volumes${copy ? ', delete the copied volumes (the folders stay untouched)' : ''} and start the old containers again`,
       ...(remote ? [`If ${remote} goes offline on the way: nothing is deleted — Servify waits for it, and puts things back once it is reachable`] : []),
     ],
   };
@@ -668,7 +924,7 @@ export async function planMigration(input: PlanInput, opts: { reveal?: boolean }
 
 // ───────────────────────────── the operation ─────────────────────────────
 
-type StepKey = 'check' | 'pin' | 'stop' | 'create' | 'backup' | 'start' | 'verify' | 'rollback';
+type StepKey = 'check' | 'pin' | 'stop' | 'create' | 'backup' | 'copy' | 'start' | 'verify' | 'rollback';
 type Step = { key: StepKey; label: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; detail: string | null };
 export type MigrationRecord = {
   id: string;
@@ -676,7 +932,7 @@ export type MigrationRecord = {
   actor: Actor;
   createdAt: number;
   finishedAt: number | null;
-  input: { containers: string[]; project: string | null; name: string | null; skipBackup: string[] | boolean };
+  input: { containers: string[]; project: string | null; name: string | null; skipBackup: string[] | boolean; folders?: Record<string, FolderChoice> };
   /** The server the containers run on (absent in records from before added servers were supported = this machine). */
   nodeId?: string | null;
   serverName?: string;
@@ -691,6 +947,8 @@ export type MigrationRecord = {
   services: { id: string; slug: string; containerId: string; started: boolean }[];
   volumes: { id: string; dockerName: string; service: string }[];
   backups: { service: string; backupId: string | null; destination: string; where: string | null; sizeBytes: number | null; reused: boolean }[];
+  /** Host folders copied into new Servify volumes (created by this run: deleted on a rollback; the folders are never touched). */
+  copies?: CopyRecord[];
   steps: Step[];
   log: string[];
   committed: boolean;
@@ -702,8 +960,25 @@ export type MigrationRecord = {
   testFail?: string | null;
   /** Test-only (SERVIFY_TEST_HOOKS=1): wait this long after starting the services, to restart Servify mid-way. */
   testPauseMs?: number | null;
-  /** Where that pause is: after the services started (default) or right after they were created (before the commit point). */
-  testPauseAt?: 'created' | 'started' | null;
+  /** Where that pause is: after the services started (default), right after they were created (before the commit point) or inside the first folder copy. */
+  testPauseAt?: 'created' | 'copying' | 'started' | null;
+};
+export type CopyRecord = {
+  key: string;
+  service: string;
+  hostPath: string;
+  mountPath: string;
+  readOnly: boolean;
+  /** The service whose copy of the same folder this one shares (no volume of its own). */
+  sharedFrom: string | null;
+  name: string;
+  volumeId: string | null;
+  dockerName: string | null;
+  status: 'pending' | 'creating' | 'copying' | 'verifying' | 'done' | 'deleted';
+  sizeBytes: number | null;
+  files: number | null;
+  copiedBytes: number | null;
+  detail: string | null;
 };
 
 const STEPS: [StepKey, string][] = [
@@ -712,6 +987,7 @@ const STEPS: [StepKey, string][] = [
   ['stop', 'Stop the old containers'],
   ['create', 'Create the services and take over the volumes'],
   ['backup', 'Back up the volumes'],
+  ['copy', 'Copy the host folders into volumes'],
   ['start', 'Start the services and wait until healthy'],
   ['verify', 'Check they keep running'],
 ];
@@ -779,7 +1055,7 @@ async function onServer<T>(rec: MigrationRecord, what: string, fn: (d: DockerCli
 }
 
 /** Start a migration (owner only — host folders and published ports). Returns at once; progress is in the record. */
-export async function startMigration(actor: Actor, input: PlanInput & { testFail?: string; testPauseMs?: number; testPauseAt?: 'created' | 'started' }) {
+export async function startMigration(actor: Actor, input: PlanInput & { testFail?: string; testPauseMs?: number; testPauseAt?: 'created' | 'copying' | 'started' }) {
   if (actor.type !== 'user') throw new HttpError(403, 'Bringing containers into Servify can only be done by the owner in the dashboard, not with an agent token');
   if (active) throw new HttpError(409, 'another "bring in" is running — wait for it to finish');
   const { plan } = await buildPlan(input);
@@ -791,7 +1067,8 @@ export async function startMigration(actor: Actor, input: PlanInput & { testFail
     actor: { type: actor.type, name: actor.name },
     createdAt: Date.now(),
     finishedAt: null,
-    input: { containers: plan.services.map((s) => s.containerId), project: plan.project.id, name: plan.project.isNew ? plan.project.name : null, skipBackup: input.skipBackup ?? false },
+    // The resolved choice per folder (defaults included), so the check after the stop can't flip one.
+    input: { containers: plan.services.map((s) => s.containerId), project: plan.project.id, name: plan.project.isNew ? plan.project.name : null, skipBackup: input.skipBackup ?? false, folders: Object.fromEntries(plan.folders.filter((f) => f.choice).map((f) => [f.key, f.choice!])) },
     nodeId: plan.server.id,
     serverName: plan.server.name,
     projectId: plan.project.id,
@@ -809,7 +1086,7 @@ export async function startMigration(actor: Actor, input: PlanInput & { testFail
     error: null,
     rollbackProblems: [],
     ...(hooks && input.testFail ? { testFail: input.testFail } : {}),
-    ...(hooks && input.testPauseMs ? { testPauseMs: Math.min(120_000, input.testPauseMs), testPauseAt: input.testPauseAt === 'created' ? 'created' : 'started' } : {}),
+    ...(hooks && input.testPauseMs ? { testPauseMs: Math.min(120_000, input.testPauseMs), testPauseAt: input.testPauseAt === 'created' || input.testPauseAt === 'copying' ? input.testPauseAt : 'started' } : {}),
   };
   save(rec);
   recordActivity(actor, 'migration.started', `Bringing ${plan.services.length} container${plan.services.length === 1 ? '' : 's'}${plan.server.id === LOCAL ? '' : ` on ${plan.server.name}`} into ${plan.project.name}`, plan.project.id);
@@ -879,7 +1156,7 @@ async function run(rec: MigrationRecord) {
   try {
     // ── check: the plan again, from the containers as they are now
     setStep(rec, 'check', 'running');
-    const { plan, env } = await buildPlan({ containers: rec.input.containers, project: rec.input.project ?? undefined, name: rec.input.name ?? undefined, skipBackup: rec.input.skipBackup, server: node }, { exceptMigration: rec.id });
+    const { plan, env } = await buildPlan({ containers: rec.input.containers, project: rec.input.project ?? undefined, name: rec.input.name ?? undefined, skipBackup: rec.input.skipBackup, server: node, folders: rec.input.folders ?? null }, { exceptMigration: rec.id });
     if (plan.blocked) throw new Error(plan.warnings.filter((w) => w.level === 'block').map((w) => `${w.container}: ${w.message}`).join(' '));
     setStep(rec, 'check', 'done', `${plan.services.length} container${plan.services.length === 1 ? '' : 's'}, ${plan.warnings.length} note${plan.warnings.length === 1 ? '' : 's'}`);
 
@@ -1001,6 +1278,9 @@ async function run(rec: MigrationRecord) {
       setStep(rec, 'backup', 'done', rec.backups.map((b) => `${b.service}: ${b.where ?? b.destination}`).join('; '));
     }
 
+    // ── copy host folders into new volumes (after the backup: the untouched folders are their way back)
+    await copyFolders(rec, plan, projectId);
+
     // ── start in dependency order, each healthy before the next
     setStep(rec, 'start', 'running');
     for (const s of plan.services) {
@@ -1025,7 +1305,7 @@ async function run(rec: MigrationRecord) {
       logLine(rec, `${s.slug} is healthy`);
     }
     setStep(rec, 'start', 'done', `${rec.services.filter((x) => x.started).length} started`);
-    if (rec.testPauseMs && rec.testPauseAt !== 'created') {
+    if (rec.testPauseMs && (rec.testPauseAt ?? 'started') === 'started') {
       logLine(rec, `Test hook: pausing ${rec.testPauseMs} ms before the final check`);
       await sleep(rec.testPauseMs);
     }
@@ -1038,6 +1318,184 @@ async function run(rec: MigrationRecord) {
     logLine(rec, `✗ ${rec.error}`);
     await rollback(rec);
   }
+}
+
+/** The last lines a helper printed (stdout and stderr, demultiplexed). */
+async function tailLogs(d: DockerClient, cid: string): Promise<string> {
+  try {
+    const res = await d.logs(cid, { tail: 20, timestamps: false });
+    let buf = Buffer.alloc(0);
+    for await (const ch of res) buf = Buffer.concat([buf, ch as Buffer]);
+    const out: Buffer[] = [];
+    for (let i = 0; i + 8 <= buf.length; ) {
+      const n = buf.readUInt32BE(i + 4);
+      out.push(buf.subarray(i + 8, i + 8 + n));
+      i += 8 + n;
+    }
+    return Buffer.concat(out).toString('utf8').trim().slice(-400);
+  } catch {
+    return '';
+  }
+}
+
+/** Every host folder chosen for copying: a new Servify volume on the run's server, filled, checked and mounted. */
+async function copyFolders(rec: MigrationRecord, plan: MigrationPlan, projectId: string) {
+  const items = plan.services.flatMap((s) => s.mounts.flatMap((m) => (m.kind === 'copy' ? [{ s, m }] : [])));
+  if (!items.length) return setStep(rec, 'copy', 'skipped', 'no host folders to copy');
+  rec.copies = items.map(({ s, m }) => ({ key: `${s.container}:${m.mountPath}`, service: s.slug, hostPath: m.hostPath, mountPath: m.mountPath, readOnly: m.readOnly, sharedFrom: m.sharedFrom, name: m.name, volumeId: null, dockerName: null, status: 'pending', sizeBytes: m.sizeBytes, files: m.files, copiedBytes: null, detail: null }));
+  save(rec);
+  const owners = rec.copies.filter((c) => !c.sharedFrom);
+  setStep(rec, 'copy', 'running', `0 of ${owners.length} folder${owners.length === 1 ? '' : 's'} copied`);
+  const sidOf = (i: number) => rec.services.find((x) => x.containerId === items[i].s.containerId)!.id;
+  let n = 0;
+  for (const [i, c] of rec.copies.entries()) {
+    if (c.sharedFrom) continue;
+    let name = c.name;
+    for (let k = 2; volumesTable.all('WHERE project_id = ?', projectId).some((v) => v.name === name); k++) name = `${c.name.slice(0, 44)}-${k}`;
+    c.name = name;
+    c.status = 'creating';
+    save(rec); // the intent first: a rollback also finds a volume created just before a restart (see copyVolumesOf)
+    const sid = sidOf(i);
+    const res: any = await createVolume(rec.actor, projectId, { name, serviceId: sid, mountPath: c.mountPath });
+    const v = res?.volume ?? res;
+    c.volumeId = v.id;
+    c.dockerName = v.dockerName;
+    save(rec);
+    if (c.readOnly) {
+      const svc = servicesTable.get(sid)!;
+      svc.volumes = svc.volumes.map((x) => (x.volumeId === v.id ? { ...x, readOnly: true } : x));
+      servicesTable.put(svc);
+    }
+    logLine(rec, `Created the volume ${name} for ${c.service} at ${c.mountPath}${c.readOnly ? ' (read-only)' : ''}`);
+    await copyInto(rec, c, `${++n} of ${owners.length}`, n === 1);
+  }
+  for (const [i, c] of rec.copies.entries()) {
+    if (!c.sharedFrom) continue;
+    const owner = owners.find((o) => o.hostPath === c.hostPath && o.volumeId);
+    if (!owner) throw new Error(`the copy of ${c.hostPath} for ${c.service} is missing`);
+    await shareVolume(rec.actor, owner.volumeId!, sidOf(i), c.mountPath, { writable: !c.readOnly });
+    c.status = 'done';
+    c.detail = `shares ${owner.name} (${c.readOnly ? 'read-only' : 'read and write'})`;
+    logLine(rec, `${c.service} shares the copy ${owner.name} at ${c.mountPath}`);
+  }
+  setStep(rec, 'copy', 'done', owners.map((c) => `${c.hostPath} → ${c.name} (${(c.files ?? 0).toLocaleString('en')} entries, ${fmtBytes(c.sizeBytes)})`).join('; '));
+}
+
+/**
+ * Copy one folder into its new (empty) volume with a helper on the run's server — `cp -a`: owners, permissions,
+ * timestamps, symlinks as symlinks — then compare entries and bytes on both sides. The folder is mounted read-only
+ * throughout: it is never changed.
+ */
+async function copyInto(rec: MigrationRecord, c: CopyRecord, label: string, first: boolean) {
+  const node = recNode(rec);
+  const where = serverLabel(node);
+  const labels = { [COPY_LABEL]: rec.id };
+  const long = 12 * 3600_000;
+  const progress = (detail: string) => {
+    c.detail = detail;
+    setStep(rec, 'copy', 'running', `Folder ${label}: ${c.hostPath} → ${c.name} — ${detail}`);
+  };
+  c.status = 'copying';
+  progress('measuring it now that nothing runs');
+  const before = await onServer(rec, 'measuring a folder', (d) => measureFolder(d, c.hostPath, { timeoutMs: long, disk: c.dockerName!, labels }));
+  if (!before.facts) throw new Error(`could not measure ${c.hostPath} on ${where}: ${before.error}`);
+  if (!before.facts.dir) throw new Error(`${c.hostPath} on ${where} is not a folder`);
+  c.sizeBytes = before.facts.bytes;
+  c.files = before.facts.entries;
+  save(rec);
+  if (before.freeBytes !== null) {
+    const reserve = reserveFor(before.totalBytes);
+    if (before.facts.bytes + reserve > before.freeBytes) throw new Error(`no room to copy ${c.hostPath}: it holds ${fmtBytes(before.facts.bytes)}, and the Docker disk on ${where} has ${fmtBytes(before.freeBytes)} free (Servify keeps ${fmtBytes(reserve)} of it free)`);
+  }
+  const pause = first && rec.testPauseMs && rec.testPauseAt === 'copying' ? `sleep ${Math.ceil(rec.testPauseMs / 1000)}; ` : '';
+  if (pause) logLine(rec, `Test hook: pausing ${rec.testPauseMs} ms inside the copy`);
+  // The folder itself (owner, mode, time) too: `cp -a /from/. /to/` fills the volume but the volume's root is Docker's.
+  const script = `${pause}cp -a /from/. /to/ && chown "$(stat -c %u:%g /from)" /to && chmod "$(stat -c %a /from)" /to && touch -r /from /to`;
+  const name = `svf-migcopy-${rec.id.slice(-6)}-${c.volumeId!.slice(-8)}`;
+  logLine(rec, `Copying ${c.hostPath} (${fmtBytes(c.sizeBytes)}, ${before.facts.entries.toLocaleString('en')} entries) into ${c.name}`);
+  const cid = await onServer(rec, 'starting the copy', async (d) => {
+    await ensureHelperImage(d);
+    await d.removeContainer(name, true, true).catch(() => {});
+    const hid = await d.createContainer(name, { Image: HELPER_IMAGE, Cmd: ['sh', '-c', script], Labels: { 'servify.helper': 'migrate', ...labels }, HostConfig: { Mounts: [bindRo(c.hostPath), { Type: 'volume', Source: c.dockerName, Target: '/to' }], NetworkMode: 'none' } });
+    await d.startContainer(hid);
+    return hid;
+  });
+  try {
+    let lastDu = 0;
+    progress(`copying (${fmtBytes(c.sizeBytes)})`);
+    for (;;) {
+      const info = await onServer(rec, 'following the copy', (d) => d.inspectContainer(cid));
+      if (!info?.State?.Running) {
+        const code = info?.State?.ExitCode;
+        if (code !== 0) {
+          const tail = await tailLogs(dockerFor(node), cid);
+          throw new Error(`copying ${c.hostPath} failed (exit ${code})${tail ? `: ${tail}` : ''}`);
+        }
+        break;
+      }
+      if (Date.now() - lastDu > 10_000) {
+        lastDu = Date.now();
+        const du = await dockerFor(node).execCapture(cid, ['du', '-sk', '/to'], { timeoutMs: 60_000 }).catch(() => null);
+        const kb = Number(du?.stdout.trim().split(/\s+/)[0]);
+        if (du && Number.isFinite(kb)) {
+          c.copiedBytes = kb * 1024;
+          progress(`copying: ${fmtBytes(c.copiedBytes)} of ${fmtBytes(c.sizeBytes)}`);
+        }
+      }
+      await sleep(2000);
+    }
+  } finally {
+    await dockerFor(node).removeContainer(cid, true, true).catch(() => {});
+  }
+  c.status = 'verifying';
+  progress('checking the copy');
+  const check = await onServer(rec, 'checking the copy', (d) =>
+    withHelper(d, `svf-migverify-${rec.id.slice(-6)}-${c.volumeId!.slice(-8)}`, [bindRo(c.hostPath), { Type: 'volume', Source: c.dockerName, Target: '/to', ReadOnly: true }], labels, async (hid) => {
+      const a = await d.execCapture(hid, ['sh', '-c', inspectSh('/from')], { timeoutMs: long });
+      const b = await d.execCapture(hid, ['sh', '-c', inspectSh('/to')], { timeoutMs: long });
+      return { from: parseFacts(a.stdout), to: parseFacts(b.stdout), err: `${a.stderr}${b.stderr}`.trim().slice(-200) };
+    }),
+  );
+  if (!check.from || !check.to) throw new Error(`could not check the copy of ${c.hostPath}: ${check.err || 'no answer'}`);
+  const f = check.from;
+  const t = check.to;
+  if (f.entries !== t.entries || f.bytes !== t.bytes) throw new Error(`the copy of ${c.hostPath} doesn't match the folder: ${t.entries} entries and ${t.bytes} bytes in the volume, ${f.entries} and ${f.bytes} in the folder (did something else write to the folder meanwhile?)`);
+  if (f.meta !== t.meta) throw new Error(`the copy of ${c.hostPath} has another owner or mode at the top (${t.meta}, the folder has ${f.meta})`);
+  c.status = 'done';
+  c.copiedBytes = t.bytes;
+  c.detail = `${t.entries.toLocaleString('en')} entries, ${fmtBytes(t.bytes)} — checked`;
+  save(rec);
+  logLine(rec, `Copied ${c.hostPath} into ${c.name}: ${c.detail}`);
+}
+
+/** The volumes this run created for copies: recorded ones, and any created just before a restart (never adopted ones). */
+function copyVolumesOf(rec: MigrationRecord) {
+  const ids = new Set((rec.copies ?? []).map((c) => c.volumeId).filter(Boolean) as string[]);
+  const svcIds = new Set(rec.services.map((s) => s.id));
+  const takenOver = new Set(rec.volumes.map((v) => v.id));
+  if ((rec.copies ?? []).some((c) => !c.volumeId && c.status === 'creating') && rec.projectId) {
+    for (const v of volumesTable.all('WHERE project_id = ?', rec.projectId)) {
+      if (!v.adopted && !takenOver.has(v.id) && ((v.serviceId && svcIds.has(v.serviceId)) || (v.lastServiceId && svcIds.has(v.lastServiceId)))) ids.add(v.id);
+    }
+  }
+  return [...ids].map((x) => volumesTable.get(x)).filter((v): v is NonNullable<typeof v> => !!v);
+}
+
+/** Delete a copy's volume and its data (a copy: the original folder is untouched). Only Servify's own containers are removed from it. */
+async function dropCopyVolume(rec: MigrationRecord, v: NonNullable<ReturnType<typeof volumesTable.get>>) {
+  const users = await onServer(rec, 'reading who uses a copied volume', (d) => d.containersUsingVolume(v.dockerName, true));
+  const foreign = users.filter((u) => !Object.keys(u.Labels ?? {}).some((k) => k.startsWith('servify.')) && !(u.Names ?? []).some((x) => x.replace(/^\//, '').startsWith('svf-')));
+  if (foreign.length) throw new Error(`${v.dockerName} is used by ${foreign.map((u) => u.Names?.[0]?.replace(/^\//, '') ?? u.Id.slice(0, 12)).join(', ')} — not deleted`);
+  for (const u of users) await onServer(rec, 'removing a helper', (d) => d.removeContainer(u.Id, true, true));
+  await onServer(rec, `deleting the volume ${v.dockerName}`, (d) => d.removeVolume(v.dockerName));
+  const still = await onServer(rec, 'checking the volume is gone', (d) => d.listVolumes()).then((l) => l.some((x) => x.Name === v.dockerName));
+  if (still) throw new Error(`Docker didn't delete ${v.dockerName}`);
+  volumesTable.delete(v.id);
+  bus.publish({ type: 'volume.deleted', volumeId: v.id, projectId: v.projectId });
+  const c = rec.copies?.find((x) => x.volumeId === v.id);
+  if (c) c.status = 'deleted';
+  save(rec);
+  logLine(rec, `Deleted the copied volume ${v.name}${c ? ` (the folder ${c.hostPath} is untouched)` : ''}`);
 }
 
 function finish(rec: MigrationRecord) {
@@ -1092,6 +1550,13 @@ async function rollback(rec: MigrationRecord) {
       });
     }
   }
+  // A folder copy may still run (e.g. after a restart in the middle of it): its helpers go first.
+  if (rec.copies?.length && isOnline(node)) {
+    await attempt('removing the copy helpers', async () => {
+      const helpers = await onServer(rec, 'looking for copy helpers', (d) => d.listContainers([`${COPY_LABEL}=${rec.id}`], true));
+      for (const h of helpers) await onServer(rec, 'removing a copy helper', (d) => d.removeContainer(h.Id, true, true));
+    });
+  }
   // The old containers use the same volumes: they only start again once no new service (or its container) is left.
   const left = rec.services.filter((s) => servicesTable.get(s.id));
   if (left.length || straggling) {
@@ -1099,6 +1564,8 @@ async function rollback(rec: MigrationRecord) {
     if (!isOnline(node)) return stuckOffline(rec, problems);
     return endRollback(rec, problems);
   }
+  // Copied volumes were made by this run (never taken over): deleted. The original folders were never touched.
+  for (const v of copyVolumesOf(rec)) await attempt(`deleting the copied volume ${v.name}`, () => dropCopyVolume(rec, v));
   for (const v of rec.volumes) {
     if (!v.id || !volumesTable.get(v.id)) continue;
     await attempt(`releasing the volume ${v.dockerName}`, async () => {
@@ -1175,6 +1642,8 @@ function leftToDo(rec: MigrationRecord): string[] {
   if (svcs.length) out.push(`the new service${svcs.length === 1 ? '' : 's'} ${svcs.map((s) => s.slug).join(', ')} still exist${svcs.length === 1 ? 's' : ''} in ${rec.projectName} (data untouched)`);
   const vols = rec.volumes.filter((v) => v.id && volumesTable.get(v.id));
   if (vols.length) out.push(`the volume${vols.length === 1 ? '' : 's'} ${vols.map((v) => v.dockerName).join(', ')} still belong${vols.length === 1 ? 's' : ''} to Servify`);
+  const copies = copyVolumesOf(rec);
+  if (copies.length) out.push(`the copied volume${copies.length === 1 ? '' : 's'} ${copies.map((v) => v.name).join(', ')} still exist${copies.length === 1 ? 's' : ''} (to be deleted; the original folders are untouched)`);
   const stopped = rec.containers.filter((c) => c.wasRunning && (c.stopped || c.policyChanged));
   if (stopped.length) out.push(`the old container${stopped.length === 1 ? '' : 's'} ${stopped.map((c) => `${c.name} (its restart policy was "${c.restartPolicy.Name}")`).join(', ')} ${stopped.length === 1 ? 'is' : 'are'} stopped with restart policy "no"`);
   const policies = rec.containers.filter((c) => !c.wasRunning && c.policyChanged);

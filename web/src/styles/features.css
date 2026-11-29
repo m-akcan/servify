@@ -1907,6 +1907,63 @@
 .bringin-steps li[data-status='running'] .bringin-step-icon svg {
   animation: spin 1s linear infinite;
 }
+/* host folders: kept in place or copied into a volume */
+.bringin-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bringin-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+}
+.bringin-folder-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.bringin-folder-choices .vol-choice {
+  align-items: flex-start;
+  padding: 8px 11px;
+}
+.bringin-folder-choices .vol-choice:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.bringin-folder-choices .vol-choice .faint {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .bringin-folder-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.bringin-copies {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.bringin-copies li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-2);
+}
+.bringin-copies li[data-status='done'] > svg {
+  color: var(--ok);
+}
 .bringin-done,
 .bringin-old,
 .bringin-hint {

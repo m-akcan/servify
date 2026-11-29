@@ -29,7 +29,26 @@ type Group = { id: string; kind: 'compose' | 'standalone'; name: string; working
 type PlannedMount =
   | { kind: 'volume'; dockerName: string; name: string; mountPath: string; anonymous: boolean; sizeBytes: number | null; sharedFrom: string | null }
   | { kind: 'host'; hostPath: string; mountPath: string; readOnly: boolean }
+  | { kind: 'copy'; hostPath: string; mountPath: string; readOnly: boolean; name: string; sizeBytes: number | null; files: number | null; sharedFrom: string | null }
   | { kind: 'dropped'; what: string; mountPath: string };
+type FolderChoice = 'keep' | 'copy';
+type Folder = {
+  key: string;
+  container: string;
+  service: string;
+  hostPath: string;
+  mountPath: string;
+  readOnly: boolean;
+  choice: FolderChoice | null;
+  keep: { allowed: boolean; reason: string | null };
+  copy: { allowed: boolean; reason: string | null };
+  volumeName: string | null;
+  sharedFrom: string | null;
+  sizeBytes: number | null;
+  files: number | null;
+  freeBytes: number | null;
+};
+type CopyRun = { key: string; service: string; hostPath: string; mountPath: string; readOnly: boolean; sharedFrom: string | null; name: string; status: 'pending' | 'creating' | 'copying' | 'verifying' | 'done' | 'deleted'; sizeBytes: number | null; files: number | null; copiedBytes: number | null; detail: string | null };
 type Planned = {
   containerId: string;
   container: string;
@@ -53,7 +72,18 @@ type Planned = {
 };
 type Warning = { container: string; service: string; level: 'warn' | 'block'; setting: string; message: string };
 type ServerRef = { id: string; name: string; online: boolean };
-type Plan = { server?: ServerRef; project: { id: string | null; name: string; slug: string; isNew: boolean }; group: { kind: string; name: string; workingDir: string | null } | null; services: Planned[]; warnings: Warning[]; blocked: boolean; backups: { destination: string; where: string | null; from?: string | null }; steps: string[] };
+type Plan = {
+  server?: ServerRef;
+  project: { id: string | null; name: string; slug: string; isNew: boolean };
+  group: { kind: string; name: string; workingDir: string | null } | null;
+  services: Planned[];
+  warnings: Warning[];
+  blocked: boolean;
+  backups: { destination: string; where: string | null; from?: string | null };
+  folders?: Folder[];
+  copy?: { folders: number; bytes: number | null; freeBytes: number | null; totalBytes: number | null; reserveBytes: number | null } | null;
+  steps: string[];
+};
 type Step = { key: string; label: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; detail: string | null };
 type Run = {
   id: string;
@@ -69,6 +99,7 @@ type Run = {
   containers: { id: string; name: string; service: string; removed: boolean }[];
   services: { id: string; slug: string; started: boolean }[];
   backups: { service: string; destination: string; where: string | null; sizeBytes: number | null }[];
+  copies?: CopyRun[];
   steps: Step[];
   log: string[];
   error: string | null;
@@ -99,6 +130,7 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
   const [name, setName] = useState('');
   const [plan, setPlan] = useState<Plan | null>(null);
   const [backup, setBackup] = useState(true);
+  const [folders, setFolders] = useState<Record<string, FolderChoice>>({});
   const [busy, setBusy] = useState(false);
   const [runId, setRunId] = useState<string | null>(initialRun ?? null);
   const [servers, setServers] = useState<PublicServer[]>([]);
@@ -157,11 +189,12 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
       return next;
     });
 
-  const review = async () => {
+  const review = async (choices: Record<string, FolderChoice> = {}) => {
     setBusy(true);
     try {
-      const p = await api.post<Plan>('/migrate/plan', { containers: [...picked], ...onServer, ...(target === 'new' ? { name: name.trim() || suggested } : { project: target }), skipBackup: !backup });
+      const p = await api.post<Plan>('/migrate/plan', { containers: [...picked], ...onServer, ...(target === 'new' ? { name: name.trim() || suggested } : { project: target }), skipBackup: !backup, folders: choices });
       setPlan(p);
+      setFolders(choices);
       setStage('plan');
     } catch (e) {
       toastError(e, 'Could not plan the move');
@@ -175,7 +208,7 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
       title: `Bring ${plan.services.length} container${plan.services.length === 1 ? '' : 's'} into ${plan.project.name}${plan.server && plan.server.id !== 'local' ? ` on ${plan.server.name}` : ''}?`,
       body: (
         <>
-          The old containers are stopped (not removed) while Servify takes over their volumes and ports, so they are offline for a moment{backup ? ' — and during the volume backup' : ''}. If anything fails, everything is put back and the old containers start again.
+          The old containers are stopped (not removed) while Servify takes over their volumes and ports, so they are offline for a moment{backup ? ' — and during the volume backup' : ''}{plan.copy ? ` and while ${plan.copy.folders === 1 ? 'the host folder is' : `${plan.copy.folders} host folders are`} copied (${plan.copy.bytes === null ? 'size unknown' : formatBytes(plan.copy.bytes)})` : ''}. If anything fails, everything is put back and the old containers start again.
         </>
       ),
       confirm: 'Bring them in',
@@ -183,7 +216,8 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
     if (!ok) return;
     setBusy(true);
     try {
-      const r = await api.post<Run>('/migrate', { containers: plan.services.map((s) => s.containerId), ...(plan.server && plan.server.id !== 'local' ? { server: plan.server.id } : {}), ...(plan.project.isNew ? { name: plan.project.name } : { project: plan.project.id }), skipBackup: !backup });
+      const chosen = Object.fromEntries((plan.folders ?? []).filter((f) => f.choice).map((f) => [f.key, f.choice!]));
+      const r = await api.post<Run>('/migrate', { containers: plan.services.map((s) => s.containerId), ...(plan.server && plan.server.id !== 'local' ? { server: plan.server.id } : {}), ...(plan.project.isNew ? { name: plan.project.name } : { project: plan.project.id }), skipBackup: !backup, folders: chosen });
       setRunId(r.id);
       setStage('run');
     } catch (e) {
@@ -199,7 +233,7 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
         <div>
           <h2 className="h2">Bring in existing containers</h2>
           <p className="muted" style={{ margin: '4px 0 0' }}>
-            Move containers that run outside Servify (an old <code className="inline-code">docker compose</code> or <code className="inline-code">docker run</code>) into a project — same image, same ports, same data, nothing copied.
+            Move containers that run outside Servify (an old <code className="inline-code">docker compose</code> or <code className="inline-code">docker run</code>) into a project — same image, same ports, same data. Volumes are taken over in place; host folders stay in place or are copied into new volumes, your choice.
           </p>
         </div>
 
@@ -300,14 +334,14 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
               <Button variant="ghost" onClick={onClose}>
                 Cancel
               </Button>
-              <Button variant="primary" icon="eye" loading={busy} disabled={!picked.size} onClick={() => void review()}>
+              <Button variant="primary" icon="eye" loading={busy} disabled={!picked.size} onClick={() => void review({})}>
                 Review the plan{picked.size ? ` (${picked.size})` : ''}
               </Button>
             </div>
           </>
         )}
 
-        {stage === 'plan' && plan && <PlanView plan={plan} />}
+        {stage === 'plan' && plan && <PlanView plan={plan} busy={busy} onChoose={(key, choice) => void review({ ...folders, [key]: choice })} />}
         {stage === 'plan' && plan && (
           <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
             <Button variant="ghost" icon="chevronLeft" onClick={() => setStage('list')}>
@@ -325,9 +359,10 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
   );
 }
 
-function PlanView({ plan }: { plan: Plan }) {
+function PlanView({ plan, busy, onChoose }: { plan: Plan; busy: boolean; onChoose: (key: string, choice: FolderChoice) => void }) {
   const blocks = plan.warnings.filter((w) => w.level === 'block');
-  const warns = plan.warnings.filter((w) => w.level === 'warn');
+  // The per-folder copy notes are shown with the folders themselves.
+  const warns = plan.warnings.filter((w) => w.level === 'warn' && !(w.setting === 'folders' && /is copied into the new volume/.test(w.message)));
   return (
     <div className="bringin-plan rise-in">
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -404,6 +439,12 @@ function PlanView({ plan }: { plan: Plan }) {
                             <Icon name="folder" size={12} /> host folder <span className="mono">{m.hostPath}</span> at <span className="mono">{m.mountPath}</span>
                             {m.readOnly ? ' (read-only)' : ''}
                           </>
+                        ) : m.kind === 'copy' ? (
+                          <>
+                            <Icon name="database" size={12} /> {m.sharedFrom ? `shares ${m.sharedFrom}'s copy of` : 'copies'} <span className="mono">{m.hostPath}</span> into <b>{m.name}</b> at <span className="mono">{m.mountPath}</span>
+                            {m.readOnly ? ' (read-only)' : ''}
+                            {m.sizeBytes !== null && !m.sharedFrom ? <span className="faint"> · {formatBytes(m.sizeBytes)}</span> : null}
+                          </>
                         ) : (
                           <span className="faint">
                             {m.what} at {m.mountPath} — not kept
@@ -440,6 +481,7 @@ function PlanView({ plan }: { plan: Plan }) {
           </div>
         ))}
       </div>
+      {(plan.folders?.length ?? 0) > 0 && <FoldersView plan={plan} busy={busy} onChoose={onChoose} />}
       {warns.length > 0 && (
         <ul className="compose-warnings">
           {warns.map((w, i) => (
@@ -458,6 +500,55 @@ function PlanView({ plan }: { plan: Plan }) {
         </ol>
         {plan.backups.where && <div className="faint" style={{ fontSize: 12 }}>Backups go to {plan.backups.destination}{plan.backups.from ? ` (streamed from ${plan.backups.from})` : ''}: <span className="mono">{plan.backups.where}</span> (listed in each service’s Backups tab).</div>}
       </div>
+    </div>
+  );
+}
+
+/** The bind-mounted host folders: keep each in place, or copy it into a new volume (with its size and the free space). */
+function FoldersView({ plan, busy, onChoose }: { plan: Plan; busy: boolean; onChoose: (key: string, choice: FolderChoice) => void }) {
+  const where = plan.server && plan.server.id !== 'local' ? plan.server.name : 'this machine';
+  const copy = plan.copy;
+  return (
+    <div className="bringin-folders">
+      <div className="label">Host folders</div>
+      {plan.folders!.map((f) => (
+        <div className="bringin-folder" key={f.key}>
+          <div className="truncate" style={{ fontSize: 13 }}>
+            <Icon name="folder" size={12} /> <span className="mono">{f.hostPath}</span> <span className="faint">→ {f.service} at</span> <span className="mono">{f.mountPath}</span>
+            {f.readOnly ? <span className="faint"> (read-only)</span> : null}
+          </div>
+          <div className="bringin-folder-choices">
+            <button type="button" className={`vol-choice ${f.choice === 'keep' ? 'on' : ''}`} disabled={busy || (!f.keep.allowed && f.choice !== 'keep')} aria-pressed={f.choice === 'keep'} onClick={() => f.choice !== 'keep' && onChoose(f.key, 'keep')}>
+              <Icon name="folder" size={13} />
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div>Keep the folder in place</div>
+                <div className="faint">{f.keep.allowed ? `the service uses ${f.hostPath} on ${where}, as before` : `not possible: ${f.keep.reason}`}</div>
+              </div>
+            </button>
+            <button type="button" className={`vol-choice ${f.choice === 'copy' ? 'on' : ''}`} disabled={busy || (!f.copy.allowed && f.choice !== 'copy')} aria-pressed={f.choice === 'copy'} onClick={() => f.choice !== 'copy' && onChoose(f.key, 'copy')}>
+              <Icon name="database" size={13} />
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div>Copy into a volume</div>
+                <div className="faint">
+                  {!f.copy.allowed
+                    ? `not possible: ${f.copy.reason}`
+                    : f.choice !== 'copy'
+                      ? `a new Servify volume on ${where}, filled while the container is stopped`
+                      : f.sharedFrom
+                        ? `shares ${f.sharedFrom}'s copy (${f.volumeName})`
+                        : `new volume ${f.volumeName}: ${f.sizeBytes === null ? 'size unknown' : formatBytes(f.sizeBytes)}${f.files !== null ? `, ${f.files.toLocaleString()} files and folders` : ''}${f.freeBytes !== null ? ` · ${formatBytes(f.freeBytes)} free on the Docker disk` : ''}`}
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+      ))}
+      {copy && (
+        <div className="faint" style={{ fontSize: 12 }}>
+          Copies are taken while the containers are stopped ({copy.bytes !== null ? `${formatBytes(copy.bytes)} in all` : 'size unknown'}
+          {copy.freeBytes !== null ? `, ${formatBytes(copy.freeBytes)} free${copy.reserveBytes ? `, ${formatBytes(copy.reserveBytes)} kept in reserve` : ''}` : ''}), so they add to the downtime. From then on the service uses the volume: other programs on {where} that use the old folder won’t see its changes. The original folder is left untouched — it is the way back, so the copies aren’t backed up separately — and you can delete it yourself once you are happy.
+        </div>
+      )}
     </div>
   );
 }
@@ -538,11 +629,29 @@ function RunView({ runId, onClose, onBack }: { runId: string; onClose: () => voi
           </li>
         ))}
       </ol>
+      {(run.copies?.length ?? 0) > 0 && (
+        <ul className="bringin-copies">
+          {run.copies!.map((c) => (
+            <li key={c.key} data-status={c.status}>
+              <Icon name={c.status === 'done' ? 'check' : c.status === 'deleted' ? 'trash' : c.status === 'pending' ? 'dot' : 'refresh'} size={12} className={['creating', 'copying', 'verifying'].includes(c.status) && live(run) ? 'spin' : ''} />
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div className="truncate">
+                  <span className="mono">{c.hostPath}</span> → <b>{c.name}</b> <span className="faint">({c.service} at {c.mountPath})</span>
+                </div>
+                <div className="faint">
+                  {c.status === 'deleted' ? 'copy deleted — the folder is untouched' : c.status === 'pending' ? (c.sharedFrom ? `shares ${c.sharedFrom}'s copy` : 'waiting') : (c.detail ?? c.status)}
+                  {c.status === 'copying' && c.copiedBytes !== null && c.sizeBytes ? ` (${Math.min(100, Math.round((c.copiedBytes / c.sizeBytes) * 100))}%)` : ''}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       {run.error && (
         <div className="bringin-blocks">
           <b>{run.status === 'running' ? 'Problem' : 'It didn’t work'}</b>
           <div>{run.error}</div>
-          {run.status === 'rolled-back' && <div className="faint">Nothing was lost: the new services were removed, the volumes released, and the old containers run again as before.</div>}
+          {run.status === 'rolled-back' && <div className="faint">Nothing was lost: the new services were removed, the volumes released{run.copies?.length ? ', the copied volumes deleted (the original folders were never touched)' : ''}, and the old containers run again as before.</div>}
           {run.rollbackProblems.length > 0 && (
             <div>
               {run.resumeWhenOnline ? 'Waiting for the server:' : 'Check these by hand:'} <ul>{run.rollbackProblems.map((p, i) => <li key={i}>{p}</li>)}</ul>
@@ -571,7 +680,7 @@ function RunView({ runId, onClose, onBack }: { runId: string; onClose: () => voi
           {left.length > 0 ? (
             <div className="bringin-old">
               <div>
-                The old containers ({left.map((c) => c.name).join(', ')}) are stopped with restart policy “no”. Once you are happy, remove them — their volumes stay. Until then, don’t start them or run <code className="inline-code">docker compose up</code> there: they would use the same data as Servify.
+                The old containers ({left.map((c) => c.name).join(', ')}) are stopped with restart policy “no”. Once you are happy, remove them — their volumes stay{run.copies?.some((c) => c.status === 'done' && !c.sharedFrom) ? `, and so do the original host folders (${[...new Set(run.copies.filter((c) => !c.sharedFrom).map((c) => c.hostPath))].join(', ')}): Servify uses its copies now, so delete those folders yourself when you no longer need them` : ''}. Until then, don’t start them or run <code className="inline-code">docker compose up</code> there: they would use the same data as Servify.
               </div>
               <Button variant="danger" icon="trash" loading={removing} onClick={() => void removeOld()}>
                 Remove the old containers
