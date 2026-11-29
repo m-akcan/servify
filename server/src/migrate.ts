@@ -1713,6 +1713,7 @@ export function startMigrations() {
           active = null;
         }
       }
+      if (active && interrupted.has(active)) active = null; // none of them needed anything after all
     })();
   }, 4000).unref?.();
   // A rollback that stopped because its server was offline finishes once the server is back.
