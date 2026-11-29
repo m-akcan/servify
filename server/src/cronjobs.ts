@@ -128,6 +128,8 @@ export async function runJob(svc: Service, trigger: JobRun['trigger'], actor: Ac
       if (dep.config.entrypoint?.length) spec.Entrypoint = dep.config.entrypoint;
       if (dep.config.cmd?.length) spec.Cmd = dep.config.cmd;
     }
+    if (dep.config.user) spec.User = dep.config.user;
+    if (dep.config.workdir) spec.WorkingDir = dep.config.workdir;
     cid = await docker.createContainer(`svf-job-${svc.slug}-${run.id.slice(-6)}`, spec);
     await docker.startContainer(cid);
     const startedCid = cid;

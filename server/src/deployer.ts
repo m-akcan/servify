@@ -283,6 +283,8 @@ export function queueDeployment(
           preDeployCommand: svc.preDeployCommand ?? null,
           cmd: svc.cmd ?? null,
           entrypoint: svc.entrypoint ?? null,
+          ...(svc.user ? { user: svc.user } : {}),
+          ...(svc.workdir ? { workdir: svc.workdir } : {}),
           volumes: structuredClone(svc.volumes),
           ports: structuredClone(svc.ports ?? []),
           resources: { ...svc.resources },

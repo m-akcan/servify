@@ -55,6 +55,7 @@ import { replicasOf } from './engine.ts';
 import * as settings from './settings.ts';
 import * as updater from './updater.ts';
 import * as relocate from './relocate.ts';
+import * as migrate from './migrate.ts';
 import { testChannel, recentDeliveries } from './notify.ts';
 import { channelHealth, isFailing as isChannelFailing } from './notifyhealth.ts';
 import { recentHookDeliveries, deployHookToken } from './hooks.ts';
@@ -622,6 +623,13 @@ api.post('/reclaim/delete', async (c) => {
   const body = await jsonBody<{ keys: string[]; skipSafetyBackup?: boolean }>(c);
   return c.json(await reclaimItems(actor(c), body.keys, { skipSafetyBackup: body.skipSafetyBackup === true }));
 });
+// Bring existing Docker containers into Servify (migrate.ts): list and plan are read-only; migrating is the owner's.
+api.get('/migrate/containers', async (c) => c.json(await migrate.listOutsideContainers({ size: c.req.query('size') === '1' })));
+api.post('/migrate/plan', async (c) => c.json(await migrate.planMigration(await jsonBody(c), { reveal: actor(c).type === 'user' })));
+api.post('/migrate', async (c) => c.json(await migrate.startMigration(actor(c), await jsonBody(c)), 202));
+api.get('/migrate/runs', (c) => c.json(migrate.listMigrations()));
+api.get('/migrate/runs/:id', (c) => c.json(migrate.getMigration(c.req.param('id'))));
+api.post('/migrate/runs/:id/remove-old', async (c) => c.json(await migrate.removeOldContainers(actor(c), c.req.param('id'))));
 api.post('/projects/:id/volumes/adopt', async (c) => {
   ops.requireOwner(actor(c), 'Taking over an existing Docker volume');
   return c.json(await adoptVolume(actor(c), ops.getProjectOrThrow(c.req.param('id')).id, await jsonBody(c)), 201);

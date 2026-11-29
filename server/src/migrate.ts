@@ -1,0 +1,1113 @@
+/**
+ * Bring existing Docker containers into Servify: containers on this machine that Servify doesn't manage (started with
+ * `docker compose` or `docker run`).
+ *
+ *  • Discovery: every outside container, grouped by Compose project (or standalone), from `docker inspect`.
+ *  • Plan (dry run): the service Servify would create for each container, with what differs and what blocks it.
+ *    Only what a container changed from its image is carried (variables, command, user, folder), so a later image
+ *    update doesn't inherit a stale PATH or PG_VERSION.
+ *  • Migrate (owner only, in the background): pin the exact running image under a local tag (never pulled), stop the
+ *    old containers (restart policy → no, remembered), create the services, take the volumes over in place, back the
+ *    data up (after the stop: a stopped database's files are consistent), start in dependency order and wait until
+ *    healthy. Any failure rolls back: the new services go (data untouched), the volumes are released, the old
+ *    containers get their restart policy back and start again. A Servify restart in the middle rolls back too, or —
+ *    past the commit point — finishes the check.
+ *  • The old containers stay stopped until "Remove the old containers" deletes them (never their volumes).
+ *
+ * The operation record holds no variable values (the kv table isn't sealed): resuming re-inspects the containers.
+ */
+import { kv, projects as projectsTable, services as servicesTable, volumesTable, deployments as deploymentsTable } from './db.ts';
+import { dockerFor, LOCAL } from './nodes.ts';
+import { INSTANCE_ID, LABEL, replicasOf } from './engine.ts';
+import { recordActivity, type Actor } from './events.ts';
+import { HttpError, id, sleep, slugify } from './util.ts';
+import { config } from './config.ts';
+import { TCP_PORTS } from './compose.ts';
+import { checkHostPath, adoptVolume, shareVolume, deleteVolume } from './volumes.ts';
+import { iconForImage } from './icons.ts';
+import { ensureSafetyBackup } from './backups.ts';
+import { destinationById } from './settings.ts';
+import type { PublishedPort, Volume } from './types.ts';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+
+const SECRET_RE = /SECRET|PASSWORD|PASSWD|TOKEN|KEY|PASS$|CREDENTIAL|PRIVATE|AUTH/i;
+const ALIAS_RE = /^[a-z0-9]([a-z0-9_.-]*[a-z0-9])?$/;
+/** How long a migrated service may take to answer its first health check (databases replay their logs). */
+const GRACE_SEC = Number(process.env.SERVIFY_MIGRATE_GRACE_SECONDS ?? 180);
+const KV_KEY = 'container_migrations';
+
+// ───────────────────────────── discovery ─────────────────────────────
+
+export type FoundMount = { type: string; name: string | null; source: string | null; destination: string; readOnly: boolean; driver: string | null; anonymous: boolean };
+export type FoundContainer = {
+  id: string;
+  name: string;
+  image: { ref: string; id: string; tagCurrent: boolean | null };
+  state: string;
+  status: string;
+  createdAt: number;
+  startedAt: number | null;
+  ports: { container: number; host: number | null; protocol: string; hostIp: string | null }[];
+  mounts: FoundMount[];
+  networks: { name: string; aliases: string[] }[];
+  restartPolicy: string;
+  healthcheck: { test: string; status: string | null } | null;
+  sizeBytes: number | null;
+  compose: { project: string; service: string; workingDir: string | null; configFiles: string[] } | null;
+  /** Part of an earlier or running "bring in" (its old container, kept stopped). */
+  migration: { id: string; status: string; projectName: string } | null;
+};
+export type ContainerGroup = { id: string; kind: 'compose' | 'standalone'; name: string; workingDir: string | null; configFiles: string[]; containers: FoundContainer[] };
+
+const nameOf = (info: any) => String(info?.Name ?? '').replace(/^\//, '');
+const parseEnv = (list: string[] | null | undefined) => {
+  const out: Record<string, string> = {};
+  for (const s of list ?? []) {
+    const i = s.indexOf('=');
+    if (i > 0) out[s.slice(0, i)] = s.slice(i + 1);
+  }
+  return out;
+};
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const healthText = (h: any) => (Array.isArray(h?.Test) ? h.Test.filter((x: string) => x !== 'CMD' && x !== 'CMD-SHELL').join(' ') : '');
+
+/** Servify's own containers (this instance, other instances, helpers) and Servify itself are never offered. */
+function isServifys(c: { Id: string; Names?: string[]; Labels?: Record<string, string> | null }) {
+  if (Object.keys(c.Labels ?? {}).some((k) => k.startsWith('servify.'))) return true;
+  if ((c.Names ?? []).some((n) => /^\/?svf-/.test(n))) return true;
+  if (config.inContainer) {
+    const self = process.env.HOSTNAME || hostname();
+    if (self && c.Id.startsWith(self)) return true;
+  }
+  return false;
+}
+
+async function inspectAll(ids: string[]) {
+  const d = dockerFor(LOCAL);
+  const infos = await Promise.all(ids.map((cid) => d.inspectContainer(cid).catch(() => null)));
+  const imgIds = [...new Set(infos.filter(Boolean).map((i: any) => i.Image as string))];
+  const images = new Map<string, any>();
+  await Promise.all(imgIds.map(async (iid) => images.set(iid, await d.inspectImage(iid).catch(() => null))));
+  return { infos: infos.filter(Boolean) as any[], images };
+}
+
+function migrationOf(cid: string, except?: string) {
+  const m = loadAll().find((r) => r.id !== except && r.containers.some((c) => c.id === cid && !c.removed) && (r.status === 'running' || r.status === 'rolling-back' || r.status === 'done'));
+  return m ? { id: m.id, status: m.status, projectName: m.projectName } : null;
+}
+
+async function describe(info: any, image: any, size: { SizeRw?: number; SizeRootFs?: number } | null): Promise<FoundContainer> {
+  const d = dockerFor(LOCAL);
+  const labels = info.Config?.Labels ?? {};
+  const ref = String(info.Config?.Image ?? '');
+  let tagCurrent: boolean | null = null;
+  if (ref && !ref.startsWith('sha256:')) tagCurrent = ((await d.inspectImage(ref).catch(() => null))?.Id ?? null) === info.Image;
+  const bindings = (info.HostConfig?.PortBindings ?? {}) as Record<string, { HostIp?: string; HostPort?: string }[] | null>;
+  const ports: FoundContainer['ports'] = [];
+  for (const [key, list] of Object.entries(bindings)) {
+    const [p, proto = 'tcp'] = key.split('/');
+    for (const b of list ?? []) ports.push({ container: Number(p), host: b.HostPort ? Number(b.HostPort) : null, protocol: proto, hostIp: b.HostIp || null });
+  }
+  const tmpfs = Object.keys(info.HostConfig?.Tmpfs ?? {}).map((dest) => ({ type: 'tmpfs', name: null, source: null, destination: dest, readOnly: false, driver: null, anonymous: false }));
+  const mounts: FoundMount[] = [
+    ...((info.Mounts ?? []) as any[]).map((m) => ({
+      type: String(m.Type),
+      name: m.Name ?? null,
+      source: m.Type === 'bind' ? (m.Source ?? null) : null,
+      destination: String(m.Destination),
+      readOnly: m.RW === false,
+      driver: m.Driver ?? null,
+      anonymous: m.Type === 'volume' && /^[0-9a-f]{64}$/.test(m.Name ?? ''),
+    })),
+    ...tmpfs.filter((t) => !(info.Mounts ?? []).some((m: any) => m.Destination === t.destination)),
+  ];
+  const networks = Object.entries((info.NetworkSettings?.Networks ?? {}) as Record<string, any>).map(([name, n]) => ({ name, aliases: ((n?.Aliases ?? []) as string[]).filter((a) => !info.Id.startsWith(a)) }));
+  const hc = info.Config?.Healthcheck;
+  const project = labels['com.docker.compose.project'];
+  return {
+    id: info.Id,
+    name: nameOf(info),
+    image: { ref: ref || info.Image, id: info.Image, tagCurrent },
+    state: info.State?.Status ?? 'unknown',
+    status: info.State?.Running ? `running since ${info.State.StartedAt}` : `${info.State?.Status ?? 'unknown'}${info.State?.ExitCode ? ` (exit ${info.State.ExitCode})` : ''}`,
+    createdAt: Date.parse(info.Created) || 0,
+    startedAt: info.State?.Running ? Date.parse(info.State.StartedAt) || null : null,
+    ports,
+    mounts,
+    networks,
+    restartPolicy: info.HostConfig?.RestartPolicy?.Name || 'no',
+    healthcheck: hc?.Test?.length && hc.Test[0] !== 'NONE' ? { test: healthText(hc), status: info.State?.Health?.Status ?? null } : null,
+    sizeBytes: size ? (size.SizeRootFs ?? size.SizeRw ?? null) : (image?.Size ?? null),
+    compose: project
+      ? { project, service: labels['com.docker.compose.service'] ?? nameOf(info), workingDir: labels['com.docker.compose.project.working_dir'] ?? null, configFiles: String(labels['com.docker.compose.project.config_files'] ?? '').split(',').filter(Boolean) }
+      : null,
+    migration: migrationOf(info.Id),
+  };
+}
+
+/** Containers on this machine that Servify doesn't manage, grouped by Compose project. `size` asks Docker for disk sizes (slow). */
+export async function listOutsideContainers(opts: { size?: boolean } = {}): Promise<{ groups: ContainerGroup[]; count: number }> {
+  const d = dockerFor(LOCAL);
+  const list = (opts.size ? await d.listContainersWithSize() : await d.listContainers([], true)).filter((c) => !isServifys(c));
+  const { infos, images } = await inspectAll(list.map((c) => c.Id));
+  const found = await Promise.all(infos.filter((i) => !isServifys({ Id: i.Id, Names: [i.Name], Labels: i.Config?.Labels })).map((i) => describe(i, images.get(i.Image), opts.size ? ((list.find((c) => c.Id === i.Id) as any) ?? null) : null)));
+  const groups = new Map<string, ContainerGroup>();
+  for (const c of found.sort((a, b) => a.name.localeCompare(b.name))) {
+    const key = c.compose ? `compose:${c.compose.project}` : 'standalone';
+    let g = groups.get(key);
+    if (!g) {
+      g = c.compose ? { id: key, kind: 'compose', name: c.compose.project, workingDir: c.compose.workingDir, configFiles: c.compose.configFiles, containers: [] } : { id: key, kind: 'standalone', name: 'Standalone containers', workingDir: null, configFiles: [], containers: [] };
+      groups.set(key, g);
+    }
+    g.containers.push(c);
+  }
+  const out = [...groups.values()].sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'compose' ? -1 : 1));
+  return { groups: out, count: found.length };
+}
+
+// ───────────────────────────── plan ─────────────────────────────
+
+export type PlanWarning = { container: string; service: string; level: 'warn' | 'block'; setting: string; message: string };
+export type PlannedMount =
+  | { kind: 'volume'; dockerName: string; name: string; mountPath: string; readOnly: boolean; anonymous: boolean; sizeBytes: number | null; sharedFrom: string | null }
+  | { kind: 'host'; hostPath: string; mountPath: string; readOnly: boolean }
+  | { kind: 'dropped'; what: string; mountPath: string };
+export type PlannedService = {
+  containerId: string;
+  container: string;
+  name: string;
+  slug: string;
+  running: boolean;
+  image: { ref: string; id: string; tagCurrent: boolean | null; pin: string };
+  icon: string;
+  entrypoint: string[] | null;
+  cmd: string[] | null;
+  user: string | null;
+  workdir: string | null;
+  env: { key: string; secret: boolean }[];
+  protocol: 'http' | 'tcp' | 'none';
+  port: number | null;
+  ports: PublishedPort[];
+  health: string;
+  dockerHealth: string | null;
+  mounts: PlannedMount[];
+  aliases: string[];
+  dependsOn: string[];
+  resources: { cpus: number | null; memoryMb: number | null };
+  restartPolicy: { Name: string; MaximumRetryCount?: number };
+  stopTimeout: number;
+  order: number;
+  backup: boolean;
+};
+export type MigrationPlan = {
+  project: { id: string | null; name: string; slug: string; isNew: boolean };
+  group: { kind: 'compose' | 'standalone'; name: string; workingDir: string | null; configFiles: string[] } | null;
+  services: PlannedService[];
+  warnings: PlanWarning[];
+  blocked: boolean;
+  backups: { destination: string; where: string | null };
+  steps: string[];
+};
+/** In memory only: variable values for creating the services (never stored in the operation record). */
+type PlanSecrets = Map<string, Record<string, string>>;
+
+export type PlanInput = { group?: string; containers?: string[]; project?: string; name?: string; skipBackup?: string[] | boolean };
+
+/** Hide values after secret-looking flags in a command shown to tokens: `--password=x`, `--requirepass x`, `KEY=x`. */
+export function redactArgv(argv: string[] | null): string[] | null {
+  if (!argv) return argv;
+  const out: string[] = [];
+  let hideNext = false;
+  for (const a of argv) {
+    if (hideNext) {
+      out.push('••••');
+      hideNext = false;
+      continue;
+    }
+    const m = a.match(/^(-{1,2}[A-Za-z0-9_.-]+|[A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (m && SECRET_RE.test(m[1])) out.push(`${m[1]}=••••`);
+    else {
+      out.push(a);
+      if (/^-{1,2}[A-Za-z0-9_.-]+$/.test(a) && SECRET_RE.test(a)) hideNext = true;
+    }
+  }
+  return out;
+}
+
+function parseDependsOn(labels: Record<string, string>): string[] {
+  const raw = labels['com.docker.compose.depends_on'] ?? '';
+  return raw.split(',').map((s) => s.split(':')[0].trim()).filter(Boolean);
+}
+
+function resolveTarget(input: PlanInput, fallback: string): MigrationPlan['project'] {
+  if (input.project) {
+    const p = projectsTable.get(input.project) ?? projectsTable.all().find((x) => x.slug === input.project || x.name === input.project);
+    if (!p) throw new HttpError(404, `project not found: ${input.project}`);
+    return { id: p.id, name: p.name, slug: p.slug, isNew: false };
+  }
+  const name = (input.name?.trim() || fallback).slice(0, 48);
+  let slug = slugify(name);
+  for (let i = 2; projectsTable.all().some((p) => p.slug === slug); i++) slug = `${slugify(name)}-${i}`;
+  return { id: null, name, slug, isNew: true };
+}
+
+async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = {}): Promise<{ plan: MigrationPlan; env: PlanSecrets }> {
+  const d = dockerFor(LOCAL);
+  const all = (await d.listContainers([], true)).filter((c) => !isServifys(c));
+  let ids: string[];
+  if (input.group) {
+    if (input.group === 'standalone') throw new HttpError(400, 'pick the standalone containers one by one (containers: [names or ids])');
+    const project = input.group.replace(/^compose:/, '');
+    ids = all.filter((c) => c.Labels?.['com.docker.compose.project'] === project).map((c) => c.Id);
+    if (!ids.length) throw new HttpError(404, `no containers of the Compose project ${project} outside Servify`);
+  } else {
+    if (!input.containers?.length) throw new HttpError(400, 'which containers? Give a group ("compose:<project>") or containers (names or ids)');
+    ids = input.containers.map((ref) => {
+      const r = String(ref).replace(/^\//, '');
+      const hit = all.find((c) => c.Id === r || (r.length >= 12 && c.Id.startsWith(r)) || (c.Names ?? []).some((n) => n.replace(/^\//, '') === r));
+      if (!hit) throw new HttpError(404, `no container outside Servify called ${r}`);
+      return hit.Id;
+    });
+    ids = [...new Set(ids)];
+  }
+  const { infos, images } = await inspectAll(ids);
+  if (infos.length !== ids.length) throw new HttpError(409, 'a container disappeared while it was being read — try again');
+  const composeProject = infos[0].Config?.Labels?.['com.docker.compose.project'];
+  const oneGroup = composeProject && infos.every((i) => i.Config?.Labels?.['com.docker.compose.project'] === composeProject);
+  const labels0 = infos[0].Config?.Labels ?? {};
+  const group: MigrationPlan['group'] = oneGroup
+    ? { kind: 'compose', name: composeProject, workingDir: labels0['com.docker.compose.project.working_dir'] ?? null, configFiles: String(labels0['com.docker.compose.project.config_files'] ?? '').split(',').filter(Boolean) }
+    : infos.some((i) => i.Config?.Labels?.['com.docker.compose.project'])
+      ? null
+      : { kind: 'standalone', name: 'standalone', workingDir: null, configFiles: [] };
+  const project = resolveTarget(input, oneGroup ? composeProject : nameOf(infos[0]));
+  const existing = project.id ? servicesTable.all('WHERE project_id = ?', project.id) : [];
+  const warnings: PlanWarning[] = [];
+  const envs: PlanSecrets = new Map();
+  const volumeSizes = await d.volumeUsage().catch(() => new Map<string, number>());
+  const selected = new Set(ids);
+  const usedSlugs = new Set(existing.map((s) => s.slug));
+  const volumeOwner = new Map<string, string>(); // docker volume → slug of the service that owns it here
+  const networkCache = new Map<string, any>();
+  const otherPorts = servicesTable.all().filter((s) => !s.nodeId || s.nodeId === LOCAL).flatMap((s) => (s.ports ?? []).map((p) => ({ ...p, svc: s.name })));
+  const own = [config.port, config.proxyPort, config.httpsPort, config.agentPort];
+  const services: PlannedService[] = [];
+
+  for (const info of infos) {
+    const labels: Record<string, string> = info.Config?.Labels ?? {};
+    const img = images.get(info.Image)?.Config ?? {};
+    const cname = nameOf(info);
+    const svcName = labels['com.docker.compose.service'] ?? cname;
+    let slug = slugify(svcName);
+    const clash = existing.find((s) => s.slug === slug);
+    const w = (level: PlanWarning['level'], setting: string, message: string) => warnings.push({ container: cname, service: slug, level, setting, message });
+    if (clash) w('block', 'name', `the project already has a service called ${slug} — other containers reach this one by that name, so it can't be renamed here. Bring it into a new project instead.`);
+    for (let i = 2; usedSlugs.has(slug) && !clash; i++) slug = `${slugify(svcName)}-${i}`;
+    usedSlugs.add(slug);
+
+    const hc = info.HostConfig ?? {};
+    const state = info.State?.Status ?? 'unknown';
+    const running = !!info.State?.Running;
+    // ── refusals: settings that would pass the health check while broken, or leave no way back
+    if (hc.AutoRemove) w('block', 'auto-remove', 'started with --rm: stopping it deletes it, so there would be no way back if something fails. Recreate it without --rm first.');
+    if (state === 'paused') w('block', 'state', 'it is paused — unpause it (docker unpause) or stop it first.');
+    const migratedBy = migrationOf(info.Id, opts.exceptMigration);
+    if (migratedBy) w('block', 'already', `already brought into Servify (project ${migratedBy.projectName}) — this is the old container, kept stopped. Remove it from that operation instead.`);
+    const netMode = String(hc.NetworkMode ?? 'default');
+    if (netMode === 'host') w('block', 'network_mode', 'uses the host network (network_mode: host): in Servify it would run on a private network and nothing it listens on would be reachable. Publish its ports explicitly (ports: in compose) first, or keep it outside Servify.');
+    else if (netMode.startsWith('container:') || netMode.startsWith('service:')) w('block', 'network_mode', `shares another container's network (${netMode}, e.g. a VPN sidecar) — Servify can't do that; keep it outside Servify.`);
+    else if (netMode === 'none') w('warn', 'network_mode', 'had no network at all (network_mode: none); in Servify it joins the project network.');
+    if (state === 'restarting') w('warn', 'state', 'it keeps restarting right now — it will most likely fail the health check in Servify too, and everything rolls back.');
+    if (state === 'dead') w('block', 'state', 'Docker marks it dead — remove it instead.');
+
+    // ── image pin
+    const ref = String(info.Config?.Image ?? info.Image);
+    let tagCurrent: boolean | null = null;
+    if (!ref.startsWith('sha256:')) tagCurrent = ((await d.inspectImage(ref).catch(() => null))?.Id ?? null) === info.Image;
+    const pin = `servify-migrate/${`${project.slug}-${slug}`.replace(/[^a-z0-9._-]/g, '-').slice(0, 100)}:pre-migration`;
+    if (tagCurrent === false) w('warn', 'image', `${ref} now points to a newer image than the one it runs — Servify pins the exact image it runs (no upgrade).`);
+
+    // ── what differs from the image
+    const cEnv = parseEnv(info.Config?.Env);
+    const iEnv = parseEnv(img.Env);
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(cEnv)) if (iEnv[k] !== v) env[k] = v;
+    for (const k of Object.keys(iEnv)) if (!(k in cEnv)) w('warn', 'environment', `${k} from the image was removed in the container — Servify can't remove an image variable; it will be set again.`);
+    if (!('PORT' in cEnv)) {
+      /* noted below once the port is known */
+    }
+    envs.set(info.Id, env);
+    let entrypoint: string[] | null = null;
+    let cmd: string[] | null = null;
+    if (!same(info.Config?.Entrypoint, img.Entrypoint)) {
+      if (info.Config?.Entrypoint?.length) {
+        entrypoint = info.Config.Entrypoint;
+        cmd = info.Config?.Cmd?.length ? info.Config.Cmd : null;
+      } else w('warn', 'entrypoint', `the image's entrypoint (${(img.Entrypoint ?? []).join(' ')}) was cleared — Servify can't clear it; the container would start with it again.`);
+    } else if (!same(info.Config?.Cmd, img.Cmd)) {
+      if (info.Config?.Cmd?.length) cmd = info.Config.Cmd;
+      else w('warn', 'command', "the image's command was cleared — Servify can't clear it.");
+    }
+    let user: string | null = null;
+    if ((info.Config?.User ?? '') !== (img.User ?? '')) {
+      if (info.Config?.User) user = info.Config.User;
+      else w('warn', 'user', `the image's user (${img.User}) was overridden with root — Servify runs it as the image's user.`);
+    }
+    let workdir: string | null = null;
+    if ((info.Config?.WorkingDir ?? '') !== (img.WorkingDir ?? '') && info.Config?.WorkingDir) workdir = info.Config.WorkingDir;
+
+    // ── ports
+    const ports: PublishedPort[] = [];
+    for (const [key, list] of Object.entries((hc.PortBindings ?? {}) as Record<string, { HostIp?: string; HostPort?: string }[] | null>)) {
+      const [p, proto = 'tcp'] = key.split('/');
+      for (const b of list ?? []) {
+        const container = Number(p);
+        const host = Number(b.HostPort);
+        if (!host) {
+          w('warn', 'ports', `${key} was published on a random host port — that isn't kept (it is still reachable inside the project network).`);
+          continue;
+        }
+        if (proto !== 'tcp' && proto !== 'udp') {
+          w('warn', 'ports', `${key} (${proto}) can't be published by Servify.`);
+          continue;
+        }
+        const ip = b.HostIp && b.HostIp !== '0.0.0.0' && b.HostIp !== '::' ? b.HostIp : null;
+        const dup = ports.find((x) => x.host === host && x.protocol === proto);
+        if (dup) {
+          if ((dup.hostIp ?? null) !== ip && ip) w('warn', 'ports', `${host}/${proto} was published on several addresses — Servify keeps ${dup.hostIp ?? 'every address'}.`);
+          continue;
+        }
+        ports.push({ container, host, protocol: proto as 'tcp' | 'udp', ...(ip ? { hostIp: ip } : {}) });
+        if (own.includes(host) && proto === 'tcp') w('block', 'ports', `host port ${host} is Servify's own (dashboard, router or agent port) — move Servify to other ports first (SERVIFY_PORT / SERVIFY_PROXY_PORT…).`);
+        const other = otherPorts.find((o) => o.host === host && o.protocol === proto);
+        if (other) w('block', 'ports', `host port ${host}/${proto} is already published by the Servify service ${other.svc}.`);
+      }
+    }
+    if (ports.length && !project.isNew) {
+      /* a Servify TCP proxy on the same port is caught by the update's own checks */
+    }
+    const exposed = Object.keys(info.Config?.ExposedPorts ?? {}).filter((k) => k.endsWith('/tcp')).map((k) => Number(k.split('/')[0]));
+    const port = ports.find((p) => p.protocol === 'tcp')?.container ?? (exposed.length ? exposed[0] : null);
+    const protocol: PlannedService['protocol'] = port === null ? 'none' : TCP_PORTS.has(port) ? 'tcp' : 'http';
+    const health =
+      port === null
+        ? 'running: no TCP port, so Servify waits until it has kept running for a few seconds'
+        : `accepts connections on port ${port}${ports.some((p) => p.container === port) ? '' : ' (exposed by the image, not published — if it doesn\'t listen there, the move rolls back)'}`;
+    if (protocol === 'http' && !('PORT' in cEnv) && !('PORT' in iEnv)) w('warn', 'environment', `Servify sets PORT=${port} in the container (apps that read PORT will listen there).`);
+    const dockerHealth = info.Config?.Healthcheck?.Test?.length && info.Config.Healthcheck.Test[0] !== 'NONE' ? healthText(info.Config.Healthcheck) : null;
+    if (dockerHealth && !same(info.Config?.Healthcheck, img.Healthcheck)) w('warn', 'healthcheck', `its own health check (${dockerHealth.slice(0, 80)}) isn't carried over — Servify checks that it ${port === null ? 'keeps running' : `accepts connections on ${port}`} instead.`);
+
+    // ── mounts
+    const mounts: PlannedMount[] = [];
+    for (const m of (info.Mounts ?? []) as any[]) {
+      const dest = String(m.Destination);
+      if (m.Type === 'volume') {
+        const dockerName = String(m.Name);
+        if (m.Driver && m.Driver !== 'local') {
+          w('block', 'volumes', `volume ${dockerName} uses the "${m.Driver}" driver — Servify only takes over local volumes.`);
+          continue;
+        }
+        const users = await d.containersUsingVolume(dockerName, true).catch(() => []);
+        const outside = users.filter((u) => !selected.has(u.Id));
+        if (outside.length) {
+          w('block', 'volumes', `volume ${dockerName} is also used by ${outside.map((u) => u.Names?.[0]?.replace(/^\//, '') ?? u.Id.slice(0, 12)).join(', ')}, which isn't part of this move — include ${outside.length === 1 ? 'it' : 'them'} too, or remove ${outside.length === 1 ? 'that container' : 'those containers'}.`);
+          continue;
+        }
+        if (volumesTable.all().some((v) => v.dockerName === dockerName && (!v.nodeId || v.nodeId === LOCAL))) {
+          w('block', 'volumes', `volume ${dockerName} already is a Servify volume.`);
+          continue;
+        }
+        const anonymous = /^[0-9a-f]{64}$/.test(dockerName);
+        const vName = anonymous ? `${slug}-${dest.split('/').filter(Boolean).pop() ?? 'data'}` : `${slug}-${(m.Name as string).replace(/^[^_]+_/, '')}`;
+        const sharedFrom = volumeOwner.get(dockerName) ?? null;
+        if (!sharedFrom) volumeOwner.set(dockerName, slug);
+        if (!sharedFrom && m.RW === false) w('warn', 'volumes', `volume ${dockerName} was mounted read-only at ${dest}; in Servify its owner mounts it read and write.`);
+        const size = volumeSizes.get(dockerName);
+        mounts.push({ kind: 'volume', dockerName, name: vName.replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 48), mountPath: dest, readOnly: m.RW === false, anonymous, sizeBytes: size !== undefined && size >= 0 ? size : null, sharedFrom });
+      } else if (m.Type === 'bind') {
+        const src = String(m.Source);
+        if (/docker\.sock/.test(src)) {
+          w('block', 'volumes', `it mounts the Docker socket (${src}) — Servify never gives a service control over Docker. Keep it outside Servify.`);
+          continue;
+        }
+        try {
+          const hostPath = checkHostPath(src, true);
+          mounts.push({ kind: 'host', hostPath, mountPath: dest, readOnly: m.RW === false });
+          if (m.Propagation && !/^r?private$/.test(m.Propagation)) w('warn', 'volumes', `${src}: bind propagation "${m.Propagation}" isn't kept.`);
+        } catch (e) {
+          const why = (e as Error).message;
+          const fix = /SERVIFY_HOST_MOUNTS|host folders are off/.test(why)
+            ? ` Add it (or a folder above it) to SERVIFY_HOST_MOUNTS (e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, src].join(",")}) and restart Servify, then plan again.`
+            : '';
+          w('block', 'volumes', `host folder ${src} → ${dest}: ${why}.${fix}`);
+        }
+      } else if (m.Type === 'tmpfs') {
+        mounts.push({ kind: 'dropped', what: 'tmpfs', mountPath: dest });
+        w('warn', 'tmpfs', `tmpfs at ${dest} isn't kept — the folder becomes part of the container's own files (its contents were temporary anyway).`);
+      } else {
+        w('block', 'volumes', `a ${m.Type} mount at ${dest} isn't supported.`);
+      }
+    }
+    for (const dest of Object.keys(hc.Tmpfs ?? {})) {
+      if (mounts.some((m) => m.mountPath === dest)) continue;
+      mounts.push({ kind: 'dropped', what: 'tmpfs', mountPath: dest });
+      w('warn', 'tmpfs', `tmpfs at ${dest} isn't kept (its contents were temporary anyway).`);
+    }
+
+    // ── names on the network
+    const aliases = new Set<string>();
+    const add = (a: string | undefined | null) => {
+      const x = String(a ?? '').toLowerCase();
+      if (x && x !== slug && ALIAS_RE.test(x) && !/^[0-9a-f]{12,64}$/.test(x)) aliases.add(x);
+    };
+    add(svcName);
+    add(cname);
+    for (const [net, n] of Object.entries((info.NetworkSettings?.Networks ?? {}) as Record<string, any>)) {
+      for (const a of n?.Aliases ?? []) add(a);
+      if (['bridge', 'host', 'none'].includes(net)) continue;
+      let ni = networkCache.get(net);
+      if (ni === undefined) {
+        ni = await d.inspectNetwork(net).catch(() => null);
+        networkCache.set(net, ni);
+      }
+      const others = Object.entries((ni?.Containers ?? {}) as Record<string, any>)
+        .filter(([cid]) => !selected.has(cid))
+        .map(([, c]) => String(c.Name ?? ''))
+        .filter(Boolean);
+      if (others.length) w('warn', 'networks', `it shares the network ${net} with ${others.slice(0, 4).join(', ')}${others.length > 4 ? ` and ${others.length - 4} more` : ''} — they reach it by name today and won't after the move (published ports keep working). Bring them in too, or point them at the published port.`);
+    }
+    const hostnameSet = info.Config?.Hostname && !info.Id.startsWith(info.Config.Hostname) ? String(info.Config.Hostname) : null;
+    if (hostnameSet) {
+      add(hostnameSet);
+      w('warn', 'hostname', `its own hostname was ${hostnameSet}; inside Servify it is ${slug}-0 (others still reach it as ${hostnameSet}).`);
+    }
+    const deps = new Set(parseDependsOn(labels));
+    for (const link of (hc.Links ?? []) as string[]) {
+      const [target, alias] = link.split(':');
+      const tName = target.replace(/^\//, '');
+      deps.add(tName);
+      const aliasName = alias?.split('/').pop();
+      const tInfo = infos.find((i) => nameOf(i) === tName || i.Config?.Labels?.['com.docker.compose.service'] === tName);
+      if (!tInfo) w('warn', 'links', `link to ${tName} is lost (it isn't part of this move).`);
+      else if (aliasName && aliasName !== tName) w('warn', 'links', `link alias ${aliasName} → ${tName}: ${tName} also answers to ${aliasName} in Servify.`);
+    }
+
+    // ── settings Servify doesn't carry
+    if (hc.Privileged) w('warn', 'privileged', 'runs without privileged mode in Servify — if it needs it (hardware, kernel features), it fails its start and everything rolls back.');
+    if (hc.CapAdd?.length) w('warn', 'cap_add', `extra capabilities (${hc.CapAdd.join(', ')}) aren't granted.`);
+    if (hc.CapDrop?.length) w('warn', 'cap_drop', `dropped capabilities (${hc.CapDrop.join(', ')}) aren't dropped — it gets Docker's default set.`);
+    if (hc.Devices?.length) w('warn', 'devices', `devices (${hc.Devices.map((x: any) => x.PathOnHost).join(', ')}) aren't passed through.`);
+    if (hc.DeviceRequests?.length) w('warn', 'gpus', 'GPU access (--gpus) isn\'t passed through.');
+    if (/^(host|container:)/.test(hc.PidMode ?? '')) w('warn', 'pid', `PID namespace "${hc.PidMode}" isn't shared.`);
+    if (/^(host|container:)/.test(hc.IpcMode ?? '')) w('warn', 'ipc', `IPC namespace "${hc.IpcMode}" isn't shared.`);
+    if (hc.Dns?.length || hc.DnsSearch?.length || hc.DnsOptions?.length) w('warn', 'dns', 'custom DNS servers/search domains aren\'t kept — it uses Docker\'s resolver on the project network.');
+    if (hc.ExtraHosts?.length) w('warn', 'extra_hosts', `extra /etc/hosts entries (${hc.ExtraHosts.slice(0, 3).join(', ')}) aren't kept.`);
+    if (hc.Sysctls && Object.keys(hc.Sysctls).length) w('warn', 'sysctls', `sysctls (${Object.keys(hc.Sysctls).join(', ')}) aren't set.`);
+    if (hc.Ulimits?.length) w('warn', 'ulimits', `ulimits (${hc.Ulimits.map((u: any) => u.Name).join(', ')}) aren't set — Docker's defaults apply.`);
+    if ((hc.SecurityOpt ?? []).some((s: string) => s !== 'label=disable')) w('warn', 'security_opt', `security options (${hc.SecurityOpt.join(', ')}) aren't kept.`);
+    if (hc.ReadonlyRootfs) w('warn', 'read_only', 'its root filesystem was read-only; in Servify it is writable.');
+    if (hc.LogConfig?.Type && !['json-file', 'local'].includes(hc.LogConfig.Type)) w('warn', 'logging', `logs went to the "${hc.LogConfig.Type}" driver; in Servify they are kept by Servify (and Docker's json-file).`);
+    if (hc.Runtime && hc.Runtime !== 'runc') w('warn', 'runtime', `the "${hc.Runtime}" runtime isn't kept.`);
+    if (hc.GroupAdd?.length) w('warn', 'group_add', `extra groups (${hc.GroupAdd.join(', ')}) aren't added.`);
+    if (hc.UsernsMode) w('warn', 'userns', `user namespace "${hc.UsernsMode}" isn't kept.`);
+    if (hc.PidsLimit && hc.PidsLimit > 0) w('warn', 'pids_limit', 'its process limit isn\'t kept.');
+    if (hc.CpuShares || hc.CpuQuota || hc.CpusetCpus || hc.MemoryReservation || hc.MemorySwap > 0) w('warn', 'resources', 'CPU shares/quota/pinning and memory reservations aren\'t kept (only a CPU and memory limit).');
+    if (info.Config?.StopSignal && info.Config.StopSignal !== (img.StopSignal ?? info.Config.StopSignal)) w('warn', 'stop_signal', `its stop signal ${info.Config.StopSignal} isn't kept.`);
+    if (info.Config?.Tty || info.Config?.OpenStdin) w('warn', 'tty', 'tty/stdin_open aren\'t kept.');
+    if (Object.keys(labels).some((k) => k.startsWith('traefik.') || k.startsWith('caddy'))) w('warn', 'labels', 'its reverse-proxy labels (Traefik/Caddy) aren\'t copied — a proxy that finds containers by label won\'t find it; its published port stays the same.');
+    if (hc.Init === false) {
+      /* Servify always runs an init process: harmless */
+    }
+
+    const restartPolicy = { Name: hc.RestartPolicy?.Name || 'no', ...(hc.RestartPolicy?.MaximumRetryCount ? { MaximumRetryCount: hc.RestartPolicy.MaximumRetryCount } : {}) };
+    if (!running) w('warn', 'state', 'it isn\'t running now — Servify sets it up but doesn\'t start it; deploy it when you want it.');
+    const skip = input.skipBackup === true || (Array.isArray(input.skipBackup) && (input.skipBackup.includes(slug) || input.skipBackup.includes(cname)));
+    services.push({
+      containerId: info.Id,
+      container: cname,
+      name: svcName,
+      slug,
+      running,
+      image: { ref, id: info.Image, tagCurrent, pin },
+      icon: iconForImage(ref) ?? 'box',
+      entrypoint,
+      cmd,
+      user,
+      workdir,
+      env: Object.keys(env).map((key) => ({ key, secret: SECRET_RE.test(key) })),
+      protocol,
+      port,
+      ports,
+      health,
+      dockerHealth,
+      mounts,
+      aliases: [...aliases],
+      dependsOn: [...deps],
+      resources: { cpus: hc.NanoCpus ? hc.NanoCpus / 1e9 : null, memoryMb: hc.Memory ? Math.max(16, Math.round(hc.Memory / 1048576)) : null },
+      restartPolicy,
+      stopTimeout: Math.max(30, Number(info.Config?.StopTimeout ?? 0) || 0),
+      order: 0,
+      backup: !skip && mounts.some((m) => m.kind === 'volume' && !m.sharedFrom),
+    });
+  }
+
+  // Dependencies → names of planned services; unknown ones are only noted.
+  const bySlugOrName = (n: string) => services.find((s) => s.name === n || s.slug === n || s.container === n);
+  for (const s of services) {
+    const known: string[] = [];
+    for (const dep of s.dependsOn) {
+      const t = bySlugOrName(dep);
+      if (t && t !== s) known.push(t.slug);
+      else if (!t) warnings.push({ container: s.container, service: s.slug, level: 'warn', setting: 'depends_on', message: `depends on ${dep}, which isn't part of this move.` });
+    }
+    s.dependsOn = [...new Set(known)];
+  }
+  const depth = new Map<string, number>();
+  const visit = (slug: string, seen: Set<string>): number => {
+    if (depth.has(slug)) return depth.get(slug)!;
+    if (seen.has(slug)) return 0;
+    seen.add(slug);
+    const s = services.find((x) => x.slug === slug)!;
+    const v = s.dependsOn.length ? 1 + Math.max(...s.dependsOn.map((x) => visit(x, seen))) : 0;
+    depth.set(slug, v);
+    return v;
+  };
+  for (const s of services) s.order = visit(s.slug, new Set());
+  services.sort((a, b) => a.order - b.order || a.slug.localeCompare(b.slug));
+
+  const dest = destinationById('local');
+  const anyBackup = services.some((s) => s.backup);
+  const plan: MigrationPlan = {
+    project,
+    group,
+    services,
+    warnings,
+    blocked: warnings.some((w) => w.level === 'block'),
+    backups: { destination: dest?.name ?? 'this machine', where: anyBackup && dest?.path ? join(dest.path, project.slug) : null },
+    steps: [
+      `Pin the exact image each container runs under servify-migrate/…:pre-migration (nothing is pulled)`,
+      `Stop the old containers and set their restart policy to "no" (remembered for a rollback)`,
+      `${project.isNew ? `Create the project ${project.name}` : `Add the services to ${project.name}`} and take the volumes over in place (no copy)`,
+      anyBackup ? `Back up the volumes while nothing runs (to ${dest?.name ?? 'this machine'})` : 'No volume backups (none to take, or skipped)',
+      'Start the services in dependency order and wait until each is healthy',
+      'If anything fails: remove the new services (data untouched), release the volumes and start the old containers again',
+    ],
+  };
+  return { plan, env: envs };
+}
+
+/** The dry run. `reveal`: false hides secret-looking values in commands (for tokens). */
+export async function planMigration(input: PlanInput, opts: { reveal?: boolean } = {}): Promise<MigrationPlan> {
+  const { plan } = await buildPlan(input);
+  if (!opts.reveal) for (const s of plan.services) Object.assign(s, { cmd: redactArgv(s.cmd), entrypoint: redactArgv(s.entrypoint) });
+  return plan;
+}
+
+// ───────────────────────────── the operation ─────────────────────────────
+
+type StepKey = 'check' | 'pin' | 'stop' | 'create' | 'backup' | 'start' | 'verify' | 'rollback';
+type Step = { key: StepKey; label: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; detail: string | null };
+export type MigrationRecord = {
+  id: string;
+  status: 'running' | 'rolling-back' | 'done' | 'rolled-back' | 'failed';
+  actor: Actor;
+  createdAt: number;
+  finishedAt: number | null;
+  input: { containers: string[]; project: string | null; name: string | null; skipBackup: string[] | boolean };
+  projectId: string | null;
+  projectName: string;
+  projectSlug: string | null;
+  newProject: boolean;
+  group: MigrationPlan['group'];
+  containers: { id: string; name: string; service: string; wasRunning: boolean; restartPolicy: { Name: string; MaximumRetryCount?: number }; policyChanged: boolean; stopped: boolean; removed: boolean; order: number }[];
+  services: { id: string; slug: string; containerId: string; started: boolean }[];
+  volumes: { id: string; dockerName: string; service: string }[];
+  backups: { service: string; backupId: string | null; destination: string; where: string | null; sizeBytes: number | null; reused: boolean }[];
+  steps: Step[];
+  log: string[];
+  committed: boolean;
+  /** container id → the servify-migrate/… tag pinned for it. */
+  pins?: Record<string, string>;
+  error: string | null;
+  rollbackProblems: string[];
+  /** Test-only (SERVIFY_TEST_HOOKS=1): make this service's new container exit, to exercise the rollback. */
+  testFail?: string | null;
+  /** Test-only (SERVIFY_TEST_HOOKS=1): wait this long after starting the services, to restart Servify mid-way. */
+  testPauseMs?: number | null;
+  /** Where that pause is: after the services started (default) or right after they were created (before the commit point). */
+  testPauseAt?: 'created' | 'started' | null;
+};
+
+const STEPS: [StepKey, string][] = [
+  ['check', 'Check the containers again'],
+  ['pin', 'Pin the running images'],
+  ['stop', 'Stop the old containers'],
+  ['create', 'Create the services and take over the volumes'],
+  ['backup', 'Back up the volumes'],
+  ['start', 'Start the services and wait until healthy'],
+  ['verify', 'Check they keep running'],
+];
+
+function loadAll(): MigrationRecord[] {
+  try {
+    return JSON.parse(kv.get(KV_KEY) ?? '[]');
+  } catch {
+    return [];
+  }
+}
+function save(rec: MigrationRecord) {
+  const all = loadAll().filter((r) => r.id !== rec.id);
+  all.unshift(rec);
+  kv.set(KV_KEY, JSON.stringify(all.slice(0, 30)));
+}
+let active: string | null = null;
+
+export function listMigrations() {
+  return loadAll();
+}
+export function getMigration(mid: string) {
+  const r = loadAll().find((x) => x.id === mid);
+  if (!r) throw new HttpError(404, 'no such operation');
+  return r;
+}
+
+function logLine(rec: MigrationRecord, line: string) {
+  rec.log.push(`${new Date().toISOString().slice(11, 19)} ${line}`);
+  if (rec.log.length > 300) rec.log.splice(0, rec.log.length - 300);
+  console.log(`[migrate ${rec.id.slice(-6)}] ${line}`);
+  save(rec);
+}
+function setStep(rec: MigrationRecord, key: StepKey, status: Step['status'], detail?: string | null) {
+  let s = rec.steps.find((x) => x.key === key);
+  if (!s) {
+    s = { key, label: key === 'rollback' ? 'Roll back' : key, status, detail: null };
+    rec.steps.push(s);
+  }
+  s.status = status;
+  if (detail !== undefined) s.detail = detail;
+  save(rec);
+}
+
+/** Start a migration (owner only — host folders and published ports). Returns at once; progress is in the record. */
+export async function startMigration(actor: Actor, input: PlanInput & { testFail?: string; testPauseMs?: number; testPauseAt?: 'created' | 'started' }) {
+  if (actor.type !== 'user') throw new HttpError(403, 'Bringing containers into Servify can only be done by the owner in the dashboard, not with an agent token');
+  if (active) throw new HttpError(409, 'another "bring in" is running — wait for it to finish');
+  const { plan } = await buildPlan(input);
+  if (plan.blocked) throw new HttpError(409, `can't bring these in yet: ${plan.warnings.filter((w) => w.level === 'block').map((w) => `${w.container}: ${w.message}`).join(' ')}`);
+  const hooks = process.env.SERVIFY_TEST_HOOKS === '1';
+  const rec: MigrationRecord = {
+    id: id('mig'),
+    status: 'running',
+    actor: { type: actor.type, name: actor.name },
+    createdAt: Date.now(),
+    finishedAt: null,
+    input: { containers: plan.services.map((s) => s.containerId), project: plan.project.id, name: plan.project.isNew ? plan.project.name : null, skipBackup: input.skipBackup ?? false },
+    projectId: plan.project.id,
+    projectName: plan.project.name,
+    projectSlug: plan.project.isNew ? null : plan.project.slug,
+    newProject: plan.project.isNew,
+    group: plan.group,
+    containers: plan.services.map((s) => ({ id: s.containerId, name: s.container, service: s.slug, wasRunning: s.running, restartPolicy: s.restartPolicy, policyChanged: false, stopped: false, removed: false, order: s.order })),
+    services: [],
+    volumes: [],
+    backups: [],
+    steps: STEPS.map(([key, label]) => ({ key, label, status: 'pending', detail: null })),
+    log: [],
+    committed: false,
+    error: null,
+    rollbackProblems: [],
+    ...(hooks && input.testFail ? { testFail: input.testFail } : {}),
+    ...(hooks && input.testPauseMs ? { testPauseMs: Math.min(120_000, input.testPauseMs), testPauseAt: input.testPauseAt === 'created' ? 'created' : 'started' } : {}),
+  };
+  save(rec);
+  recordActivity(actor, 'migration.started', `Bringing ${plan.services.length} container${plan.services.length === 1 ? '' : 's'} into ${plan.project.name}`, plan.project.id);
+  active = rec.id;
+  void run(rec).finally(() => {
+    if (active === rec.id) active = null;
+  });
+  return rec;
+}
+
+async function waitDeployment(depId: string, timeoutMs: number): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const dep = deploymentsTable.get(depId);
+    if (!dep) throw new Error('the deployment disappeared');
+    if (dep.status === 'active') return;
+    if (dep.status === 'failed' || dep.status === 'cancelled' || dep.status === 'removed') throw new Error(dep.error || `the deploy ${dep.status}`);
+    await sleep(1000);
+  }
+  throw new Error(`not healthy after ${Math.round(timeoutMs / 1000)} s`);
+}
+
+/** The image's own Docker health check, when it has one: wait for "healthy". */
+async function waitDockerHealth(serviceId: string, timeoutMs: number): Promise<string | null> {
+  const d = dockerFor(LOCAL);
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const r = replicasOf(serviceId).find((x) => x.dockerState === 'running');
+    if (!r) return 'its container is not running';
+    const info = await d.inspectContainer(r.containerId).catch(() => null);
+    const h = info?.State?.Health?.Status;
+    if (!h || h === 'healthy') return null;
+    if (h === 'unhealthy') return `Docker reports it unhealthy (${String(info.State.Health.Log?.at(-1)?.Output ?? '').trim().slice(0, 160)})`;
+    await sleep(2000);
+  }
+  return `its Docker health check didn't pass within ${Math.round(timeoutMs / 1000)} s`;
+}
+
+async function verify(rec: MigrationRecord) {
+  setStep(rec, 'verify', 'running', null);
+  await sleep(5000);
+  const problems: string[] = [];
+  for (const s of rec.services.filter((x) => x.started)) {
+    const svc = servicesTable.get(s.id);
+    const up = replicasOf(s.id).some((r) => r.dockerState === 'running');
+    if (!svc || !up || ['crashed', 'failed'].includes(svc.status)) problems.push(`${s.slug} isn't running (${svc?.status ?? 'gone'})`);
+  }
+  if (problems.length) throw new Error(problems.join('; '));
+  setStep(rec, 'verify', 'done', `${rec.services.filter((x) => x.started).length} running`);
+}
+
+async function run(rec: MigrationRecord) {
+  const actor = rec.actor;
+  const d = dockerFor(LOCAL);
+  const ops = await import('./ops.ts');
+  try {
+    // ── check: the plan again, from the containers as they are now
+    setStep(rec, 'check', 'running');
+    const { plan, env } = await buildPlan({ containers: rec.input.containers, project: rec.input.project ?? undefined, name: rec.input.name ?? undefined, skipBackup: rec.input.skipBackup }, { exceptMigration: rec.id });
+    if (plan.blocked) throw new Error(plan.warnings.filter((w) => w.level === 'block').map((w) => `${w.container}: ${w.message}`).join(' '));
+    setStep(rec, 'check', 'done', `${plan.services.length} container${plan.services.length === 1 ? '' : 's'}, ${plan.warnings.length} note${plan.warnings.length === 1 ? '' : 's'}`);
+
+    // ── pin
+    setStep(rec, 'pin', 'running');
+    for (const s of plan.services) {
+      await d.tagImage(s.image.id, s.image.pin);
+      rec.pins = { ...rec.pins, [s.containerId]: s.image.pin };
+      logLine(rec, `Pinned ${s.container}'s image (${s.image.ref}) as ${s.image.pin}`);
+    }
+    setStep(rec, 'pin', 'done', plan.services.map((s) => s.image.pin).join(', '));
+
+    // ── stop (dependents first), restart policy → no first so nothing brings them back
+    setStep(rec, 'stop', 'running');
+    for (const s of [...plan.services].reverse()) {
+      const c = rec.containers.find((x) => x.id === s.containerId)!;
+      await d.setRestartPolicy(c.id, { Name: 'no' });
+      c.policyChanged = true;
+      save(rec);
+      if (s.running) {
+        logLine(rec, `Stopping ${c.name} (up to ${s.stopTimeout} s)`);
+        await d.stopContainer(c.id, s.stopTimeout);
+      }
+      c.stopped = true;
+      save(rec);
+    }
+    setStep(rec, 'stop', 'done', `${plan.services.filter((s) => s.running).length} stopped, restart policies set to "no"`);
+
+    // ── create
+    setStep(rec, 'create', 'running');
+    let projectId = rec.projectId;
+    if (!projectId) {
+      const p = ops.createProject(actor, { name: plan.project.name });
+      projectId = p.id;
+      rec.projectId = p.id;
+      rec.projectSlug = p.slug;
+      rec.projectName = p.name;
+      save(rec);
+      logLine(rec, `Created the project ${p.name}`);
+    }
+    const ignore = rec.containers.map((c) => c.id);
+    for (const [i, s] of plan.services.entries()) {
+      const r = await ops.createService(actor, projectId, { name: s.slug, image: s.image.pin, protocol: s.protocol, ...(s.port ? { port: s.port } : {}), env: env.get(s.containerId) ?? {}, deploy: false, x: s.order * 320, y: i * 200 });
+      const sid = r.service.id as string;
+      rec.services.push({ id: sid, slug: r.service.slug, containerId: s.containerId, started: false });
+      save(rec);
+      const svc = servicesTable.get(sid)!;
+      Object.assign(svc, {
+        icon: s.icon || svc.icon,
+        aliases: s.aliases.filter((a) => a !== svc.slug),
+        publicTcpPort: null,
+        publicHttp: false,
+        imageAutoUpdate: false,
+        secretKeys: Object.keys(env.get(s.containerId) ?? {}).filter((k) => SECRET_RE.test(k)),
+        cmd: s.cmd,
+        entrypoint: s.entrypoint,
+        user: s.user,
+        workdir: s.workdir,
+        resources: s.resources,
+        healthcheck: { ...svc.healthcheck, path: null, graceSec: GRACE_SEC },
+        updatedAt: Date.now(),
+      });
+      if (rec.testFail && (s.slug === rec.testFail || s.container === rec.testFail)) {
+        svc.entrypoint = ['/bin/sh', '-c', 'echo "test: failing on purpose (SERVIFY_TEST_HOOKS)"; exit 3'];
+        svc.cmd = null;
+        logLine(rec, `Test hook: ${s.slug} will fail its start`);
+      }
+      servicesTable.put(svc);
+      const hostMounts = s.mounts.filter((m): m is Extract<PlannedMount, { kind: 'host' }> => m.kind === 'host');
+      const patch: Record<string, unknown> = {};
+      if (hostMounts.length) patch.volumes = hostMounts.map((m) => ({ name: (m.hostPath.split('/').pop() || 'host').replace(/[^a-zA-Z0-9_.-]/g, '-'), mountPath: m.mountPath, hostPath: m.hostPath, ...(m.readOnly ? { readOnly: true } : {}) }) satisfies Volume);
+      if (s.ports.length) patch.ports = s.ports;
+      if (Object.keys(patch).length) await ops.updateService(actor, sid, patch as any, { quiet: true });
+      for (const m of s.mounts) {
+        if (m.kind !== 'volume' || m.sharedFrom) continue;
+        let name = m.name;
+        for (let n = 2; volumesTable.all('WHERE project_id = ?', projectId).some((v) => v.name === name); n++) name = `${m.name.slice(0, 44)}-${n}`;
+        const res: any = await adoptVolume(actor, projectId, { dockerName: m.dockerName, serviceId: sid, mountPath: m.mountPath, name }, { ignoreStopped: ignore });
+        const vid = res?.volume?.id ?? res?.id;
+        rec.volumes.push({ id: vid, dockerName: m.dockerName, service: s.slug });
+        save(rec);
+        logLine(rec, `Took over the volume ${m.dockerName} for ${s.slug} at ${m.mountPath}`);
+      }
+      logLine(rec, `Created ${s.slug}${s.ports.length ? ` (ports ${s.ports.map((p) => `${p.host}/${p.protocol}`).join(', ')})` : ''}`);
+    }
+    // Shares: a volume several containers used — mounted from the service that owns it.
+    for (const s of plan.services) {
+      for (const m of s.mounts) {
+        if (m.kind !== 'volume' || !m.sharedFrom) continue;
+        const v = rec.volumes.find((x) => x.dockerName === m.dockerName);
+        const sid = rec.services.find((x) => x.containerId === s.containerId)!.id;
+        if (v) {
+          await shareVolume(actor, v.id, sid, m.mountPath, { writable: !m.readOnly });
+          logLine(rec, `${s.slug} shares ${m.dockerName} (${m.readOnly ? 'read-only' : 'read and write'}) at ${m.mountPath}`);
+        }
+      }
+    }
+    if (rec.testPauseMs && rec.testPauseAt === 'created') {
+      logLine(rec, `Test hook: pausing ${rec.testPauseMs} ms after creating the services`);
+      await sleep(rec.testPauseMs);
+    }
+    setStep(rec, 'create', 'done', `${rec.services.length} service${rec.services.length === 1 ? '' : 's'}, ${rec.volumes.length} volume${rec.volumes.length === 1 ? '' : 's'} taken over`);
+
+    // ── backup (nothing runs: the files are consistent)
+    const toBackUp = plan.services.filter((s) => s.backup);
+    if (!toBackUp.length) setStep(rec, 'backup', 'skipped', rec.input.skipBackup ? 'skipped as asked' : 'no volumes to back up');
+    else {
+      setStep(rec, 'backup', 'running');
+      for (const s of toBackUp) {
+        const sid = rec.services.find((x) => x.containerId === s.containerId)!.id;
+        logLine(rec, `Backing up ${s.slug}'s volumes`);
+        const out = await ensureSafetyBackup(servicesTable.get(sid)!, { purpose: 'switch', actor, what: `bringing ${s.container} into Servify`, log: (l) => logLine(rec, l.replace(/^[▸✓!] /, '')) });
+        const b = out.backup;
+        const dest = b ? destinationById(b.destinationId) : null;
+        rec.backups.push({ service: s.slug, backupId: b?.id ?? null, destination: b?.destinationName ?? '—', where: b?.key ? (dest?.type === 'local' && dest.path ? join(dest.path, b.key) : b.key) : null, sizeBytes: b?.sizeBytes ?? null, reused: out.status === 'reused' });
+        save(rec);
+      }
+      setStep(rec, 'backup', 'done', rec.backups.map((b) => `${b.service}: ${b.where ?? b.destination}`).join('; '));
+    }
+
+    // ── start in dependency order, each healthy before the next
+    setStep(rec, 'start', 'running');
+    for (const s of plan.services) {
+      if (!s.running) {
+        logLine(rec, `${s.slug} wasn't running before — left stopped`);
+        continue;
+      }
+      const entry = rec.services.find((x) => x.containerId === s.containerId)!;
+      logLine(rec, `Starting ${s.slug}…`);
+      const dep = ops.deployService(actor, entry.id, 'manual');
+      entry.started = true;
+      save(rec);
+      try {
+        await waitDeployment(dep.id, (GRACE_SEC + 240) * 1000);
+      } catch (e) {
+        throw new Error(`${s.slug} didn't start healthy: ${(e as Error).message}`);
+      }
+      if (s.dockerHealth) {
+        const bad = await waitDockerHealth(entry.id, GRACE_SEC * 1000);
+        if (bad) throw new Error(`${s.slug}: ${bad}`);
+      }
+      logLine(rec, `${s.slug} is healthy`);
+    }
+    setStep(rec, 'start', 'done', `${rec.services.filter((x) => x.started).length} started`);
+    if (rec.testPauseMs && rec.testPauseAt !== 'created') {
+      logLine(rec, `Test hook: pausing ${rec.testPauseMs} ms before the final check`);
+      await sleep(rec.testPauseMs);
+    }
+    await verify(rec);
+    finish(rec);
+  } catch (e) {
+    rec.error = (e as Error).message.slice(0, 1500);
+    const cur = rec.steps.find((s) => s.status === 'running');
+    if (cur) cur.status = 'failed';
+    logLine(rec, `✗ ${rec.error}`);
+    await rollback(rec);
+  }
+}
+
+function finish(rec: MigrationRecord) {
+  rec.committed = true;
+  rec.status = 'done';
+  rec.finishedAt = Date.now();
+  logLine(rec, '✓ Done — the old containers stay stopped until you remove them');
+  recordActivity(rec.actor, 'migration.done', `Brought ${rec.services.length} container${rec.services.length === 1 ? '' : 's'} into ${rec.projectName} (the old ones are stopped, not removed)`, rec.projectId);
+}
+
+/** Undo whatever was done, in any state (idempotent: safe to run again after a restart). */
+async function rollback(rec: MigrationRecord) {
+  const d = dockerFor(LOCAL);
+  const ops = await import('./ops.ts');
+  rec.status = 'rolling-back';
+  setStep(rec, 'rollback', 'running', null);
+  const problems: string[] = [];
+  const attempt = async (what: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (e) {
+      problems.push(`${what}: ${(e as Error).message}`);
+      logLine(rec, `! ${what}: ${(e as Error).message}`);
+    }
+  };
+  for (const s of [...rec.services].reverse()) {
+    if (!servicesTable.get(s.id)) continue;
+    await attempt(`removing the new service ${s.slug}`, async () => {
+      await ops.deleteService(rec.actor, s.id, { quiet: true, deleteVolumes: false });
+      logLine(rec, `Removed the new service ${s.slug} (its data stays)`);
+    });
+  }
+  // Stragglers by label (e.g. after a restart, before the engine re-adopted them).
+  for (const s of rec.services) {
+    for (const c of await d.listContainers([`${LABEL.service}=${s.id}`, `${LABEL.instance}=${INSTANCE_ID}`]).catch(() => [])) await d.removeContainer(c.Id, true).catch(() => {});
+  }
+  for (const v of rec.volumes) {
+    if (!v.id || !volumesTable.get(v.id)) continue;
+    await attempt(`releasing the volume ${v.dockerName}`, async () => {
+      await deleteVolume(rec.actor, v.id, { keepData: true });
+      logLine(rec, `Released the volume ${v.dockerName} (data untouched)`);
+    });
+  }
+  if (rec.newProject && rec.projectId && projectsTable.get(rec.projectId)) {
+    const left = servicesTable.all('WHERE project_id = ?', rec.projectId);
+    if (!left.length) await attempt('removing the new project', async () => ops.deleteProject(rec.actor, rec.projectId!));
+  }
+  // The pin tags this operation made, unless a Servify service runs from one (the image itself stays: the old container uses it).
+  for (const c of rec.containers) {
+    const pin = rec.pins?.[c.id];
+    if (pin && !servicesTable.all().some((s) => s.source.type === 'image' && s.source.image === pin)) await d.removeImage(pin);
+  }
+  const order = [...rec.containers].sort((a, b) => a.order - b.order);
+  for (const c of order) {
+    if (!c.policyChanged) continue;
+    await attempt(`restoring ${c.name}'s restart policy`, async () => {
+      await d.setRestartPolicy(c.id, c.restartPolicy);
+      c.policyChanged = false;
+      save(rec);
+    });
+  }
+  for (const c of order) {
+    if (!c.wasRunning) continue;
+    // Not only the ones recorded as stopped: a stop that failed half-way, or a restart during it, never got recorded.
+    const now = await d.inspectContainer(c.id).catch(() => null);
+    if (!now) {
+      problems.push(`${c.name} no longer exists`);
+      continue;
+    }
+    if (now.State?.Running) {
+      if (c.stopped) logLine(rec, `${c.name} is already running`);
+      c.stopped = false;
+      save(rec);
+      continue;
+    }
+    await attempt(`starting ${c.name} again`, async () => {
+      let last: Error | null = null;
+      for (let i = 0; i < 6; i++) {
+        try {
+          await d.startContainer(c.id);
+          last = null;
+          break;
+        } catch (e) {
+          // 304: already running. A port can stay busy for a moment after the new container went.
+          if ((e as any)?.status === 304) {
+            last = null;
+            break;
+          }
+          last = e as Error;
+          await sleep(2000);
+        }
+      }
+      if (last) throw last;
+      c.stopped = false;
+      save(rec);
+      logLine(rec, `Started ${c.name} again`);
+    });
+  }
+  rec.rollbackProblems = problems;
+  rec.status = problems.length ? 'failed' : 'rolled-back';
+  rec.finishedAt = Date.now();
+  setStep(rec, 'rollback', problems.length ? 'failed' : 'done', problems.length ? problems.join('; ') : 'the old containers run again, as before');
+  recordActivity(
+    rec.actor,
+    'migration.rolled-back',
+    problems.length ? `Bringing containers into ${rec.projectName} failed and the rollback had problems: ${problems.join('; ').slice(0, 300)}` : `Bringing containers into ${rec.projectName} failed (${(rec.error ?? '').slice(0, 160)}) — rolled back, the old containers run again`,
+    null,
+  );
+}
+
+/** After a restart: an unfinished operation rolls back, or — if it was only checking that everything keeps running — finishes. */
+export function startMigrations() {
+  setTimeout(() => {
+    void (async () => {
+      for (const rec of loadAll()) {
+        if (rec.status !== 'running' && rec.status !== 'rolling-back') continue;
+        active = rec.id;
+        try {
+          const startDone = rec.steps.find((s) => s.key === 'start')?.status === 'done';
+          if (rec.status === 'running' && startDone) {
+            logLine(rec, 'Servify restarted during the final check — checking again');
+            try {
+              await verify(rec);
+              finish(rec);
+              continue;
+            } catch (e) {
+              rec.error = `after a restart: ${(e as Error).message}`;
+            }
+          } else if (rec.status === 'running') rec.error = 'Servify restarted in the middle of bringing the containers in';
+          logLine(rec, `Resuming the rollback (${rec.error ?? 'interrupted'})`);
+          const cur = rec.steps.find((s) => s.status === 'running' && s.key !== 'rollback');
+          if (cur) cur.status = 'failed';
+          await rollback(rec);
+        } catch (e) {
+          console.error('[migrate] resume failed:', e);
+        } finally {
+          active = null;
+        }
+      }
+    })();
+  }, 4000).unref?.();
+}
+
+/** Delete the old (stopped) containers of a finished operation. Never their volumes. */
+export async function removeOldContainers(actor: Actor, mid: string) {
+  if (actor.type !== 'user') throw new HttpError(403, 'Removing containers outside Servify can only be done by the owner in the dashboard, not with an agent token');
+  const rec = getMigration(mid);
+  if (rec.status !== 'done') throw new HttpError(409, 'only after a successful bring-in');
+  const d = dockerFor(LOCAL);
+  const removed: string[] = [];
+  const problems: string[] = [];
+  for (const c of rec.containers) {
+    if (c.removed) continue;
+    const info = await d.inspectContainer(c.id).catch((e) => ((e as any)?.status === 404 ? 'gone' : null));
+    if (info === 'gone') {
+      c.removed = true;
+      continue;
+    }
+    if (!info) {
+      problems.push(`${c.name}: could not be read`);
+      continue;
+    }
+    if (info.State?.Running) {
+      problems.push(`${c.name} is running again (started outside Servify) — stop it first; it uses the same data as the Servify service`);
+      continue;
+    }
+    await d.removeContainer(c.id, false, false);
+    c.removed = true;
+    removed.push(c.name);
+  }
+  save(rec);
+  if (removed.length) recordActivity(actor, 'migration.cleaned', `Removed the old containers ${removed.join(', ')} (their volumes stay, now used by Servify)`, rec.projectId);
+  const compose = rec.group?.kind === 'compose' ? { project: rec.group.name, workingDir: rec.group.workingDir, hint: `cd ${rec.group.workingDir ?? '<the compose folder>'} && docker compose down   # without -v: removes what is left (the network); the volumes now belong to Servify` } : null;
+  if (problems.length && !removed.length) throw new HttpError(409, problems.join('; '));
+  return { removed, problems, compose, migration: rec };
+}

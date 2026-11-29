@@ -248,6 +248,10 @@ export function createDockerClient(target: DockerTarget) {
       });
     },
     inspectContainer: (id: string) => call<any>('GET', `/containers/${id}/json`),
+    /** Every container with its sizes (SizeRw / SizeRootFs): slow on big hosts, so only on request. */
+    listContainersWithSize: (): Promise<(ContainerSummary & { SizeRw?: number; SizeRootFs?: number })[]> => call('GET', '/containers/json', { query: { all: true, size: true }, timeout: 120_000 }),
+    /** Change a container's restart policy (`docker update --restart`). */
+    setRestartPolicy: (id: string, policy: { Name: string; MaximumRetryCount?: number }) => call('POST', `/containers/${id}/update`, { body: { RestartPolicy: policy } }),
     /** Containers (running or not) that mount a given volume. */
     listVolumes: async (): Promise<{ Name: string; Labels: Record<string, string> | null; CreatedAt?: string }[]> => ((await call<any>('GET', '/volumes')).Volumes ?? []),
     containersUsingVolume: (volume: string, all = false): Promise<ContainerSummary[]> =>

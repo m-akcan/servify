@@ -228,6 +228,9 @@ export interface Service {
   /** Docker-style overrides (e.g. from Compose): replace only CMD / only ENTRYPOINT. Ignored when startCommand is set. */
   cmd?: string[] | null;
   entrypoint?: string[] | null;
+  /** Docker-style overrides (e.g. brought in from an existing container): run as this user / in this folder. Unset = the image's. */
+  user?: string | null;
+  workdir?: string | null;
   buildCommand: string | null;
   resources: { cpus: number | null; memoryMb: number | null };
   autoDeploy: boolean;
@@ -274,6 +277,8 @@ export interface DeploymentConfig {
   preDeployCommand?: string | null;
   cmd?: string[] | null;
   entrypoint?: string[] | null;
+  user?: string | null;
+  workdir?: string | null;
   volumes: Volume[];
   /** Ports published straight on the server (today's, like volumes, also for rollbacks). */
   ports?: PublishedPort[];

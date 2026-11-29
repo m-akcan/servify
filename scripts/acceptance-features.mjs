@@ -67,6 +67,14 @@
  * releases without an app; the API, Range requests, keeping two apps; the app version a phone reports. Needs sign-in on
  * (SERVIFY_COOKIE) and SERVIFY_PASSWORD_FILE (to sign in a test phone), SERVIFY_DATA_DIR for the files on disk.
  *
+ * Bringing existing containers in (ONLY=migrate): a small Compose project made with the docker CLI (mig-test-acc*:
+ * nginx with a named volume and a published port, redis with a named volume, a variable and cap_add), marker data in
+ * both volumes; discovery, the plan (mapping and the cap_add warning), the migration (same port, same data, old
+ * containers stopped with restart policy "no"), removing the old containers; then a second project whose migration
+ * fails on purpose (SERVIFY_TEST_HOOKS=1 on the instance enables the `testFail` knob) and must roll back: old
+ * containers running again with their restart policy, no Servify services, volumes intact. Needs `docker compose`;
+ * MIGRATE_PORT (default 18471) and the next port must be free. Everything it creates is removed. About a minute.
+ *
  * Push alerts on phones (ONLY=push): a fake UnifiedPush/Web Push endpoint on 127.0.0.1 decrypts what Servify sends
  * with the test phone's own keys (RFC 8291, decrypted here independently of the server's code) and checks the VAPID
  * signature; the server's encryption is also compared with the RFC's published example. A deploy of an image that
@@ -2843,6 +2851,115 @@ console.log(JSON.stringify({ vector: out.toString('base64url'), longBody: long.l
   await api('DELETE', `/services/${svc.id}?deleteVolumes=1&skipSafetyBackup=1`).catch(() => {});
 }
 
+/** Bringing existing containers into Servify (ONLY=migrate): see the header. */
+async function migrateChecks() {
+  console.log('\n▸ bringing existing containers in');
+  const port = Number(process.env.MIGRATE_PORT ?? 18471);
+  const sh = (cmd, cwd) => execSync(cmd, { cwd, stdio: 'pipe' }).toString().trim();
+  const dir = mkdtempSync(join(tmpdir(), 'mig-test-acc-'));
+  const compose = (name, p, capAdd) => `name: ${name}
+services:
+  web:
+    image: nginx:alpine
+    ports: ["${p}:80"]
+    volumes: [html:/usr/share/nginx/html]
+    restart: unless-stopped
+    depends_on: [cache]
+  cache:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    environment: { CACHE_GREETING: hello }
+    volumes: [data:/data]
+    restart: always
+${capAdd ? '    cap_add: [NET_ADMIN]\n' : ''}volumes:
+  html: { name: ${name}_html }
+  data: { name: ${name}_data }
+networks:
+  default: { name: ${name}_default }
+`;
+  const projects = [];
+  const up = (name, p, capAdd) => {
+    const d = join(dir, name);
+    mkdirSync(d);
+    writeFileSync(join(d, 'docker-compose.yml'), compose(name, p, capAdd));
+    projects.push({ name, d });
+    sh('docker compose up -d --quiet-pull', d);
+    return d;
+  };
+  const waitRun = (id) =>
+    waitFor(async () => {
+      const r = await api('GET', `/migrate/runs/${id}`);
+      return r.status !== 'running' && r.status !== 'rolling-back' ? r : null;
+    }, 300_000, 'the migration to finish');
+  const policy = (c) => sh(`docker inspect -f '{{.HostConfig.RestartPolicy.Name}} {{.State.Status}}' ${c}`);
+  const page = (p) => fetch(`http://127.0.0.1:${p}/`).then((r) => r.text()).catch(() => '');
+  try {
+    up('mig-test-acc', port, true);
+    await waitFor(async () => (await page(port)).length > 0, 30_000, 'nginx up');
+    sh(`docker exec mig-test-acc-web-1 sh -c 'echo acc-marker > /usr/share/nginx/html/index.html'`);
+    sh('docker exec mig-test-acc-cache-1 redis-cli set marker kept');
+    sh('docker exec mig-test-acc-cache-1 redis-cli save');
+
+    const list = await api('GET', '/migrate/containers');
+    const g = list.groups.find((x) => x.id === 'compose:mig-test-acc');
+    check('discovery: the Compose project is a group with its folder, ports and volumes', g?.containers.length === 2 && !!g.workingDir && g.containers.some((c) => c.ports.some((p) => p.host === port)) && g.containers.every((c) => c.mounts.some((m) => m.type === 'volume')), JSON.stringify(g)?.slice(0, 200));
+    check('discovery: no Servify containers listed', !list.groups.some((x) => x.containers.some((c) => c.name.startsWith('svf-'))));
+    const plan = await api('POST', '/migrate/plan', { group: 'compose:mig-test-acc' });
+    const web = plan.services.find((x) => x.slug === 'web');
+    const cache = plan.services.find((x) => x.slug === 'cache');
+    check('plan: services named after Compose, cache first, pinned images', plan.project.isNew && plan.services[0].slug === 'cache' && web?.dependsOn.includes('cache') && /^servify-migrate\/.*:pre-migration$/.test(web?.image.pin ?? ''));
+    check('plan: the published port is kept, volumes taken over, only changed variables (names only)', !!web?.ports.some((p) => p.host === port && p.container === 80) && web.mounts.some((m) => m.kind === 'volume' && m.dockerName === 'mig-test-acc_html') && JSON.stringify(cache?.env) === JSON.stringify([{ key: 'CACHE_GREETING', secret: false }]) && JSON.stringify(cache?.cmd) === '["redis-server","--appendonly","yes"]', JSON.stringify(cache?.env));
+    check('plan: a warning for cap_add', plan.warnings.some((w) => w.service === 'cache' && w.setting === 'cap_add'), JSON.stringify(plan.warnings));
+
+    const run = await api('POST', '/migrate', { group: 'compose:mig-test-acc' });
+    const done = await waitRun(run.id);
+    if (done?.projectId) projectsToDelete.push(done.projectId);
+    check('migration done with every step', done?.status === 'done' && done.steps.every((st) => st.status === 'done' || st.status === 'skipped'), JSON.stringify(done?.error ?? done?.steps));
+    check('the volumes were backed up first', done?.backups.length === 2 && done.backups.every((b) => b.backupId));
+    const body = await page(port);
+    check('same published port, same data (nginx)', body.trim() === 'acc-marker', body.slice(0, 80));
+    const proj = done?.projectId ? await api('GET', `/projects/${done.projectId}`) : null;
+    const cacheSvc = proj?.services.find((x) => x.slug === 'cache');
+    const got = cacheSvc ? (await exec(cacheSvc.id, 'redis-cli get marker').catch(() => ({ output: '' }))).output.trim() : '';
+    check('same data (redis), services running in Servify', got === 'kept' && proj.services.every((x) => x.status === 'running'), got);
+    check('old containers stopped with restart policy "no"', policy('mig-test-acc-web-1') === 'no exited' && policy('mig-test-acc-cache-1') === 'no exited');
+    const again = await api('POST', '/migrate/plan', { group: 'compose:mig-test-acc' });
+    check("the old containers can't be brought in twice", again.blocked && again.warnings.some((w) => w.setting === 'already'));
+    const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
+    check('remove the old containers: gone, volumes kept, compose hint', rm.removed.length === 2 && !sh("docker ps -a --format '{{.Names}}'").includes('mig-test-acc-web-1') && sh('docker volume ls -q').includes('mig-test-acc_data') && /docker compose down/.test(rm.compose?.hint ?? ''));
+
+    // ── a migration that fails: everything goes back
+    up('mig-test-acc-rb', port + 1, false);
+    await waitFor(async () => (await page(port + 1)).length > 0, 30_000, 'second nginx up');
+    sh(`docker exec mig-test-acc-rb-web-1 sh -c 'echo rb-marker > /usr/share/nginx/html/index.html'`);
+    const before = new Set((await api('GET', '/projects')).map((p) => p.id));
+    const bad = await api('POST', '/migrate', { group: 'compose:mig-test-acc-rb', testFail: 'web' });
+    const rolled = await waitRun(bad.id);
+    if (rolled?.status !== 'rolled-back') console.log('    (the failure knob needs SERVIFY_TEST_HOOKS=1 on the instance)');
+    check('a failing start rolls back', rolled?.status === 'rolled-back' && /web/.test(rolled.error ?? ''), JSON.stringify(rolled?.error));
+    check('old containers running again with their restart policy', policy('mig-test-acc-rb-web-1') === 'unless-stopped running' && policy('mig-test-acc-rb-cache-1') === 'always running');
+    const after = (await api('GET', '/projects')).filter((p) => !before.has(p.id));
+    check('no Servify services or project left behind', after.length === 0 && !sh("docker ps -a --filter label=servify.project --format '{{.Names}}'").includes('mig-test-acc-rb'));
+    const served = await waitFor(async () => (await page(port + 1)).trim() === 'rb-marker', 20_000, 'old nginx serving');
+    check('volumes intact', !!served && sh('docker volume ls -q').includes('mig-test-acc-rb_data'));
+  } finally {
+    for (const id of projectsToDelete.splice(0)) await api('DELETE', `/projects/${id}`).catch(() => {});
+    await sleep(2000);
+    for (const p of projects) {
+      try {
+        sh('docker compose down -v --remove-orphans', p.d);
+      } catch {}
+      try {
+        sh(`docker volume rm -f ${p.name}_html ${p.name}_data`);
+      } catch {}
+    }
+    try {
+      sh("docker images --format '{{.Repository}}:{{.Tag}}' | grep '^servify-migrate/mig-test-acc' | xargs docker rmi");
+    } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   if (process.env.ONLY === 'spike-rules') return spikeRuleChecks();
   const settings = await api('GET', '/settings');
@@ -2866,6 +2983,7 @@ async function main() {
   if (process.env.ONLY === 'uptime') return uptimeChecks(P);
   if (process.env.ONLY === 'push') return pushChecks(P);
   if (process.env.ONLY === 'logsearch') return logSearchChecks(P);
+  if (process.env.ONLY === 'migrate') return migrateChecks();
 
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ secrets at rest');
