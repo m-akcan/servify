@@ -668,7 +668,7 @@ export function listMigrations() {
 }
 export function getMigration(mid: string) {
   const r = loadAll().find((x) => x.id === mid);
-  if (!r) throw new HttpError(404, 'no such operation');
+  if (!r) throw new HttpError(404, 'migration run not found');
   return r;
 }
 

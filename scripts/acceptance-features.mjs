@@ -941,7 +941,9 @@ async function tokenChecks(A) {
           // Allowed requests are only sent where they change nothing.
           if (method !== 'GET') continue;
           const r = await req(t.token, method, path);
-          const refusedByScope = r.status === 401 || r.status === 404 || (r.status === 403 && !SECRET_GATES.test(r.error));
+          // Routes whose id is not a project-scoped target get a placeholder: "not found" there means the policy let it through.
+          const placeholderMiss = r.status === 404 && !pol.params && /:id\b/.test(pattern) && /not found/i.test(r.error ?? '');
+          const refusedByScope = r.status === 401 || (r.status === 404 && !placeholderMiss) || (r.status === 403 && !SECRET_GATES.test(r.error));
           if (refusedByScope || r.status === 0) stats.fail.push(`${where} ${key}: want allowed, got ${r.status}`);
           else stats.allowed++;
         } else {
