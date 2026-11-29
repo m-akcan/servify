@@ -1263,7 +1263,8 @@ async function run(rec: MigrationRecord) {
 
     // ── backup (nothing runs: the files are consistent)
     const toBackUp = plan.services.filter((s) => s.backup);
-    if (!toBackUp.length) setStep(rec, 'backup', 'skipped', rec.input.skipBackup ? 'skipped as asked' : 'no volumes to back up');
+    const copiesNote = plan.copy ? ' — copied folders aren’t backed up: the originals stay untouched' : '';
+    if (!toBackUp.length) setStep(rec, 'backup', 'skipped', `${rec.input.skipBackup ? 'skipped as asked' : 'no volumes to back up'}${copiesNote}`);
     else {
       setStep(rec, 'backup', 'running');
       for (const s of toBackUp) {
@@ -1275,7 +1276,7 @@ async function run(rec: MigrationRecord) {
         rec.backups.push({ service: s.slug, backupId: b?.id ?? null, destination: b?.destinationName ?? '—', where: b?.key ? (dest?.type === 'local' && dest.path ? join(dest.path, b.key) : b.key) : null, sizeBytes: b?.sizeBytes ?? null, reused: out.status === 'reused' });
         save(rec);
       }
-      setStep(rec, 'backup', 'done', rec.backups.map((b) => `${b.service}: ${b.where ?? b.destination}`).join('; '));
+      setStep(rec, 'backup', 'done', rec.backups.map((b) => `${b.service}: ${b.where ?? b.destination}`).join('; ') + copiesNote);
     }
 
     // ── copy host folders into new volumes (after the backup: the untouched folders are their way back)
@@ -1682,10 +1683,13 @@ function endRollback(rec: MigrationRecord, problems: string[]) {
 
 /** After a restart: an unfinished operation rolls back, or — if it was only checking that everything keeps running — finishes. */
 export function startMigrations() {
+  // Only runs that were unfinished when this process started: one started in the first seconds is not "interrupted".
+  const interrupted = new Set(loadAll().filter((r) => r.status === 'running' || r.status === 'rolling-back').map((r) => r.id));
+  if (interrupted.size) active = [...interrupted][0]; // no new run until they are dealt with
   setTimeout(() => {
     void (async () => {
       for (const rec of loadAll()) {
-        if (rec.status !== 'running' && rec.status !== 'rolling-back') continue;
+        if (!interrupted.has(rec.id) || (rec.status !== 'running' && rec.status !== 'rolling-back')) continue;
         active = rec.id;
         try {
           const startDone = rec.steps.find((s) => s.key === 'start')?.status === 'done';
