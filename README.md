@@ -607,16 +607,16 @@ The **production ▾** menu next to the project name creates environments: a ful
 
 ## Bring existing containers into Servify
 
-Containers already running on this machine outside Servify — an old `docker compose` setup or something started with `docker run` — can move into a project without copying data. Go to **Projects → Bring in containers**:
+Containers already running outside Servify — an old `docker compose` setup or something started with `docker run` — can move into a project without copying data, on this machine or on an [added server](#servers). Go to **Projects → Bring in containers**:
 
-1. **Pick** containers from the list. It is grouped by Compose project, with the folder of each project. Search works on names, images and projects. Servify's own containers, and those of any other Servify, are left out.
+1. **Pick** containers from the list. With added servers, first pick the server at the top (default: this machine); an offline server says so. The list is grouped by Compose project, with the folder of each project. Search works on names, images and projects. Servify's own containers, those of any other Servify and the Servify agent are left out, on every server.
 2. **Review the plan.** For each container it shows the service Servify will create:
    - the exact image it runs, pinned as `servify-migrate/<project>-<service>:pre-migration` (never pulled, so a database doesn't upgrade itself)
    - the command, user and working folder, and the variable names (secret-looking ones marked)
    - the published ports, the volumes and host folders, the health check and the start order
    
    A warning tells you what will differ. Some things would break or leave no way back, and those are refused:
-   - a host folder outside `SERVIFY_HOST_MOUNTS` (the message says which value to add)
+   - a host folder outside `SERVIFY_HOST_MOUNTS` (the message says which value to add), and any host folder on an added server (`SERVIFY_HOST_MOUNTS` lists this machine's folders, and Servify can't check a folder or its symlinks on another machine — move those files into a Docker volume first)
    - the Docker socket
    - `network_mode: host` or `container:`
    - `--rm` containers
@@ -625,7 +625,7 @@ Containers already running on this machine outside Servify — an old `docker co
    1. It pins the images.
    2. It sets the old containers' restart policy to `no` (the old policy is remembered) and stops them, dependents first.
    3. It creates the services and takes the named and anonymous volumes over in place.
-   4. It backs up the volumes while nothing runs, so database files are consistent. These are safety backups to *This machine*, listed in each service's Backups tab, and the done screen shows where.
+   4. It backs up the volumes while nothing runs, so database files are consistent. These are safety backups to *This machine* (on an added server the data is streamed from there), listed in each service's Backups tab, and the done screen shows where.
    5. It starts the services in dependency order and waits for each one to be healthy. A service is healthy when its port accepts connections, or its image's Docker health check passes; one without a port only has to keep running. The old containers are offline from the stop until their service is up, longer when the backup is big. You can skip the backup.
 4. **Done.** The old containers stay stopped. **Remove the old containers** deletes them, never their volumes. For a Compose project you also get the `docker compose down` hint (without `-v`) to remove its network. Until you remove them, don't start the old containers and don't run `docker compose up` in that folder: they would use the same data as Servify.
 
@@ -658,14 +658,16 @@ A service whose container wasn't running is set up but not started. Moving it to
 
 If Servify restarts in the middle, it rolls back on start. If the restart came during the final check, after everything started, it checks again and finishes. Only one run at a time.
 
+**On an added server** everything happens there: the services run on that server, the images are pinned and the volumes taken over in its Docker, and port clashes are checked against what Servify publishes on that server. If the server goes offline during a run, nothing is deleted. Servify waits for it (5 minutes, `SERVIFY_MIGRATE_OFFLINE_WAIT_SECONDS`) and carries on, or rolls back once it is reachable. If it stays away, the run ends with a list of what is left (new services, stopped old containers and their original restart policies), and Servify finishes the rollback by itself when the server reconnects. The agent needs no update for this.
+
 **API.** Starting a run and removing old containers are owner only (the dashboard, a signed-in phone, `SERVIFY_AUTH=none`). Listing and the dry run need write (they show details of the machine outside Servify): commands are shown with secret-looking values masked below write, and variable values are never shown.
-- `GET /api/migrate/containers[?size=1]`: containers outside Servify, grouped. `size=1` adds disk sizes, which is slow.
-- `POST /api/migrate/plan {"group": "compose:<project>"}` or `{"containers": ["name", …], "project": "<existing>", "name": "<new project>"}`: the dry run.
+- `GET /api/migrate/containers[?server=<id or name>][&size=1]`: containers outside Servify on that server (default: this machine), grouped, with `server` (`id`, `name`, `online`). An offline server answers with `"offline": true` and a `message`. `size=1` adds disk sizes, which is slow.
+- `POST /api/migrate/plan {"group": "compose:<project>", "server": "<id or name>"}` or `{"containers": ["name", …], "project": "<existing>", "name": "<new project>"}`: the dry run. `server` defaults to this machine; the plan says which server (`server`) and where backups are streamed from (`backups.from`).
 - `POST /api/migrate {…the same…, "skipBackup": false}`: starts the run (owner) and returns its record.
 - `GET /api/migrate/runs` and `GET /api/migrate/runs/:id`: steps, log, backups, outcome.
 - `POST /api/migrate/runs/:id/remove-old`: deletes the old stopped containers (owner).
 
-Agents get the MCP tools `list_docker_containers` and `plan_container_migration` (both write; the latter is a dry run). Running the migration stays in the dashboard. This works on this machine only, not on connected servers.
+Agents get the MCP tools `list_docker_containers` and `plan_container_migration` (both write; the latter is a dry run), each with an optional `server`. Running the migration stays in the dashboard.
 
 ## Configuration
 

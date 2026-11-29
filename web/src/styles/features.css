@@ -1760,6 +1760,9 @@
 .bringin-state.on {
   background: var(--ok);
 }
+.bringin .ns-server {
+  padding: 0;
+}
 .bringin-target {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

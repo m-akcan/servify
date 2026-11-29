@@ -67,13 +67,23 @@
  * releases without an app; the API, Range requests, keeping two apps; the app version a phone reports. Needs sign-in on
  * (SERVIFY_COOKIE) and SERVIFY_PASSWORD_FILE (to sign in a test phone), SERVIFY_DATA_DIR for the files on disk.
  *
- * Bringing existing containers in (ONLY=migrate): a small Compose project made with the docker CLI (mig-test-acc*:
+ * Bringing existing containers in (ONLY=migrate): a small Compose project made with the docker CLI (migr-test-acc*:
  * nginx with a named volume and a published port, redis with a named volume, a variable and cap_add), marker data in
  * both volumes; discovery, the plan (mapping and the cap_add warning), the migration (same port, same data, old
  * containers stopped with restart policy "no"), removing the old containers; then a second project whose migration
  * fails on purpose (SERVIFY_TEST_HOOKS=1 on the instance enables the `testFail` knob) and must roll back: old
  * containers running again with their restart policy, no Servify services, volumes intact. Needs `docker compose`;
- * MIGRATE_PORT (default 18471) and the next port must be free. Everything it creates is removed. About a minute.
+ * MIGRATE_PORT (default 18490) and the next port must be free. Everything it creates is removed. About a minute.
+ *
+ * The same on an ADDED server (ONLY=migrate-remote): a docker-in-docker daemon (migr-test-node, docker:27-dind, images
+ * loaded from this machine) joins through the real agent one-liner (migr-test-agent), like acceptance-servers.mjs, so
+ * start Servify with SERVIFY_AGENT_PORT, SERVIFY_AGENT_HOST=127.0.0.1, SERVIFY_AGENT_PUBLIC_HOST=host.docker.internal,
+ * SERVIFY_TEST_HOOKS=1 and SERVIFY_MIGRATE_OFFLINE_WAIT_SECONDS=10. A Compose project on that server (nginx + redis
+ * with volumes and a published port): discovery per server (agent containers left out, nothing mixed up between
+ * servers), the plan (host folders there refused), the migration (services, pinned images and containers on the
+ * server, volumes backed up from it, same port and data, old containers stopped with restart "no"), removing the old
+ * containers; a failing start that rolls back there; and the agent stopped in the middle: nothing destroyed, a list of
+ * what is left, an "offline" discovery, and the rollback finishing by itself once the agent is back. About 3 minutes.
  *
  * Push alerts on phones (ONLY=push): a fake UnifiedPush/Web Push endpoint on 127.0.0.1 decrypts what Servify sends
  * with the test phone's own keys (RFC 8291, decrypted here independently of the server's code) and checks the VAPID
@@ -2856,9 +2866,9 @@ console.log(JSON.stringify({ vector: out.toString('base64url'), longBody: long.l
 /** Bringing existing containers into Servify (ONLY=migrate): see the header. */
 async function migrateChecks() {
   console.log('\n▸ bringing existing containers in');
-  const port = Number(process.env.MIGRATE_PORT ?? 18471);
+  const port = Number(process.env.MIGRATE_PORT ?? 18490);
   const sh = (cmd, cwd) => execSync(cmd, { cwd, stdio: 'pipe' }).toString().trim();
-  const dir = mkdtempSync(join(tmpdir(), 'mig-test-acc-'));
+  const dir = mkdtempSync(join(tmpdir(), 'migr-test-acc-'));
   const compose = (name, p, capAdd) => `name: ${name}
 services:
   web:
@@ -2896,24 +2906,24 @@ networks:
   const policy = (c) => sh(`docker inspect -f '{{.HostConfig.RestartPolicy.Name}} {{.State.Status}}' ${c}`);
   const page = (p) => fetch(`http://127.0.0.1:${p}/`).then((r) => r.text()).catch(() => '');
   try {
-    up('mig-test-acc', port, true);
+    up('migr-test-acc', port, true);
     await waitFor(async () => (await page(port)).length > 0, 30_000, 'nginx up');
-    sh(`docker exec mig-test-acc-web-1 sh -c 'echo acc-marker > /usr/share/nginx/html/index.html'`);
-    sh('docker exec mig-test-acc-cache-1 redis-cli set marker kept');
-    sh('docker exec mig-test-acc-cache-1 redis-cli save');
+    sh(`docker exec migr-test-acc-web-1 sh -c 'echo acc-marker > /usr/share/nginx/html/index.html'`);
+    sh('docker exec migr-test-acc-cache-1 redis-cli set marker kept');
+    sh('docker exec migr-test-acc-cache-1 redis-cli save');
 
     const list = await api('GET', '/migrate/containers');
-    const g = list.groups.find((x) => x.id === 'compose:mig-test-acc');
+    const g = list.groups.find((x) => x.id === 'compose:migr-test-acc');
     check('discovery: the Compose project is a group with its folder, ports and volumes', g?.containers.length === 2 && !!g.workingDir && g.containers.some((c) => c.ports.some((p) => p.host === port)) && g.containers.every((c) => c.mounts.some((m) => m.type === 'volume')), JSON.stringify(g)?.slice(0, 200));
     check('discovery: no Servify containers listed', !list.groups.some((x) => x.containers.some((c) => c.name.startsWith('svf-'))));
-    const plan = await api('POST', '/migrate/plan', { group: 'compose:mig-test-acc' });
+    const plan = await api('POST', '/migrate/plan', { group: 'compose:migr-test-acc' });
     const web = plan.services.find((x) => x.slug === 'web');
     const cache = plan.services.find((x) => x.slug === 'cache');
     check('plan: services named after Compose, cache first, pinned images', plan.project.isNew && plan.services[0].slug === 'cache' && web?.dependsOn.includes('cache') && /^servify-migrate\/.*:pre-migration$/.test(web?.image.pin ?? ''));
-    check('plan: the published port is kept, volumes taken over, only changed variables (names only)', !!web?.ports.some((p) => p.host === port && p.container === 80) && web.mounts.some((m) => m.kind === 'volume' && m.dockerName === 'mig-test-acc_html') && JSON.stringify(cache?.env) === JSON.stringify([{ key: 'CACHE_GREETING', secret: false }]) && JSON.stringify(cache?.cmd) === '["redis-server","--appendonly","yes"]', JSON.stringify(cache?.env));
+    check('plan: the published port is kept, volumes taken over, only changed variables (names only)', !!web?.ports.some((p) => p.host === port && p.container === 80) && web.mounts.some((m) => m.kind === 'volume' && m.dockerName === 'migr-test-acc_html') && JSON.stringify(cache?.env) === JSON.stringify([{ key: 'CACHE_GREETING', secret: false }]) && JSON.stringify(cache?.cmd) === '["redis-server","--appendonly","yes"]', JSON.stringify(cache?.env));
     check('plan: a warning for cap_add', plan.warnings.some((w) => w.service === 'cache' && w.setting === 'cap_add'), JSON.stringify(plan.warnings));
 
-    const run = await api('POST', '/migrate', { group: 'compose:mig-test-acc' });
+    const run = await api('POST', '/migrate', { group: 'compose:migr-test-acc' });
     const done = await waitRun(run.id);
     if (done?.projectId) projectsToDelete.push(done.projectId);
     check('migration done with every step', done?.status === 'done' && done.steps.every((st) => st.status === 'done' || st.status === 'skipped'), JSON.stringify(done?.error ?? done?.steps));
@@ -2924,26 +2934,26 @@ networks:
     const cacheSvc = proj?.services.find((x) => x.slug === 'cache');
     const got = cacheSvc ? (await exec(cacheSvc.id, 'redis-cli get marker').catch(() => ({ output: '' }))).output.trim() : '';
     check('same data (redis), services running in Servify', got === 'kept' && proj.services.every((x) => x.status === 'running'), got);
-    check('old containers stopped with restart policy "no"', policy('mig-test-acc-web-1') === 'no exited' && policy('mig-test-acc-cache-1') === 'no exited');
-    const again = await api('POST', '/migrate/plan', { group: 'compose:mig-test-acc' });
+    check('old containers stopped with restart policy "no"', policy('migr-test-acc-web-1') === 'no exited' && policy('migr-test-acc-cache-1') === 'no exited');
+    const again = await api('POST', '/migrate/plan', { group: 'compose:migr-test-acc' });
     check("the old containers can't be brought in twice", again.blocked && again.warnings.some((w) => w.setting === 'already'));
     const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
-    check('remove the old containers: gone, volumes kept, compose hint', rm.removed.length === 2 && !sh("docker ps -a --format '{{.Names}}'").includes('mig-test-acc-web-1') && sh('docker volume ls -q').includes('mig-test-acc_data') && /docker compose down/.test(rm.compose?.hint ?? ''));
+    check('remove the old containers: gone, volumes kept, compose hint', rm.removed.length === 2 && !sh("docker ps -a --format '{{.Names}}'").includes('migr-test-acc-web-1') && sh('docker volume ls -q').includes('migr-test-acc_data') && /docker compose down/.test(rm.compose?.hint ?? ''));
 
     // ── a migration that fails: everything goes back
-    up('mig-test-acc-rb', port + 1, false);
+    up('migr-test-acc-rb', port + 1, false);
     await waitFor(async () => (await page(port + 1)).length > 0, 30_000, 'second nginx up');
-    sh(`docker exec mig-test-acc-rb-web-1 sh -c 'echo rb-marker > /usr/share/nginx/html/index.html'`);
+    sh(`docker exec migr-test-acc-rb-web-1 sh -c 'echo rb-marker > /usr/share/nginx/html/index.html'`);
     const before = new Set((await api('GET', '/projects')).map((p) => p.id));
-    const bad = await api('POST', '/migrate', { group: 'compose:mig-test-acc-rb', testFail: 'web' });
+    const bad = await api('POST', '/migrate', { group: 'compose:migr-test-acc-rb', testFail: 'web' });
     const rolled = await waitRun(bad.id);
     if (rolled?.status !== 'rolled-back') console.log('    (the failure knob needs SERVIFY_TEST_HOOKS=1 on the instance)');
     check('a failing start rolls back', rolled?.status === 'rolled-back' && /web/.test(rolled.error ?? ''), JSON.stringify(rolled?.error));
-    check('old containers running again with their restart policy', policy('mig-test-acc-rb-web-1') === 'unless-stopped running' && policy('mig-test-acc-rb-cache-1') === 'always running');
+    check('old containers running again with their restart policy', policy('migr-test-acc-rb-web-1') === 'unless-stopped running' && policy('migr-test-acc-rb-cache-1') === 'always running');
     const after = (await api('GET', '/projects')).filter((p) => !before.has(p.id));
-    check('no Servify services or project left behind', after.length === 0 && !sh("docker ps -a --filter label=servify.project --format '{{.Names}}'").includes('mig-test-acc-rb'));
+    check('no Servify services or project left behind', after.length === 0 && !sh("docker ps -a --filter label=servify.project --format '{{.Names}}'").includes('migr-test-acc-rb'));
     const served = await waitFor(async () => (await page(port + 1)).trim() === 'rb-marker', 20_000, 'old nginx serving');
-    check('volumes intact', !!served && sh('docker volume ls -q').includes('mig-test-acc-rb_data'));
+    check('volumes intact', !!served && sh('docker volume ls -q').includes('migr-test-acc-rb_data'));
   } finally {
     for (const id of projectsToDelete.splice(0)) await api('DELETE', `/projects/${id}`).catch(() => {});
     await sleep(2000);
@@ -2956,9 +2966,171 @@ networks:
       } catch {}
     }
     try {
-      sh("docker images --format '{{.Repository}}:{{.Tag}}' | grep '^servify-migrate/mig-test-acc' | xargs docker rmi");
+      sh("docker images --format '{{.Repository}}:{{.Tag}}' | grep '^servify-migrate/migr-test-acc' | xargs docker rmi");
     } catch {}
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
+async function migrateRemoteChecks() {
+  console.log('\n▸ bringing existing containers in on an added server');
+  const NODE = 'migr-test-node';
+  const AGENT = 'migr-test-agent';
+  const RUNVOL = 'migr-test-node-run';
+  const port = Number(process.env.MIGRATE_PORT ?? 18490) + 5;
+  const sh = (cmd, opts = {}) => execSync(cmd, { stdio: 'pipe', ...opts }).toString().trim();
+  const onNode = (cmd) => sh(`docker exec ${NODE} ${cmd}`);
+  const cleanupNode = () => {
+    try {
+      // -v: the dind image's anonymous /var/lib/docker volume goes with it.
+      sh(`docker rm -f -v ${AGENT} ${NODE} 2>/dev/null || true`);
+      sh(`docker volume rm ${RUNVOL} 2>/dev/null || true`);
+    } catch {}
+  };
+  const compose = (name, p) => `name: ${name}
+services:
+  web:
+    image: nginx:alpine
+    ports: ["${p}:80"]
+    volumes: [html:/usr/share/nginx/html]
+    restart: unless-stopped
+    depends_on: [cache]
+  cache:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [data:/data]
+    restart: always
+volumes:
+  html: { name: ${name}_html }
+  data: { name: ${name}_data }
+networks:
+  default: { name: ${name}_default }
+`;
+  const up = (name, p) => {
+    sh(`docker exec -i ${NODE} sh -c 'mkdir -p /root/${name} && cat > /root/${name}/docker-compose.yml'`, { input: compose(name, p) });
+    onNode(`sh -c 'cd /root/${name} && docker compose up -d --quiet-pull'`);
+  };
+  const page = (p) => {
+    try {
+      return onNode(`wget -qO- -T 3 http://127.0.0.1:${p}/`);
+    } catch {
+      return '';
+    }
+  };
+  const policy = (c) => onNode(`docker inspect -f '{{.HostConfig.RestartPolicy.Name}} {{.State.Status}}' ${c}`);
+  const waitRun = (id, ms = 300_000) =>
+    waitFor(async () => {
+      const r = await api('GET', `/migrate/runs/${id}`);
+      return r.status !== 'running' && r.status !== 'rolling-back' ? r : null;
+    }, ms, 'the migration to finish');
+  let serverId = null;
+  try {
+    cleanupNode();
+    sh(`docker volume create ${RUNVOL}`);
+    sh(`docker run -d --privileged --name ${NODE} -e DOCKER_TLS_CERTDIR= -v ${RUNVOL}:/var/run docker:27-dind`);
+    const dv = await waitFor(async () => onNode('docker version --format {{.Server.Version}}'), 60_000, 'the second Docker daemon');
+    check('a second Docker daemon (the added server) starts', !!dv);
+    // Images from this machine instead of pulls.
+    sh(`docker save nginx:alpine redis:7-alpine alpine:3.20 | docker exec -i ${NODE} docker load`, { maxBuffer: 1 << 30 });
+    const added = await api('POST', '/servers', { name: `migr-test-${Date.now().toString(36)}` });
+    serverId = added.server.id;
+    const inner = added.join.docker.match(/sh -c \\\n {2}'([\s\S]*)'$/)[1];
+    sh(`docker run -d --name ${AGENT} --network container:${NODE} -v ${RUNVOL}:/var/run node:22-alpine sh -c '${inner.replace(/'/g, `'\\''`)}'`);
+    const online = await waitFor(async () => (await api('GET', '/servers')).find((s) => s.id === serverId && s.status === 'online'), 60_000, 'the agent to connect');
+    check('the server joins through its agent', !!online, sh(`docker logs ${AGENT} 2>&1 | tail -3`));
+
+    up('migr-test-remote', port);
+    // An agent-looking container on the server (the real agent runs in this machine's Docker here): never listed.
+    onNode(`docker run -d --name migr-test-fakeagent alpine:3.20 sh -c 'sleep 1d # node /agent.mjs --join https://x'`);
+    onNode(`docker run -d --name migr-test-bind -v /tmp:/data alpine:3.20 sleep 1d`);
+    await waitFor(async () => page(port).length > 0, 30_000, 'nginx up on the server');
+    onNode(`docker exec migr-test-remote-web-1 sh -c 'echo remote-marker > /usr/share/nginx/html/index.html'`);
+    onNode('docker exec migr-test-remote-cache-1 redis-cli set marker kept-remote');
+    onNode('docker exec migr-test-remote-cache-1 redis-cli save');
+
+    // ── discovery
+    const list = await api('GET', `/migrate/containers?server=${serverId}`);
+    const g = list.groups.find((x) => x.id === 'compose:migr-test-remote');
+    check('discovery on the server: its Compose project, ports and volumes', list.server?.id === serverId && g?.containers.length === 2 && g.containers.some((c) => c.ports.some((p) => p.host === port)), JSON.stringify(list).slice(0, 200));
+    const names = list.groups.flatMap((x) => x.containers.map((c) => c.name));
+    check('discovery on the server: an agent container is left out', !names.includes('migr-test-fakeagent') && names.includes('migr-test-bind'), names.join(','));
+    const here = await api('GET', '/migrate/containers');
+    check("discovery here: the server's containers aren't mixed in, the agent container is left out", here.server?.id === 'local' && !here.groups.some((x) => x.id === 'compose:migr-test-remote') && !here.groups.some((x) => x.containers.some((c) => c.name === AGENT)));
+
+    // ── plan
+    const plan = await api('POST', '/migrate/plan', { group: 'compose:migr-test-remote', server: serverId });
+    const web = plan.services.find((x) => x.slug === 'web');
+    check('plan: for the server, port kept, volumes taken over, cache first', plan.server?.id === serverId && !plan.blocked && plan.services[0].slug === 'cache' && !!web?.ports.some((p) => p.host === port) && web.mounts.some((m) => m.kind === 'volume' && m.dockerName === 'migr-test-remote_html'), JSON.stringify(plan.warnings));
+    check('plan: says where the volumes are backed up from', plan.backups.from === online.name && plan.steps.some((s) => s.includes(online.name)), JSON.stringify(plan.backups));
+    const bind = await api('POST', '/migrate/plan', { containers: ['migr-test-bind'], server: serverId });
+    check('plan: host folders on an added server are refused, with the reason', bind.blocked && bind.warnings.some((w) => w.level === 'block' && /added server/.test(w.message) && !/SERVIFY_HOST_MOUNTS=/.test(w.message)), JSON.stringify(bind.warnings));
+    const wrongPlace = await api('POST', '/migrate/plan', { group: 'compose:migr-test-remote' }).catch((e) => e.message);
+    check('plan: the same group is not found on this machine', typeof wrongPlace === 'string' && /404/.test(wrongPlace), String(wrongPlace));
+
+    // ── migrate
+    const run = await api('POST', '/migrate', { group: 'compose:migr-test-remote', server: serverId });
+    const done = await waitRun(run.id);
+    if (done?.projectId) projectsToDelete.push(done.projectId);
+    check('migration on the server done with every step', done?.status === 'done' && done.nodeId === serverId && done.steps.every((st) => st.status === 'done' || st.status === 'skipped'), JSON.stringify(done?.error ?? done?.steps));
+    check('the volumes were backed up from the server first', done?.backups.length === 2 && done.backups.every((b) => b.backupId && b.sizeBytes > 0), JSON.stringify(done?.backups));
+    const proj = done?.projectId ? await api('GET', `/projects/${done.projectId}`) : null;
+    check('the services run on the server', !!proj && proj.services.length === 2 && proj.services.every((s) => s.server?.id === serverId && s.status === 'running'), JSON.stringify(proj?.services.map((s) => [s.slug, s.status, s.server?.id])));
+    check('their containers and pinned images are in the server’s Docker', /servify-migrate\/migr-test-remote-web/.test(onNode("docker images --format '{{.Repository}}'")) && onNode("docker ps --filter label=servify.service --format '{{.Names}}'").split('\n').length === 2);
+    check('same published port, same data (nginx, on the server)', page(port).trim() === 'remote-marker', page(port).slice(0, 80));
+    const cacheSvc = proj?.services.find((x) => x.slug === 'cache');
+    const got = cacheSvc ? (await exec(cacheSvc.id, 'redis-cli get marker').catch(() => ({ output: '' }))).output.trim() : '';
+    check('same data (redis, on the server)', got === 'kept-remote', got);
+    check('old containers stopped with restart policy "no" on the server', policy('migr-test-remote-web-1') === 'no exited' && policy('migr-test-remote-cache-1') === 'no exited');
+    const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
+    check('remove the old containers on the server, volumes kept', rm.removed.length === 2 && !onNode("docker ps -a --format '{{.Names}}'").includes('migr-test-remote-web-1') && onNode('docker volume ls -q').includes('migr-test-remote_data'));
+
+    // ── port clashes are per server: the same host port on this machine plans without a port block
+    sh(`docker run -d --name migr-test-localport -p 127.0.0.1:${port}:80 nginx:alpine`);
+    const localPlan = await api('POST', '/migrate/plan', { containers: ['migr-test-localport'] });
+    check('a port published by a service on the server does not block the same port here', localPlan.server?.id === 'local' && !localPlan.warnings.some((w) => w.setting === 'ports' && w.level === 'block'), JSON.stringify(localPlan.warnings));
+    sh('docker rm -f migr-test-localport');
+
+    // ── a failing start on the server rolls back
+    up('migr-test-remote-rb', port + 1);
+    await waitFor(async () => page(port + 1).length > 0, 30_000, 'second nginx up on the server');
+    onNode(`docker exec migr-test-remote-rb-web-1 sh -c 'echo rb-remote > /usr/share/nginx/html/index.html'`);
+    const before = new Set((await api('GET', '/projects')).map((p) => p.id));
+    const bad = await api('POST', '/migrate', { group: 'compose:migr-test-remote-rb', server: serverId, testFail: 'web' });
+    const rolled = await waitRun(bad.id);
+    if (rolled?.status !== 'rolled-back') console.log('    (the failure knob needs SERVIFY_TEST_HOOKS=1 on the instance)');
+    check('a failing start on the server rolls back', rolled?.status === 'rolled-back' && /web/.test(rolled.error ?? ''), JSON.stringify(rolled?.error ?? rolled?.rollbackProblems));
+    check('old containers on the server running again with their restart policy', policy('migr-test-remote-rb-web-1') === 'unless-stopped running' && policy('migr-test-remote-rb-cache-1') === 'always running');
+    check('no project or Servify containers left behind', (await api('GET', '/projects')).filter((p) => !before.has(p.id)).length === 0 && !onNode("docker ps -a --filter label=servify.project --format '{{.Names}}'").includes('migr-test-remote-rb'));
+    check('data intact, served by the old container', !!(await waitFor(async () => page(port + 1).trim() === 'rb-remote', 20_000, 'old nginx serving')));
+
+    // ── the server drops in the middle: nothing is destroyed, the rollback finishes once it is back
+    const off = await api('POST', '/migrate', { group: 'compose:migr-test-remote-rb', server: serverId, testPauseMs: 8000, testPauseAt: 'created' });
+    const paused = await waitFor(async () => (await api('GET', `/migrate/runs/${off.id}`)).log.some((l) => /Test hook: pausing/.test(l)), 120_000, 'the pause after creating the services');
+    if (!paused) console.log('    (the pause knob needs SERVIFY_TEST_HOOKS=1 on the instance)');
+    sh(`docker stop -t 1 ${AGENT}`);
+    const stuck = await waitRun(off.id, 120_000);
+    check('server offline mid-run: ends waiting, with a list of what is left', stuck?.status === 'failed' && stuck.resumeWhenOnline === true && stuck.rollbackProblems.some((p) => /still exist/.test(p)) && stuck.rollbackProblems.some((p) => /restart policy/.test(p)), JSON.stringify(stuck?.rollbackProblems ?? stuck?.error));
+    check('…and nothing on the server was destroyed (volumes and old containers still there)', onNode('docker volume ls -q').includes('migr-test-remote-rb_html') && /exited/.test(policy('migr-test-remote-rb-web-1')));
+    const offList = await api('GET', `/migrate/containers?server=${serverId}`);
+    check('discovery on an offline server says so instead of failing', offList.offline === true && /offline/.test(offList.message ?? ''), JSON.stringify(offList).slice(0, 160));
+    sh(`docker start ${AGENT}`);
+    const healed = await waitFor(async () => {
+      const r = await api('GET', `/migrate/runs/${off.id}`);
+      return r.status === 'rolled-back' ? r : null;
+    }, 120_000, 'the rollback to finish after the server is back');
+    check('once the server is back the rollback finishes by itself', !!healed && policy('migr-test-remote-rb-web-1') === 'unless-stopped running' && policy('migr-test-remote-rb-cache-1') === 'always running', JSON.stringify(healed?.rollbackProblems));
+    check('…no project left, data served by the old container again', (await api('GET', '/projects')).filter((p) => !before.has(p.id)).length === 0 && !!(await waitFor(async () => page(port + 1).trim() === 'rb-remote', 20_000, 'old nginx serving')));
+  } catch (e) {
+    check('remote migration checks ran', false, e.message);
+  } finally {
+    for (const id of projectsToDelete.splice(0)) await api('DELETE', `/projects/${id}`).catch(() => {});
+    await sleep(3000);
+    if (serverId) await api('DELETE', `/servers/${serverId}`).catch(() => {});
+    cleanupNode();
+    try {
+      sh('docker rm -f migr-test-localport 2>/dev/null || true');
+    } catch {}
   }
 }
 
@@ -2986,6 +3158,7 @@ async function main() {
   if (process.env.ONLY === 'push') return pushChecks(P);
   if (process.env.ONLY === 'logsearch') return logSearchChecks(P);
   if (process.env.ONLY === 'migrate') return migrateChecks();
+  if (process.env.ONLY === 'migrate-remote') return migrateRemoteChecks();
 
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ secrets at rest');

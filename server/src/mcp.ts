@@ -617,10 +617,13 @@ export function buildMcpServer(principal: Principal): McpServer {
   tool(
     'list_docker_containers',
     {
-      description: 'Docker containers on this machine that Servify does not manage (started with docker compose or docker run), grouped by Compose project: image (and whether its tag still points to it), state, published ports, volumes/host folders, networks, restart policy, health check. No variable values. To move them into Servify, call plan_container_migration; running the migration itself is owner-only in the dashboard (or POST /api/migrate as the owner).',
-      inputSchema: { size: z.boolean().optional().describe('Also ask Docker for disk sizes (slow on big hosts)') },
+      description: 'Docker containers that Servify does not manage (started with docker compose or docker run) on this machine or an added server, grouped by Compose project: image (and whether its tag still points to it), state, published ports, volumes/host folders, networks, restart policy, health check. No variable values. An offline server answers with offline: true. To move them into Servify, call plan_container_migration with the same server; running the migration itself is owner-only in the dashboard (or POST /api/migrate as the owner).',
+      inputSchema: {
+        size: z.boolean().optional().describe('Also ask Docker for disk sizes (slow on big hosts)'),
+        server: z.string().optional().describe('Server to look on (id or name from list_servers). Default: this machine.'),
+      },
     },
-    wrap(async ({ size }: { size?: boolean }) => (await import('./migrate.ts')).listOutsideContainers({ size: size === true })),
+    wrap(async ({ size, server }: { size?: boolean; server?: string }) => (await import('./migrate.ts')).listOutsideContainers({ size: size === true, server: server ?? null })),
   );
 
   tool(
@@ -632,9 +635,10 @@ export function buildMcpServer(principal: Principal): McpServer {
         containers: z.array(z.string()).optional().describe('Container names or ids (instead of group)'),
         project: z.string().optional().describe('Existing project to add the services to (default: a new project named after the Compose project)'),
         name: z.string().optional().describe('Name for the new project'),
+        server: z.string().optional().describe('Server the containers run on (id or name from list_servers; the services stay there). Default: this machine.'),
       },
     },
-    wrap(async (args: { group?: string; containers?: string[]; project?: string; name?: string }) => (await import('./migrate.ts')).planMigration(args, { reveal: false })),
+    wrap(async (args: { group?: string; containers?: string[]; project?: string; name?: string; server?: string }) => (await import('./migrate.ts')).planMigration(args, { reveal: false })),
   );
 
   tool(
