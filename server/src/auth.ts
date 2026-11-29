@@ -1,5 +1,5 @@
 import { scryptSync, scrypt, randomBytes, timingSafeEqual } from 'node:crypto';
-import { kv, sessionsTable, tokensTable, projects as projectsTable, type TokenRecord } from './db.ts';
+import { kv, sessionsTable, memberSessionsTable, tokensTable, projects as projectsTable, type TokenRecord } from './db.ts';
 import { id, sha256, HttpError } from './util.ts';
 import { config } from './config.ts';
 import { getSettings } from './settings.ts';
@@ -110,7 +110,30 @@ export function markReauthenticated(sid: string) {
 }
 
 export function destroySession(sid: string | undefined) {
-  if (sid) sessionsTable.delete(sid);
+  if (!sid) return;
+  sessionsTable.delete(sid);
+  memberSessionsTable.delete(sid);
+}
+
+/** A team member's session (members.ts): same lifetime and idle timeout as the owner's, in its own table. */
+export function createMemberSession(memberId: string): { id: string; maxAge: number } {
+  const sid = randomBytes(32).toString('base64url');
+  memberSessionsTable.create(sid, memberId, Date.now() + SESSION_TTL);
+  return { id: sid, maxAge: SESSION_TTL / 1000 };
+}
+
+/** The member a valid member session belongs to, or null. */
+export function memberSession(sid: string | undefined): string | null {
+  if (!sid) return null;
+  const r = memberSessionsTable.get(sid);
+  if (!r) return null;
+  const now = Date.now();
+  if (r.expiresAt <= now || now - r.seenAt > SESSION_IDLE) {
+    memberSessionsTable.delete(sid);
+    return null;
+  }
+  if (now - r.seenAt > 60_000) memberSessionsTable.touch(sid, now);
+  return r.memberId;
 }
 
 /**
@@ -202,7 +225,7 @@ export function resolveToken(raw: string | undefined, appHeader?: string): Token
  * tokenId: the token the request came with (agents and signed-in devices). projects: the project ids an agent token
  * is limited to (their environments come with them); missing = all projects. See scopes.ts.
  */
-export type Principal = { actor: Actor; scope: TokenScope; tokenId?: string; projects?: string[] };
+export type Principal = { actor: Actor; scope: TokenScope; tokenId?: string; projects?: string[]; memberId?: string };
 
 export function principalFor(opts: { cookie?: string; bearer?: string; app?: string }): Principal | null {
   if (opts.bearer) {
@@ -216,8 +239,22 @@ export function principalFor(opts: { cookie?: string; bearer?: string; app?: str
     return { actor: { type: 'agent', name: t.name }, scope, tokenId: t.id, ...(Array.isArray(t.projects) ? { projects: [...t.projects] } : {}) };
   }
   if (config.authMode === 'none') return { actor: { type: 'user', name: 'you' }, scope: 'write' };
+  // The owner's sessions table holds only the owner's sessions.
   if (validSession(opts.cookie)) return { actor: { type: 'user', name: 'you' }, scope: 'write' };
+  // A team member: their role and projects as they are right now (members.ts). Removed or disabled: signed out.
+  const memberId = memberSession(opts.cookie);
+  if (memberId) {
+    const m = memberLookup?.(memberId);
+    if (!m || m.disabled) return null;
+    return { actor: { type: 'member', name: m.name }, scope: m.scope, memberId: m.id, ...(m.projects ? { projects: [...m.projects] } : {}) };
+  }
   return null;
+}
+
+/** Set by members.ts at start (it imports this module, so it can't be imported back). */
+let memberLookup: ((id: string) => { id: string; name: string; scope: TokenScope; projects: string[] | null; disabled?: boolean } | null) | null = null;
+export function setMemberLookup(fn: typeof memberLookup) {
+  memberLookup = fn;
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);

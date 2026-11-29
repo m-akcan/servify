@@ -567,7 +567,7 @@ export interface Replica {
 export interface ActivityEntry {
   id: string;
   ts: number;
-  actorType: 'user' | 'agent' | 'system';
+  actorType: 'user' | 'agent' | 'member' | 'system';
   actor: string;
   projectId: string | null;
   serviceId: string | null;

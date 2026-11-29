@@ -141,6 +141,25 @@ The dashboard is a hand-built infinite canvas (no diagram library):
 
 The **Edge** node is the built-in router. Glowing particles flow from it into each service at a rate driven by real requests per second; each replica's LED pip brightens with the share of traffic it receives. Dashed edges are variable references between services. Stacked cards behind a node show its replicas.
 
+## Team members
+
+Besides the owner, other people can sign in to the dashboard with their own name and password (**Settings → Team**, owner only). On the sign-in page they choose **Sign in as a team member**.
+
+| Role | Can |
+| --- | --- |
+| **Viewer** | See projects, services, deployments, logs, metrics, traffic and uptime. Change nothing. |
+| **Deployer** | Also deploy, restart, roll back, run jobs and backups (like a deploy token). |
+| **Admin** | Also change services: settings, variables, volumes, domains, files (like a write token). Admins see secret values. |
+
+- **Projects:** a member can be limited to some projects (their environments and previews come with them), exactly like a project-limited token. They see nothing else, not even in the activity feed or the live events.
+- **Never the owner:** servers, instance settings, API tokens, devices, the team itself, sign-in methods, host folders, env files and everything else marked owner-only stay the owner's, whatever the role. The dashboard hides what they can't use; the API refuses it either way.
+- **Passwords:** Servify generates one when the owner adds a member and shows it once, to hand over. The member can change it by clicking their name at the top (their other sessions end). **New password** in Settings → Team gives them a new one and signs them out everywhere.
+- **Changes apply at once:** a member's role and projects are read on every request, and their open live streams end when anything about them changes. Disabling or removing a member signs them out.
+- **Sign-in:** same throttling and password policy as the owner's password (with the policy set to passkeys only, members can't sign in). Sessions end after 30 days, or 7 days unused. Member sessions are kept apart from the owner's, so an older Servify (after a rollback) never takes them for the owner. **Sign out everywhere** (Settings → Security) ends members' sessions too.
+- The activity feed names the member who did something.
+
+API (owner only): `GET /api/members`, `POST /api/members {"name": "alex", "role": "viewer" | "deployer" | "admin", "projects": ["<project id>"] | null}` (returns the password once), `PATCH /api/members/:id {"role", "projects", "disabled"}`, `POST /api/members/:id/password`, `DELETE /api/members/:id`. Members: `POST /api/auth/login {"user": "alex", "password": "…"}`, `POST /api/auth/me/password {"current", "next"}`.
+
 ## Search across all logs
 
 **Logs** in the top bar (or <kbd>/</kbd> anywhere) searches the runtime logs of every service at once, newest first. Words can appear in any order, `"exact text"` must appear as written, and the `.*` button switches to a regular expression. Filter by project and service, level (errors and warnings are read from what a line says, like the colours in the logs), stdout/stderr and time (15 minutes to the full 7 days). Click a line for the lines around it, open it in the service's own logs, or copy it; **Live** adds new matching lines on top as they arrive. The phone app has the same search behind the magnifier on its home screen, and agents get the `search_logs` and `get_log_context` MCP tools.
@@ -204,7 +223,7 @@ A token has a **scope** and, optionally, a **project list**:
 
 Deploy tokens and project-limited tokens start with `svs_` instead of `svf_`. Servify 0.2.3 and older only accept `svf_`, so if an update is rolled back to such a version, these tokens stop working rather than acting as full-access tokens.
 
-**Owner-only** actions stay owner-only for every token whatever its scope: servers, instance settings, notifications and delivery logs, tokens and devices, HTTPS settings and certificate retries, Servify updates, host folders, linking env files, automatic DNS and local-path builds, published ports, external routes and taking over Docker volumes. The dashboard, a signed-in phone and `SERVIFY_AUTH=none` are the owner.
+**Owner-only** actions stay owner-only for every token whatever its scope: servers, instance settings, notifications and delivery logs, tokens and devices, HTTPS settings and certificate retries, Servify updates, host folders, linking env files, automatic DNS, team members and local-path builds, published ports, external routes and taking over Docker volumes. The owner is the dashboard signed in with the owner password or a passkey, a signed-in phone, and `SERVIFY_AUTH=none`. [Team members](#team-members) are not the owner: they act like a token of their role.
 
 **Deploy tokens vs. deploy hooks.** A deploy hook (`/_servify/hooks/deploy/<service>/<secret>`, under a service's Settings) redeploys one service as configured and says nothing back. A deploy token covers several services or projects, can ship a specific image tag, restart or roll back, and can follow the deploy and read its logs, so CI can wait for the result and fail the build:
 

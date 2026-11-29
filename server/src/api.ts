@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import * as members from './members.ts';
 import * as gitstatus from './gitstatus.ts';
 import * as dns from './dns.ts';
 import { checkEnvFile, linkEnvFile, takeEnvFile, unlinkEnvFile } from './envfile.ts';
@@ -20,6 +21,7 @@ import {
   setPassword,
   checkPassword,
   createSession,
+  createMemberSession,
   destroySession,
   principalFor,
   createToken,
@@ -42,7 +44,7 @@ import { passwordPolicy, passwordRefusal, setPasswordPolicy, usablePasskeys, rel
 import { loginOptions, verifyLogin, registrationOptions, verifyRegistration, listPasskeys, publicPasskey, cleanName, PasskeyError } from './passkeys.ts';
 import { startPairing, pollPairing, listPairings, decidePairing, denyAllPairings } from './pairing.ts';
 import { ipKey, Limiter } from './access.ts';
-import { passkeysTable, sessionsTable } from './db.ts';
+import { passkeysTable, sessionsTable, memberSessionsTable } from './db.ts';
 import { tokensTable, deployments as deploymentsTable, services as servicesTable } from './db.ts';
 import { HttpError } from './util.ts';
 import { config } from './config.ts';
@@ -103,6 +105,18 @@ async function jsonBody<T = any>(c: Context): Promise<T> {
  * Register the abort listener before any await: Hono never calls onAbort listeners added
  * after the client has already gone, which would leak subscriptions and Docker streams.
  */
+/**
+ * A team member's open streams end as soon as anything about them changes (role, projects, disabled, password,
+ * removed): what a stream sends was decided when it opened. The dashboard reconnects with what they may see now.
+ */
+function endOnMemberChange(p: { memberId?: string }, stream: { abort: () => void; onAbort: (fn: () => void) => void }) {
+  if (!p.memberId) return;
+  const off = members.onMemberChange((id) => {
+    if (id === p.memberId) stream.abort();
+  });
+  stream.onAbort(off);
+}
+
 function abortSignal(stream: { onAbort: (fn: () => void) => void }) {
   let aborted = false;
   let resolve!: () => void;
@@ -216,6 +230,11 @@ api.get('/auth/status', (c) => {
     authMode: config.authMode,
     version: config.version,
     features: APP_FEATURES,
+    /** Signed in as a team member (not the owner): who, and what they may do. */
+    member: p?.memberId ? (() => {
+      const m = members.memberById(p.memberId);
+      return m ? { name: m.name, role: m.role, projects: m.projects } : null;
+    })() : null,
     /** May this client sign in with the owner password (the password policy, for its address)? */
     passwordSignIn: refusal ? { allowed: false, code: refusal.code, reason: refusal.message } : { allowed: true },
     /** Can passkeys be used on the host this was asked on (HTTPS or localhost, a host name Servify answers on)? */
@@ -233,9 +252,41 @@ api.post('/auth/setup', async (c) => {
 
 api.post('/auth/login', async (c) => {
   if (config.authMode === 'none') throw new HttpError(400, 'sign-in is turned off on this Servify (SERVIFY_AUTH=none)');
-  const { password } = await jsonBody<{ password: string }>(c);
+  const { password, user } = await jsonBody<{ password: string; user?: string }>(c);
+  if (typeof user === 'string' && user.trim()) {
+    // A team member (members.ts): same password policy and per-address throttle as the owner's password.
+    const client = clientOf(c);
+    const refusal = passwordRefusal(client);
+    if (refusal) refuse(refusal);
+    await beforeAttempt('password', client);
+    const m = await members.memberSignIn(user, password);
+    if (!m) {
+      attemptFailed('password', 'password', client);
+      throw new HttpError(401, 'wrong name or password');
+    }
+    attemptSucceeded('password', client);
+    setSessionCookie(c, createMemberSession(m.id));
+    return c.json({ ok: true, member: { name: m.name, role: m.role } });
+  }
   await passwordAttempt(c, password, 'password');
   setSessionCookie(c, createSession());
+  return c.json({ ok: true });
+});
+
+/** A team member changes their own password; their other sessions end, this one gets a new session. */
+api.post('/auth/me/password', async (c) => {
+  const sid = getCookie(c, SESSION_COOKIE);
+  const p = principalFor({ cookie: sid });
+  if (!p?.memberId) throw new HttpError(400, 'only team members change their password here (the owner uses `servify auth reset` or Settings → Security)');
+  const { current, next } = await jsonBody<{ current?: string; next?: string }>(c);
+  await beforeAttempt('password', clientOf(c));
+  try {
+    await members.changeOwnPassword(p.memberId, current, next);
+  } catch (e) {
+    if ((e as HttpError).status === 401) attemptFailed('password', 'confirm', clientOf(c));
+    throw e;
+  }
+  setSessionCookie(c, createMemberSession(p.memberId));
   return c.json({ ok: true });
 });
 
@@ -508,6 +559,7 @@ api.put('/auth/password-policy', async (c) => {
 api.post('/auth/signout-all', async (c) => {
   const { devices } = await jsonBody<{ devices?: boolean }>(c);
   const n = sessionsTable.deleteAll();
+  memberSessionsTable.deleteAll(); // team members too: this is the button for "someone may have a session"
   let d = 0;
   if (devices === true) {
     for (const t of tokensTable.list().filter((t) => t.kind === 'device')) {
@@ -1022,6 +1074,7 @@ api.delete('/services/:id/loadtest', (c) => c.json(ops.stopLoadTest(ops.getServi
 api.get('/services/:id/logs/stream', (c) => {
   const svc = ops.getServiceOrThrow(c.req.param('id'));
   return streamSSE(c, async (stream) => {
+    endOnMemberChange(c.get('principal'), stream);
     const sig = abortSignal(stream);
     const backlog = await ops.serviceLogs(svc.id, { tail: Number(c.req.query('tail') ?? 300) });
     if (sig.aborted) return;
@@ -1072,6 +1125,7 @@ api.get('/logs/search/stream', (c) => {
   const query = logSearchQuery(c);
   const p = c.get('principal');
   return streamSSE(c, async (stream) => {
+    endOnMemberChange(c.get('principal'), stream);
     const sig = abortSignal(stream);
     const queue: logsearch.Hit[] = [];
     let flushTimer: NodeJS.Timeout | null = null;
@@ -1121,6 +1175,7 @@ api.post('/deployments/:id/cancel', (c) => c.json(dep(c, ops.cancelDeployment(ac
 api.get('/deployments/:id/logs/stream', (c) => {
   const depId = c.req.param('id');
   return streamSSE(c, async (stream) => {
+    endOnMemberChange(c.get('principal'), stream);
     const sig = abortSignal(stream);
     const lines = readDeploymentLog(depId).map((l) => {
       const sp = l.indexOf(' ');
@@ -1145,6 +1200,7 @@ api.get('/events', (c) => {
   const v = view(c);
   const p = c.get('principal');
   return streamSSE(c, async (stream) => {
+    endOnMemberChange(c.get('principal'), stream);
     const sig = abortSignal(stream);
     await stream.writeSSE({ event: 'message', data: JSON.stringify({ type: 'hello', version: config.version } satisfies ServerEvent) });
     const unsub = bus.subscribe((raw) => {
@@ -1326,6 +1382,11 @@ api.post('/settings/registries/:id/test', async (c) => {
   return c.json(await testRegistryLogin(c.req.param('id')));
 });
 // Servify's own backup (selfbackup.ts) and the recovery after a restore: owner only.
+api.get('/members', (c) => c.json(members.listMembers()));
+api.post('/members', async (c) => c.json(members.createMember(actor(c), (await jsonBody(c)) ?? {}), 201));
+api.patch('/members/:id', async (c) => c.json(members.updateMember(actor(c), c.req.param('id'), (await jsonBody(c)) ?? {})));
+api.post('/members/:id/password', (c) => c.json(members.resetMemberPassword(actor(c), c.req.param('id'))));
+api.delete('/members/:id', (c) => c.json(members.deleteMember(actor(c), c.req.param('id'))));
 api.get('/settings/github', (c) => c.json(gitstatus.publicGitHub()));
 api.put('/settings/github', async (c) => c.json(gitstatus.updateGitHub(actor(c), (await jsonBody(c)) ?? {})));
 api.get('/settings/dns', (c) => c.json(dns.publicDns()));

@@ -17,7 +17,7 @@ export const bus = new Bus();
 bus.setMaxListeners(0);
 
 /** Who is performing an action — threaded through the service layer so agent actions are attributable. */
-export type Actor = { type: 'user' | 'agent' | 'system'; name: string };
+export type Actor = { type: 'user' | 'agent' | 'member' | 'system'; name: string };
 export const SYSTEM: Actor = { type: 'system', name: 'servify' };
 
 export function recordActivity(actor: Actor, action: string, summary: string, projectId: string | null = null, serviceId: string | null = null) {

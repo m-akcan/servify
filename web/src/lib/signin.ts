@@ -3,7 +3,8 @@ import { api, ApiError } from './api.ts';
 
 export type PasskeySignIn = { available: true; rpId: string } | { available: false; reason: string };
 export type PasswordSignIn = { allowed: true } | { allowed: false; code: string; reason: string };
-export type AuthStatus = { setUp: boolean; authenticated: boolean; authMode: 'password' | 'none'; passwordSignIn?: PasswordSignIn; passkeySignIn?: PasskeySignIn };
+export type MemberInfo = { name: string; role: 'viewer' | 'deployer' | 'admin'; projects: string[] | null };
+export type AuthStatus = { setUp: boolean; authenticated: boolean; authMode: 'password' | 'none'; passwordSignIn?: PasswordSignIn; passkeySignIn?: PasskeySignIn; member?: MemberInfo | null };
 
 /**
  * Can this page use passkeys? The server decides for the host (HTTPS or localhost, a host name it answers on — an IP

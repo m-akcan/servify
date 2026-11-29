@@ -411,6 +411,8 @@ export function Home() {
   const bases = projects.filter((p) => !p.parentId);
   const loaded = useStore((s) => s.projectsLoaded);
   const system = useStore((s) => s.system);
+  // Team members (Settings → Team) don't create, import or bring in projects: that's the owner's.
+  const owner = !useStore((s) => s.auth.member);
   const [open, setOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [bringing, setBringing] = useState(false);
@@ -484,15 +486,19 @@ export function Home() {
                 </div>
               </>
             )}
-            <Button icon="download" onClick={() => setImporting(true)}>
-              Import
-            </Button>
-            <Button icon="box" onClick={() => setBringing(true)} title="Move containers that run outside Servify (docker compose, docker run) into a project">
-              Bring in containers
-            </Button>
-            <Button variant="primary" icon="plus" onClick={() => setOpen(true)}>
-              New project
-            </Button>
+            {owner && (
+              <>
+                <Button icon="download" onClick={() => setImporting(true)}>
+                  Import
+                </Button>
+                <Button icon="box" onClick={() => setBringing(true)} title="Move containers that run outside Servify (docker compose, docker run) into a project">
+                  Bring in containers
+                </Button>
+                <Button variant="primary" icon="plus" onClick={() => setOpen(true)}>
+                  New project
+                </Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -536,8 +542,8 @@ export function Home() {
 
         {loaded && projects.length === 0 ? (
           <div className="home-empty rise-in" style={{ animationDelay: '120ms' }}>
-            <Empty icon="sparkle" title="Nothing here yet" body="Create a project, then drop in services from GitHub, Docker images, a local folder or a template.">
-              <div className="row" style={{ marginTop: 10, gap: 8 }}>
+            <Empty icon="sparkle" title="Nothing here yet" body={owner ? 'Create a project, then drop in services from GitHub, Docker images, a local folder or a template.' : 'No projects are shared with you yet. Ask the owner.'}>
+              {owner && <div className="row" style={{ marginTop: 10, gap: 8 }}>
                 <Button variant="primary" icon="plus" onClick={() => setOpen(true)}>
                   Create your first project
                 </Button>
@@ -556,7 +562,7 @@ export function Home() {
                 >
                   Try the demo
                 </Button>
-              </div>
+              </div>}
             </Empty>
           </div>
         ) : filtering && visible.length === 0 ? (
@@ -588,10 +594,12 @@ export function Home() {
                 </div>
               </button>
             ))}
-            <button className="project-card project-new rise-in" style={{ animationDelay: `${80 + listed.length * 50}ms` }} onClick={() => setOpen(true)}>
-              <Icon name="plus" size={20} />
-              <span>New project</span>
-            </button>
+            {owner && (
+              <button className="project-card project-new rise-in" style={{ animationDelay: `${80 + listed.length * 50}ms` }} onClick={() => setOpen(true)}>
+                <Icon name="plus" size={20} />
+                <span>New project</span>
+              </button>
+            )}
           </div>
         )}
       </div>

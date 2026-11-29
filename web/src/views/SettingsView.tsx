@@ -10,6 +10,7 @@ import { SignInCards } from './SecuritySignIn.tsx';
 import { ReclaimSpace } from './Reclaim.tsx';
 import { SelfBackup } from './SelfBackup.tsx';
 import { DnsSettings } from './DnsSettings.tsx';
+import { TeamSettings } from './TeamSettings.tsx';
 import { installAndWait, type UpdateStatus, type Release as UpdateRelease } from '../lib/updateflow.ts';
 import { TrafficAlertsCard, type TrafficAlertSettings } from '../components/TrafficAlerts.tsx';
 
@@ -100,6 +101,7 @@ const SECTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: 'webhooks', label: 'Git webhooks', icon: 'webhook' },
   { id: 'reclaim', label: 'Reclaim space', icon: 'layers' },
   { id: 'registries', label: 'Registry logins', icon: 'key' },
+  { id: 'team', label: 'Team', icon: 'user' },
   { id: 'security', label: 'Security', icon: 'shield' },
 ];
 
@@ -151,6 +153,7 @@ export function SettingsView({ section }: { section?: string }) {
                 {active === 'backups' && <Backups settings={settings} reload={load} />}
                 {active === 'selfbackup' && <SelfBackup destinations={settings.backups.destinations as any} />}
                 {active === 'dns' && <DnsSettings />}
+                {active === 'team' && <TeamSettings />}
                 {active === 'webhooks' && <Webhooks settings={settings} reload={load} />}
                 {active === 'reclaim' && <ReclaimSpace />}
                 {active === 'registries' && <RegistryLogins />}

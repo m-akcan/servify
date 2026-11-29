@@ -1,5 +1,5 @@
 import { useSyncExternalStore, useRef, useEffect, useState } from 'react';
-import type { AuthStatus, PasswordSignIn, PasskeySignIn } from './signin.ts';
+import type { AuthStatus, PasswordSignIn, PasskeySignIn, MemberInfo } from './signin.ts';
 import { api, sse } from './api.ts';
 import type { ActivityEntry, Deployment, ProjectListItem, Replica, ServerEvent, ServiceView, SystemInfo, Template, Project, VolumeRecord } from './types.ts';
 
@@ -34,7 +34,7 @@ export type ProjectState = {
 };
 
 type AppState = {
-  auth: { checked: boolean; setUp: boolean; authenticated: boolean; authMode: 'password' | 'none'; passwordSignIn?: PasswordSignIn; passkeySignIn?: PasskeySignIn };
+  auth: { checked: boolean; setUp: boolean; authenticated: boolean; authMode: 'password' | 'none'; passwordSignIn?: PasswordSignIn; passkeySignIn?: PasskeySignIn; member?: MemberInfo | null };
   system: SystemInfo | null;
   projects: ProjectListItem[];
   projectsLoaded: boolean;

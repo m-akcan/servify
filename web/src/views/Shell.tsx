@@ -3,7 +3,7 @@ import { ProjectMark } from '../components/ProjectMark.tsx';
 import { useStore } from '../lib/store.ts';
 import { navigate, useRoute, projectPath } from '../lib/router.ts';
 import { Icon } from '../components/Icon.tsx';
-import { Tooltip, openMenuAt, Kbd } from '../components/ui.tsx';
+import { Tooltip, openMenuAt, Kbd, Modal, Button, toast } from '../components/ui.tsx';
 import { openPalette } from '../components/CommandPalette.tsx';
 import { getThemePref, setThemePref } from '../lib/theme.ts';
 import { api } from '../lib/api.ts';
@@ -88,9 +88,10 @@ function LowDiskBanner({ connected }: { connected: boolean }) {
 }
 
 /** Notification channels that keep failing (checked every minute): a dot on the settings button. */
-function useFailingChannels(): number {
+function useFailingChannels(skip: boolean): number {
   const [n, setN] = useState(0);
   useEffect(() => {
+    if (skip) return;
     const load = () =>
       api
         .get<Record<string, { failing: boolean }>>('/settings/notifications/health')
@@ -99,8 +100,50 @@ function useFailingChannels(): number {
     void load();
     const t = setInterval(load, 60_000);
     return () => clearInterval(t);
-  }, []);
+  }, [skip]);
   return n;
+}
+
+const ROLE_LABEL = { viewer: 'can look', deployer: 'can deploy', admin: 'can change services' } as const;
+
+/** A team member's own password (members.ts). */
+function MemberPassword({ onClose }: { onClose: () => void }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.post('/auth/me/password', { current, next });
+      toast({ title: 'Password changed', body: 'Your other sessions were signed out.', tone: 'ok' });
+      onClose();
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open onClose={onClose} width={420}>
+      <form onSubmit={submit} style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <h2 className="h2">Change your password</h2>
+        <input className="input" type="password" placeholder="Current password" autoComplete="current-password" autoFocus value={current} onChange={(e) => setCurrent(e.target.value)} />
+        <input className="input" type="password" placeholder="New password (10+ characters)" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+        {err && <div className="auth-error">{err}</div>}
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={!current || next.length < 10}>
+            Change password
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -111,7 +154,9 @@ export function Shell({ children }: { children: ReactNode }) {
   const current = route.name === 'project' ? projects.find((p) => p.slug === route.project || p.id === route.project) : null;
   const base = current?.parentId ? projects.find((p) => p.id === current.parentId) ?? current : current;
   const [theme, setTheme] = useState(getThemePref());
-  const failingChannels = useFailingChannels();
+  const member = useStore((s) => s.auth.member);
+  const [pwOpen, setPwOpen] = useState(false);
+  const failingChannels = useFailingChannels(!!member);
 
   const switchProject = (el: HTMLElement) =>
     openMenuAt(el, [
@@ -183,6 +228,8 @@ export function Shell({ children }: { children: ReactNode }) {
               Logs
             </button>
           </Tooltip>
+          {!member && (
+          <>
           <Tooltip label="Servers — run services on other machines" side="bottom">
             <button className={`btn btn-ghost btn-sm ${route.name === 'servers' ? 'active' : ''}`} onClick={() => navigate('/servers')}>
               <Icon name="server" size={15} />
@@ -201,6 +248,16 @@ export function Shell({ children }: { children: ReactNode }) {
               {failingChannels > 0 && <span className="tls-dot" data-tls="failed" data-testid="notify-failing-dot" style={{ position: 'absolute', top: 3, right: 3, width: 7, height: 7 }} />}
             </button>
           </Tooltip>
+          </>
+          )}
+          {member && (
+            <Tooltip label={`Signed in as ${member.name}: ${ROLE_LABEL[member.role]}${member.projects ? `, in ${member.projects.length} project${member.projects.length === 1 ? '' : 's'}` : ''}. Click to change your password.`} side="bottom">
+              <button className="member-chip" onClick={() => setPwOpen(true)} data-testid="member-chip">
+                <Icon name="user" size={12} />
+                {member.name} · {member.role}
+              </button>
+            </Tooltip>
+          )}
           <Tooltip label={theme === 'dark' ? 'Light theme' : 'Dark theme'} side="bottom">
             <button className="btn btn-ghost btn-sm btn-icon" onClick={cycleTheme} aria-label="Toggle theme">
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
@@ -222,6 +279,7 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
         </div>
       </header>
+      {pwOpen && <MemberPassword onClose={() => setPwOpen(false)} />}
       <LowDiskBanner connected={connected} />
       <main className="main">
         {children}

@@ -23,7 +23,7 @@ import { hookGate, hookFailed } from './access.ts';
 import type { Context } from 'hono';
 import { startMetrics, pruneMetrics } from './metrics.ts';
 import { startBackgroundJobs, imageGc, removeStaleBuildDirs } from './jobs.ts';
-import { sessionsTable, migrateSealing, migrateAccessLog, migrateSessions, migrateRepoCredentials } from './db.ts';
+import { sessionsTable, memberSessionsTable, migrateSealing, migrateAccessLog, migrateSessions, migrateRepoCredentials } from './db.ts';
 import { SealError, keySource, keyPath } from './crypto.ts';
 import { recoverInterrupted } from './deployer.ts';
 import { startScheduler } from './cronjobs.ts';
@@ -227,7 +227,10 @@ async function main() {
   (await import('./nodes.ts')).startServers();
   (await import('./external.ts')).startExternal();
   (await import('./migrate.ts')).startMigrations();
-  setInterval(() => sessionsTable.prune(SESSION_IDLE), 3600_000);
+  setInterval(() => {
+    sessionsTable.prune(SESSION_IDLE);
+    memberSessionsTable.prune(SESSION_IDLE);
+  }, 3600_000);
 
   serve({ fetch: app.fetch, hostname: config.host, port: config.port }, () => {
     void docker.ping().then((ok) => settleUpdate({ docker: !!ok }), () => settleUpdate({ docker: false }));

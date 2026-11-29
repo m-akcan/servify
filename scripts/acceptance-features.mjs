@@ -3721,6 +3721,110 @@ async function maintenanceChecks() {
   check('on with no window shows it; removed, the app answers', again === 503 && (await hit(host)).status === 200, String(again));
 }
 
+/**
+ * Team members (ONLY=members; needs a Servify with sign-in, owner cookie in SERVIFY_COOKIE): a viewer, a deployer
+ * limited to one project and an admin sign in with name and password. Viewers change nothing; deployers deploy only in
+ * their project and can't change services; admins change services but nothing owner-only (servers, settings, tokens,
+ * team, env files, DNS). Role changes apply at once; disabling, a new password and removal sign them out; a member
+ * changes their own password; wrong passwords and unknown names get the same answer; the activity names the member.
+ */
+async function memberChecks() {
+  console.log('\n▸ team members');
+  const as = async (cookie, method, path, body) => {
+    const res = await fetch(BASE + '/api' + path, { method, headers: { 'content-type': 'application/json', origin: BASE, ...(cookie ? { cookie } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    let json = {};
+    try { json = await res.json(); } catch {}
+    return { status: res.status, json, cookie: (res.headers.get('set-cookie') ?? '').split(';')[0] };
+  };
+  const login = async (user, password) => as(null, 'POST', '/auth/login', { user, password });
+  const A = await api('POST', '/projects', { name: `team-a-${Date.now().toString(36)}` });
+  const B = await api('POST', '/projects', { name: `team-b-${Date.now().toString(36)}` });
+  projectsToDelete.push(A.id, B.id);
+  const sa = (await api('POST', `/projects/${A.id}/services`, { name: 'web', image: 'nginx:alpine', port: 80, deploy: false })).service;
+  const sb = (await api('POST', `/projects/${B.id}/services`, { name: 'web', image: 'nginx:alpine', port: 80, deploy: false })).service;
+  const created = [];
+  try {
+    const vic = await api('POST', '/members', { name: 'vic', role: 'viewer' });
+    const dee = await api('POST', '/members', { name: 'dee', role: 'deployer', projects: [A.id] });
+    const ada = await api('POST', '/members', { name: 'ada', role: 'admin' });
+    created.push(vic.member.id, dee.member.id, ada.member.id);
+    check('the owner adds members; each gets a generated password, shown once', vic.password?.length >= 16 && !('passwordHash' in vic.member) && (await api('GET', '/members')).every((m) => !('passwordHash' in m)));
+    const dup = await api('POST', '/members', { name: 'vic', role: 'viewer' }).catch((e) => e.message);
+    check('names are unique', /409/.test(String(dup)), String(dup));
+    const wrong = await login('vic', 'nope');
+    const ghost = await login('nobody', 'nope');
+    check('a wrong password and an unknown name get the same answer', wrong.status === 401 && ghost.status === 401 && wrong.json.error === ghost.json.error, JSON.stringify([wrong.json, ghost.json]));
+    const v = await login('vic', vic.password);
+    const st = await as(v.cookie, 'GET', '/auth/status');
+    check('a member signs in; the status says who and what role', v.status === 200 && st.json.authenticated && st.json.member?.name === 'vic' && st.json.member.role === 'viewer', JSON.stringify(st.json.member));
+    const vp = await as(v.cookie, 'GET', '/projects');
+    const vw = await as(v.cookie, 'PATCH', `/services/${sa.id}`, { startCommand: 'x' });
+    const vd = await as(v.cookie, 'POST', `/services/${sa.id}/deploy`);
+    check('a viewer sees projects but changes nothing', vp.status === 200 && vp.json.some((p) => p.id === A.id) && vw.status === 403 && vd.status === 403, JSON.stringify([vp.status, vw.status, vd.status]));
+    const d = await login('dee', dee.password);
+    const dp = await as(d.cookie, 'GET', '/projects');
+    const dDeploy = await as(d.cookie, 'POST', `/services/${sa.id}/deploy`);
+    const dOther = await as(d.cookie, 'POST', `/services/${sb.id}/deploy`);
+    const dWrite = await as(d.cookie, 'PATCH', `/services/${sa.id}`, { startCommand: 'x' });
+    check('a deployer limited to one project sees and deploys only there, and can\'t change services', dp.json.length === 1 && dp.json[0].id === A.id && dDeploy.status < 300 && dOther.status >= 403 && dWrite.status === 403, JSON.stringify([dp.json.map((p) => p.name), dDeploy.status, dOther.status, dWrite.status]));
+    const a = await login('ada', ada.password);
+    if (DATA) {
+      const q = (sql) => execSync(`sqlite3 ${JSON.stringify(join(DATA, 'servify.db'))} ${JSON.stringify(sql)}`).toString().trim();
+      const owners = q('SELECT COUNT(*) FROM sessions'), memberRows = q('SELECT COUNT(*) FROM member_sessions');
+      check('member sessions never land in the owner\'s sessions table (an older Servify would read them as the owner)', Number(memberRows) >= 3 && Number(owners) >= 1 && q("SELECT COUNT(*) FROM sessions WHERE id IN (SELECT id FROM member_sessions)") === '0', JSON.stringify({ owners, memberRows }));
+    }
+    // An open event stream ends when anything about the member changes.
+    const ctl = new AbortController();
+    const res = await fetch(BASE + '/api/events', { headers: { cookie: a.cookie, origin: BASE }, signal: ctl.signal });
+    const reader = res.body.getReader();
+    await reader.read(); // hello
+    const ended = (async () => { try { for (;;) { const r = await reader.read(); if (r.done) return true; } } catch { return true; } })();
+    await api('PATCH', `/members/${ada.member.id}`, { role: 'admin' });
+    const closed = await Promise.race([ended, sleep(5000).then(() => false)]);
+    ctl.abort();
+    check('an open event stream ends when the member is changed', res.status === 200 && closed === true, String(closed));
+    const aw = await as(a.cookie, 'PATCH', `/services/${sb.id}`, { startCommand: 'echo hi' });
+    const ownerOnly = await Promise.all([
+      as(a.cookie, 'POST', '/servers', { name: 'x' }),
+      as(a.cookie, 'PUT', '/settings/dns', { enabled: false }),
+      as(a.cookie, 'GET', '/tokens'),
+      as(a.cookie, 'POST', '/members', { name: 'evil', role: 'admin' }),
+      as(a.cookie, 'PATCH', `/members/${ada.member.id}`, { role: 'admin' }),
+      as(a.cookie, 'PUT', `/services/${sa.id}/env-file`, { path: '/etc/passwd' }),
+      as(a.cookie, 'PATCH', '/settings/general', { dashboardUrl: 'http://x' }),
+      as(a.cookie, 'POST', '/auth/reauth', { password: 'x' }),
+    ]);
+    check('an admin changes services', aw.status === 200, JSON.stringify(aw.json).slice(0, 200));
+    check('…but nothing owner-only (servers, settings, tokens, team, env files, sign-in methods)', ownerOnly.every((r) => r.status === 403), JSON.stringify(ownerOnly.map((r) => r.status)));
+    const act = await api('GET', '/activity?limit=50').catch(() => []);
+    const entries = Array.isArray(act) ? act : act.entries ?? [];
+    check('the activity names the member', entries.some((e) => e.actor === 'ada' && e.actorType === 'member'), JSON.stringify(entries.slice(0, 3)));
+    await api('PATCH', `/members/${vic.member.id}`, { role: 'deployer' });
+    const vd2 = await as(v.cookie, 'POST', `/services/${sa.id}/deploy`);
+    check('a role change applies at once (same session)', vd2.status < 300, String(vd2.status));
+    await api('PATCH', `/members/${dee.member.id}`, { disabled: true });
+    const dGone = await as(d.cookie, 'GET', '/projects');
+    const dLogin = await login('dee', dee.password);
+    check('disabled: signed out, and can\'t sign in', dGone.status === 401 && dLogin.status === 401, JSON.stringify([dGone.status, dLogin.status]));
+    const badChange = await as(a.cookie, 'POST', '/auth/me/password', { current: 'wrong', next: 'a-new-password-1' });
+    const a2 = await login('ada', ada.password);
+    const change = await as(a.cookie, 'POST', '/auth/me/password', { current: ada.password, next: 'a-new-password-1' });
+    const oldOther = await as(a2.cookie, 'GET', '/projects');
+    const newCookie = await as(change.cookie, 'GET', '/projects');
+    const relog = await login('ada', 'a-new-password-1');
+    check('a member changes their own password: other sessions end, theirs goes on', badChange.status === 401 && change.status === 200 && oldOther.status === 401 && newCookie.status === 200 && relog.status === 200, JSON.stringify([badChange.status, change.status, oldOther.status, newCookie.status, relog.status]));
+    const reset = await api('POST', `/members/${ada.member.id}/password`);
+    const afterReset = await as(relog.cookie, 'GET', '/projects');
+    check('a new password from the owner signs them out', reset.password && afterReset.status === 401, String(afterReset.status));
+    await api('DELETE', `/members/${vic.member.id}`);
+    check('removed: signed out', (await as(v.cookie, 'GET', '/projects')).status === 401);
+    const ownerStatus = await api('GET', '/auth/status');
+    check('the owner is still the owner', ownerStatus.authenticated && !ownerStatus.member);
+  } finally {
+    for (const id of created) await api('DELETE', `/members/${id}`).catch(() => {});
+  }
+}
+
 /** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
 async function migrateRemoteChecks() {
   console.log('\n▸ bringing existing containers in on an added server');
@@ -4007,6 +4111,7 @@ async function main() {
   if (process.env.ONLY === 'dns') return dnsChecks();
   if (process.env.ONLY === 'gitstatus') return gitStatusChecks();
   if (process.env.ONLY === 'maintenance') return maintenanceChecks();
+  if (process.env.ONLY === 'members') return memberChecks();
   const P = await api('POST', '/projects', { name: `features-${Date.now().toString(36)}` });
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);

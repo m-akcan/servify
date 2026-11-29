@@ -1427,6 +1427,21 @@ a.panel-link:hover {
   background: var(--bg-3);
   color: var(--text-2);
 }
+.auth-switch {
+  display: block;
+  margin: 14px auto 0;
+  font-size: 12.5px;
+}
+.member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
 .dns-list {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);

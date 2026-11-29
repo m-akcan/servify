@@ -36,6 +36,7 @@ const TOKENS = 'only the owner can manage tokens';
 const DEVICES = 'only the owner can manage devices';
 const SIGNIN = 'only the owner can manage sign-in';
 const PUSH = 'push alerts are set up from the Servify app on a phone';
+const MEMBERS = 'only the owner can manage team members';
 const ENVFILE = 'Linking an env file reads a file on the server, so only the owner can do it in the dashboard, not with an agent token';
 const SERVERS = 'Managing servers can only be set by the owner in the dashboard, not with an agent token';
 
@@ -53,6 +54,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'POST /auth/login': { level: 'public' },
   'POST /auth/device': { level: 'public' },
   'POST /auth/logout': { level: 'public' },
+  // A team member's own password: checks its own session (members.ts), before the token gate.
+  'POST /auth/me/password': { level: 'public' },
   // Passkey sign-in (throttled per address: challenges by a token bucket, failures by the sign-in throttle).
   'POST /auth/passkey/options': { level: 'public' },
   'POST /auth/passkey/login': { level: 'public' },
@@ -262,6 +265,11 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'DELETE /settings/backups/destinations/:id': { level: 'owner', ownerMessage: SETTINGS },
   'GET /settings/webhooks/deliveries': { level: 'owner', ownerMessage: SETTINGS },
   // Servify's own backup: the recovery key opens every secret, so all of it is the owner's.
+  'GET /members': { level: 'owner', ownerMessage: MEMBERS },
+  'POST /members': { level: 'owner', ownerMessage: MEMBERS },
+  'PATCH /members/:id': { level: 'owner', ownerMessage: MEMBERS },
+  'POST /members/:id/password': { level: 'owner', ownerMessage: MEMBERS },
+  'DELETE /members/:id': { level: 'owner', ownerMessage: MEMBERS },
   'GET /settings/github': { level: 'owner', ownerMessage: SETTINGS },
   'PUT /settings/github': { level: 'owner', ownerMessage: SETTINGS },
   'GET /settings/dns': { level: 'owner', ownerMessage: SETTINGS },

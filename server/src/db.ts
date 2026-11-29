@@ -43,6 +43,9 @@ for (const col of ['created_at', 'seen_at', 'reauth_at']) {
     // already there
   }
 }
+// Team members' sessions (members.ts) live in a table of their own: an older Servify (after a rollback or a recovery
+// onto an older build) reads every row of `sessions` as the owner, and never reads this one.
+db.exec('CREATE TABLE IF NOT EXISTS member_sessions (id TEXT PRIMARY KEY, member_id TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL)');
 // Log lines: the level read from the text when stored (0 none, 1 warn, 2 error) for "search across all logs". Rows
 // written before (or by an older version) have NULL: the search reads their level from the text instead.
 try {
@@ -404,6 +407,33 @@ export const sessionsTable = {
   prune(idleMs?: number) {
     db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
     if (idleMs) db.prepare('DELETE FROM sessions WHERE seen_at IS NOT NULL AND seen_at < ?').run(Date.now() - idleMs);
+  },
+};
+
+/** Team members' sessions (members.ts): ids hashed like the owner's, never in the owner's table. */
+export const memberSessionsTable = {
+  create(id: string, memberId: string, expiresAt: number) {
+    const now = Date.now();
+    db.prepare('INSERT INTO member_sessions (id, member_id, expires_at, created_at, seen_at) VALUES (?, ?, ?, ?, ?)').run(sessionKey(id), memberId, expiresAt, now, now);
+  },
+  get(id: string): { memberId: string; expiresAt: number; seenAt: number } | null {
+    const r = db.prepare('SELECT member_id, expires_at, seen_at FROM member_sessions WHERE id = ?').get(sessionKey(id)) as { member_id: string; expires_at: number; seen_at: number } | undefined;
+    return r ? { memberId: r.member_id, expiresAt: r.expires_at, seenAt: r.seen_at } : null;
+  },
+  touch(id: string, at = Date.now()) {
+    db.prepare('UPDATE member_sessions SET seen_at = ? WHERE id = ?').run(at, sessionKey(id));
+  },
+  delete(id: string) {
+    db.prepare('DELETE FROM member_sessions WHERE id = ?').run(sessionKey(id));
+  },
+  deleteForMember(memberId: string): number {
+    return Number(db.prepare('DELETE FROM member_sessions WHERE member_id = ?').run(memberId).changes);
+  },
+  deleteAll(): number {
+    return Number(db.prepare('DELETE FROM member_sessions').run().changes);
+  },
+  prune(idleMs: number) {
+    db.prepare('DELETE FROM member_sessions WHERE expires_at < ? OR seen_at < ?').run(Date.now(), Date.now() - idleMs);
   },
 };
 
