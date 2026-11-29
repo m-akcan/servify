@@ -3,8 +3,9 @@
  * setting that doesn't carry over. Services keep reaching each other by their compose names (network
  * aliases), so `postgres://db:5432` keeps working.
  *
- * Never honoured (warned instead): host bind mounts, privileged, host networking/PID, extra capabilities,
- * devices and the Docker socket — a compose file must not be a way to escape onto the machine.
+ * Never honoured (warned instead): host bind mounts, privileged, host networking/PID, devices and the Docker
+ * socket — a compose file must not be a way to escape onto the machine. Hardening carries over (cap_drop, cap_add,
+ * security_opt no-new-privileges, read_only, tmpfs); capabilities beyond Docker's default set only for the owner.
  */
 import { parse } from 'yaml';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -13,6 +14,7 @@ import { templates } from './templates.ts';
 import { iconForImage } from './icons.ts';
 import type { Protocol, Service, Source } from './types.ts';
 import { HttpError, slugify } from './util.ts';
+import { capName, extraCaps, hardeningOf, parseSecurityOpts, parseTmpfsOptions, sizeToMb, tmpfsMode, type Hardening, type TmpfsMount } from './hardening.ts';
 
 export type ComposeService = {
   name: string;
@@ -37,6 +39,8 @@ export type ComposeService = {
   icon: string | null;
   healthPath: string | null;
   resources: { cpus: number | null; memoryMb: number | null };
+  /** cap_add, cap_drop, security_opt no-new-privileges, read_only, tmpfs (short and long syntax). */
+  hardening: Hardening;
   dependsOn: string[];
   x: number;
   y: number;
@@ -250,9 +254,33 @@ export function planCompose(input: { yaml: string; env?: string; basePath?: stri
     if (svc.privileged) w('privileged mode is never granted — ignored');
     if (svc.network_mode) w(`network_mode "${svc.network_mode}" ignored — services share the project network`);
     if (svc.pid === 'host' || svc.ipc === 'host') w('host PID/IPC namespaces are never shared — ignored');
-    if (svc.cap_add?.length) w(`extra capabilities (${svc.cap_add.join(', ')}) are not granted`);
     if (svc.devices?.length) w('device mappings are not supported — ignored');
-    if (svc.security_opt?.length) w('security_opt ignored');
+    // ── hardening: capabilities, no-new-privileges, read-only root, tmpfs (hardening.ts; the import checks them again)
+    const hardening: Hardening = {};
+    const capList = (v: unknown, all: boolean, key: string) => {
+      const out: string[] = [];
+      for (const c of [].concat((v ?? []) as any)) {
+        const n = capName(c, all);
+        if (n) out.push(n);
+        else w(`${key} ${c}: not a Linux capability Servify knows${!all && String(c).toUpperCase().replace(/^CAP_/, '') === 'ALL' ? ' (adding ALL is close to privileged mode)' : ''} — ignored`);
+      }
+      return out.length ? [...new Set(out)] : undefined;
+    };
+    hardening.capAdd = capList(svc.cap_add, false, 'cap_add');
+    hardening.capDrop = capList(svc.cap_drop, true, 'cap_drop');
+    if (hardening.capDrop?.includes('ALL')) hardening.capDrop = ['ALL'];
+    const extra = extraCaps(hardening.capAdd);
+    if (extra.length) w(`extra capabilities ${extra.join(', ')} beyond Docker's default set are granted only if you import as the owner`);
+    const sec = parseSecurityOpts([].concat(svc.security_opt ?? []));
+    if (sec.noNewPrivileges) hardening.noNewPrivileges = true;
+    if (sec.other.length) w(`security_opt ${sec.other.join(', ')} not carried over (only no-new-privileges is) — Docker's default profiles apply`);
+    if (svc.read_only === true || svc.read_only === 'true') hardening.readOnlyRootfs = true;
+    const tmpfs: TmpfsMount[] = [];
+    for (const t of [].concat(svc.tmpfs ?? []) as unknown[]) {
+      const s = String(t ?? '').trim();
+      const i = s.indexOf(':');
+      if (s) tmpfs.push(parseTmpfsOptions(i < 0 ? s : s.slice(0, i), i < 0 ? '' : s.slice(i + 1)));
+    }
     if (svc.networks && !Array.isArray(svc.networks) && Object.keys(svc.networks).length > 1) w('multiple networks collapse into the one project network');
     if (svc.extra_hosts?.length) w('extra_hosts ignored');
 
@@ -334,13 +362,28 @@ export function planCompose(input: { yaml: string; env?: string; basePath?: stri
         w(`host folder ${host} → ${target}: mounted only if you import as the owner and SERVIFY_HOST_MOUNTS allows it`);
         continue;
       }
-      if (type === 'tmpfs') continue;
+      if (type === 'tmpfs') {
+        // Long syntax: tmpfs.size (bytes or "64m") and tmpfs.mode (YAML reads 1777 / 01777 as a number: its digits are octal).
+        const o = (v as any)?.tmpfs ?? {};
+        const t: TmpfsMount = { path: target };
+        try {
+          const mb = sizeToMb(o.size);
+          if (mb) t.sizeMb = mb;
+          const mode = tmpfsMode(o.mode);
+          if (mode) t.mode = mode;
+        } catch (e) {
+          w(`tmpfs ${target}: ${(e as Error).message} — Docker's default used`);
+        }
+        tmpfs.push(t);
+        continue;
+      }
       const vname = (src || target.split('/').filter(Boolean).join('-') || 'data').replace(/[^a-zA-Z0-9_.-]/g, '-');
       const top = src ? topVolumes[src] : null;
       const dockerName = src ? String(top?.name ?? (top?.external ? src : `${composeProject}_${src}`)) : undefined;
       volumes.push({ name: vname, mountPath: target, ...(dockerName ? { dockerName, composeVolume: src } : {}), ...(readOnly ? { readOnly } : {}) });
     }
     if (tpl && !volumes.length && tpl.volumes.length) volumes.push(...tpl.volumes);
+    if (tmpfs.length) hardening.tmpfs = tmpfs;
 
     // ── command (Compose overrides CMD / ENTRYPOINT separately; the image keeps the other one)
     const cmd = argv(svc.command);
@@ -374,7 +417,7 @@ export function planCompose(input: { yaml: string; env?: string; basePath?: stri
     const dependsOn = Array.isArray(svc.depends_on) ? svc.depends_on.map(String) : Object.keys(svc.depends_on ?? {});
     const secretKeys = Object.keys(env).filter((k) => /SECRET|PASSWORD|TOKEN|KEY|PASS$/i.test(k));
 
-    out.push({ name, slug, aliases, source, templateId: tpl?.id ?? null, icon: tpl?.icon ?? (source.type === 'image' ? iconForImage(source.image) : null), protocol, port, publishedPort, published: udp.map((p) => ({ container: p.container, host: p.published!, protocol: (p.proto === 'udp' ? 'udp' : 'tcp') as 'tcp' | 'udp', ...(p.hostIp ? { hostIp: p.hostIp } : {}) })), replicas, env, secretKeys, volumes, cmd, entrypoint, buildArgs: source.type === 'image' ? null : buildArgs, buildTarget: source.type === 'image' ? null : buildTarget, healthPath, resources, dependsOn, x: 0, y: 0 });
+    out.push({ name, slug, aliases, source, templateId: tpl?.id ?? null, icon: tpl?.icon ?? (source.type === 'image' ? iconForImage(source.image) : null), protocol, port, publishedPort, published: udp.map((p) => ({ container: p.container, host: p.published!, protocol: (p.proto === 'udp' ? 'udp' : 'tcp') as 'tcp' | 'udp', ...(p.hostIp ? { hostIp: p.hostIp } : {}) })), replicas, env, secretKeys, volumes, cmd, entrypoint, buildArgs: source.type === 'image' ? null : buildArgs, buildTarget: source.type === 'image' ? null : buildTarget, healthPath, resources, hardening: hardeningOf(hardening), dependsOn, x: 0, y: 0 });
   }
   if (!out.length) throw new HttpError(400, 'no importable services in this compose file');
 
@@ -429,6 +472,7 @@ export function planToSpec(plan: ComposePlan) {
       buildTarget: s.buildTarget ?? undefined,
       healthcheck: s.healthPath ? { path: s.healthPath } : undefined,
       resources: s.resources,
+      ...s.hardening,
       aliases: s.aliases,
       x: s.x,
       y: s.y,
