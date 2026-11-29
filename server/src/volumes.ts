@@ -34,6 +34,15 @@ export const shareMode = (m: Volume) => (isWritableShare(m) ? 'read and write' :
 const DENY = ['/etc', '/proc', '/sys', '/dev', '/boot', '/root', '/run', '/var/run', '/var/lib/docker', '/usr', '/bin', '/sbin', '/lib', '/lib64'];
 const under = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
 
+/** Why a path is a system path that is never mounted or copied (the root, system folders, the Docker socket), or null. */
+export function systemPathReason(raw: string): string | null {
+  const p = posix.normalize(String(raw ?? '').trim()).replace(/(.)\/+$/, '$1');
+  if (p === '/') return 'the whole root filesystem';
+  if (/docker\.sock/.test(p)) return 'the Docker socket';
+  const d = DENY.find((x) => under(p, x));
+  return d ? `a system path (${d})` : null;
+}
+
 /**
  * Validate a host folder: absolute, under SERVIFY_HOST_MOUNTS, never system folders, the Docker socket or Servify's
  * own data. On this machine it must exist and its real path (symlinks resolved) must still be allowed.
