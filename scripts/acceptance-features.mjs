@@ -3675,6 +3675,52 @@ async function gitStatusChecks() {
   }
 }
 
+/**
+ * Maintenance page (ONLY=maintenance): an nginx service with a domain. On: its domain answers 503 with the page
+ * (title, message, Retry-After, noindex), WebSockets refused; on the allow list ("private": this test runs on the
+ * same machine) the app answers; a planned window that hasn't started, or one that ended, leaves the app alone;
+ * Servify's own uptime probes pass; off again: the app answers.
+ */
+async function maintenanceChecks() {
+  console.log('\n▸ maintenance page');
+  const P = await api('POST', '/projects', { name: `maint-${Date.now().toString(36)}` });
+  projectsToDelete.push(P.id);
+  const svc = (await api('POST', `/projects/${P.id}/services`, { name: 'site', image: 'nginx:alpine', port: 80 })).service;
+  const host = `maint-${Date.now().toString(36)}.example.com`;
+  await api('PATCH', `/services/${svc.id}`, { domains: [host] });
+  await running(P.id, 'site');
+  await waitFor(async () => (await hit(host)).status === 200, 60_000, 'app answering');
+  const on = await api('PATCH', `/services/${svc.id}`, { maintenance: { on: true, title: 'Upgrading the shop', message: 'Back soon <b>really</b>', until: Date.now() + 3600_000 } });
+  const r1 = await hit(host);
+  check('on: the domain answers 503 with the page (escaped), Retry-After and noindex', on.maintenanceActive === true && r1.status === 503 && /Upgrading the shop/.test(r1.body) && r1.body.includes('&lt;b&gt;really') && Number(r1.headers['retry-after']) > 3000 && /noindex/.test(r1.body) && /Back around/.test(r1.body), JSON.stringify({ st: r1.status, ra: r1.headers['retry-after'], b: r1.body.slice(0, 120) }));
+  const ws = await new Promise((resolve) => {
+    const sock = net.connect(PROXY, '127.0.0.1', () => sock.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`));
+    let b = '';
+    sock.on('data', (c) => (b += c));
+    sock.on('close', () => resolve(b));
+    sock.on('error', () => resolve(b));
+    setTimeout(() => (sock.destroy(), resolve(b)), 4000);
+  });
+  check('on: WebSocket upgrades are refused with 503', /^HTTP\/1\.1 503/.test(String(ws)), String(ws).slice(0, 60));
+  const probe = await new Promise((resolve) => {
+    http.get({ host: '127.0.0.1', port: PROXY, path: '/', headers: { host, 'x-servify-uptime': 'guessed' }, agent: false }, (res) => (res.resume(), resolve(res.statusCode))).on('error', () => resolve(0));
+  });
+  check('Servify\'s own probe header alone does not bypass it (only real probes do)', probe === 503, String(probe));
+  await api('PATCH', `/services/${svc.id}`, { maintenance: { ...on.maintenance, allow: ['private'] } });
+  check('an address on the allow list reaches the app', (await hit(host)).status === 200);
+  await api('PATCH', `/services/${svc.id}`, { maintenance: { on: true, startsAt: Date.now() + 3600_000 } });
+  const planned = await hit(host);
+  await api('PATCH', `/services/${svc.id}`, { maintenance: { on: true, until: Date.now() - 1000 } });
+  const ended = await hit(host);
+  check('a planned window that hasn\'t started, or one that ended, leaves the app alone', planned.status === 200 && ended.status === 200, JSON.stringify([planned.status, ended.status]));
+  const bad = await api('PATCH', `/services/${svc.id}`, { maintenance: { on: true, startsAt: Date.now() + 2000, until: Date.now() } }).catch((e) => e.message);
+  check('a window that ends before it starts is refused', typeof bad === 'string' && /400/.test(bad), String(bad));
+  await api('PATCH', `/services/${svc.id}`, { maintenance: { on: true } });
+  const again = (await hit(host)).status;
+  await api('PATCH', `/services/${svc.id}`, { maintenance: null });
+  check('on with no window shows it; removed, the app answers', again === 503 && (await hit(host)).status === 200, String(again));
+}
+
 /** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
 async function migrateRemoteChecks() {
   console.log('\n▸ bringing existing containers in on an added server');
@@ -3960,6 +4006,7 @@ async function main() {
   if (process.env.ONLY === 'hardening') return hardeningChecks();
   if (process.env.ONLY === 'dns') return dnsChecks();
   if (process.env.ONLY === 'gitstatus') return gitStatusChecks();
+  if (process.env.ONLY === 'maintenance') return maintenanceChecks();
   const P = await api('POST', '/projects', { name: `features-${Date.now().toString(36)}` });
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);

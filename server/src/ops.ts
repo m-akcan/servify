@@ -2,6 +2,7 @@
  * The service layer. REST handlers, MCP tools and background jobs all call these functions,
  * so every capability is available to humans and agents alike, with the same validation.
  */
+import { maintenanceActive, parseMaintenance } from './maintenance.ts';
 import { dnsOf } from './dns.ts';
 import { assertNotFileOwned, publicEnvFile } from './envfile.ts';
 import { z } from 'zod';
@@ -106,6 +107,7 @@ export function serializeService(s: Service, view: View = { revealSecrets: true 
   out.restoring = isRestoring(s.id);
   out.autoRestart = autoRestartInfo(s);
   out.envFile = publicEnvFile(s.envFile);
+  out.maintenanceActive = maintenanceActive(s);
   return out as Service & { url: string | null; tcpAddress: string | null; pendingChanges: string[] };
 }
 
@@ -636,6 +638,7 @@ export const updateServiceInput = z.object({
   preDeployCommand: z.string().max(2000).nullable().optional().describe('Runs once per new deploy (e.g. migrations) in a one-off container from the new image; a failure stops the deploy'),
   resources: z.object({ cpus: z.number().positive().max(64).nullable().optional(), memoryMb: z.number().int().min(16).nullable().optional() }).optional(),
   autoDeploy: z.boolean().optional(),
+  maintenance: z.any().optional().describe('Maintenance page on the service\'s domains: {on, title, message, startsAt, until (ms or ISO), allow: ["private" | IP | CIDR], duringDeploys}; null removes it. Takes effect immediately'),
   secretKeys: z.array(z.string()).optional(),
   backup: z
     .object({
@@ -850,6 +853,7 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
     accessPassword = merged.password;
     set('access', merged.access ?? undefined, 'access control');
   }
+  if (patch.maintenance !== undefined) set('maintenance', parseMaintenance(patch.maintenance) ?? undefined, 'maintenance page');
   if (patch.watchPaths !== undefined) set('watchPaths', patch.watchPaths?.map((p) => p.trim()).filter(Boolean).length ? patch.watchPaths.map((p) => p.trim()).filter(Boolean) : null, 'watch paths');
   if (patch.preDeployCommand !== undefined) set('preDeployCommand', patch.preDeployCommand?.trim() || null, 'pre-deploy command');
   if (patch.resources) set('resources', { ...svc.resources, ...patch.resources } as Service['resources'], 'resources');

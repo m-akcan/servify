@@ -4,6 +4,7 @@
  *      round-robin / least-connections / ip-hash / random, one transparent retry on connect failure.
  *  L4: per-service TCP listeners (databases, raw TCP) balanced across replicas.
  */
+import { maintenanceActive, maintenanceBypass, maintenancePage } from './maintenance.ts';
 import http from 'node:http';
 import { touch, wake } from './sleep.ts';
 import https from 'node:https';
@@ -234,6 +235,13 @@ function page(status: number, title: string, body: string, refresh = false) {
 <body><div class="c"><div class="k"><i></i>servify · ${status}</div><h1>${title}</h1><p>${body}</p></div></body></html>`;
 }
 
+/** The service's maintenance page (maintenance.ts): planned, so it counts as expected, not as an outage. */
+function sendMaintenance(res: http.ServerResponse, svc: Service) {
+  const { html, retryAfter } = maintenancePage(svc);
+  tagRouter(res, 'expected');
+  sendHtml(res, 503, { 'content-type': 'text/html; charset=utf-8', 'retry-after': String(retryAfter), 'cache-control': 'no-store' }, html);
+}
+
 function unavailable(res: http.ServerResponse, svc: Service | null, host: string) {
   if (!svc) {
     sendHtml(res, 404, { 'content-type': 'text/html; charset=utf-8' }, page(404, 'No service here', `Nothing is routed to <code>${escapeHtml(host)}</code>. Check the domain in the Servify dashboard.`));
@@ -244,6 +252,7 @@ function unavailable(res: http.ServerResponse, svc: Service | null, host: string
   tagRouter(res, svc.stopped || svc.sleeping || starting ? 'expected' : 'down');
   if (svc.stopped) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is stopped`, 'Start it from the dashboard to bring it back online.'));
   else if (svc.sleeping) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is waking up`, 'It was asleep after a while without visitors. This page refreshes automatically.', true));
+  else if (starting && svc.maintenance?.duringDeploys) sendMaintenance(res, svc);
   else if (starting) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is starting`, 'A deploy is in progress. This page refreshes automatically.', true));
   else sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} has no healthy replicas`, 'All replicas are failing their health checks. Check the logs in the dashboard.', true));
 }
@@ -546,6 +555,7 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     }
     return deny(req, res, gate);
   }
+  if (!probe && !isChallenge && maintenanceActive(svc) && !maintenanceBypass(svc, clientIpOf(req))) return sendMaintenance(res, svc);
   if (svc.source.type === 'redirect') {
     count(svc.id, null, 0, false);
     res.writeHead(svc.source.code, { location: redirectLocation(svc, req.url), 'content-length': '0' });
@@ -692,6 +702,11 @@ function handleUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buff
       return;
     }
     return refuse(gate);
+  }
+  if (!isProbe(req.headers) && maintenanceActive(svc) && !maintenanceBypass(svc, clientIpOf(req))) {
+    access?.done(503);
+    socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 300\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    return;
   }
   if (svc.source.type === 'redirect') {
     access?.done(svc.source.code);

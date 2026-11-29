@@ -449,6 +449,18 @@ Deploy hooks and git webhooks (`/_servify/hooks/…` on the router and `/api/hoo
 
 Every limit and list goes by the client address the access log uses — see the next section. Behind a reverse proxy that isn't trusted, every visitor looks like the proxy: an allowlist admits or blocks everyone at once and a rate limit throttles all visitors as one. When a private address that isn't in `SERVIFY_TRUSTED_PROXIES` sends `X-Forwarded-For` to a service with address rules, the service settings (and `accessWarnings` in the API) say so.
 
+## Maintenance page
+
+For planned work or a long migration, a service can show a "we'll be right back" page on its URL and domains instead of the app (**Settings → Maintenance**, or `PATCH /api/services/:id {"maintenance": {...}}`). It takes effect at once, with no deploy.
+
+- **Page:** a title and a message of your own (plain text), and "back around …" in the visitor's own clock when an end time is set. It answers HTTP 503 with `Retry-After` (the time left, or 5 minutes) and `noindex`, so search engines and clients come back later rather than forgetting the site. WebSocket upgrades get a 503 too.
+- **Window:** `startsAt` puts the page up by itself (planned work) and `until` takes it down by itself. Without them it stays until you switch it off.
+- **Still reach the app:** addresses or CIDRs (`private` = your own network) skip the page, so you can check the app before taking it down. Access rules still apply first.
+- **During deploys:** optionally show this page instead of Servify's "starting" page while a deploy has the service down (services that stop the old version first: volumes, published ports).
+- Servify's own uptime checks, certificate checks and the git/deploy hooks pass through. Planned maintenance doesn't count towards error-spike alerts.
+
+`maintenance`: `{"on": true, "title": "…", "message": "…", "startsAt": <ms or ISO>, "until": <ms or ISO>, "allow": ["private"], "duringDeploys": false}`; `null` removes it. Services show `maintenanceActive`. Agents can switch it with `update_service`.
+
 ## Behind another proxy
 
 When something else terminates HTTPS in front of Servify (Nginx Proxy Manager, a cloud load balancer, a tunnel), set `SERVIFY_TRUSTED_PROXIES` to its address or network (e.g. `172.28.0.0/16`, IPv4 or IPv6): requests from there keep their `X-Forwarded-Proto: https`, so apps build `https://` links and sign-in callbacks. From anywhere else the header is replaced with what Servify actually saw. The visitor's address is read from `X-Forwarded-For` the same way — only from trusted proxies, nearest untrusted hop first, never from anyone else — for the access log (hashed into the visitor key, never stored), access control and rate limits. Without it, every visitor behind that proxy shares the proxy's address; the dashboard warns when it sees this. The router has no overall request deadline, so long uploads and downloads finish.

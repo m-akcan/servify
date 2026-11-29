@@ -260,6 +260,8 @@ export interface Service {
   portHandoff?: boolean | null;
   /** A move to another server with its data, running or just finished (relocate.ts). */
   move?: ServiceMove | null;
+  /** A "we'll be right back" page on its domains, now or in a planned window (maintenance.ts). Takes effect at once. */
+  maintenance?: MaintenanceConfig | null;
   /** Variables linked to a dotenv file on the service's server (envfile.ts). Owner only; never copied or exported. */
   envFile?: EnvFileLink | null;
   x: number;
@@ -269,6 +271,21 @@ export interface Service {
   stopped: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+/** A maintenance page (maintenance.ts): shown while `on`, inside the window when one is set. */
+export interface MaintenanceConfig {
+  on: boolean;
+  title?: string | null;
+  message?: string | null;
+  /** Planned: the page goes up at this time. */
+  startsAt?: number | null;
+  /** The page goes away at this time (and the page says "back around …"). */
+  until?: number | null;
+  /** Addresses/CIDRs (or "private") that still reach the app. */
+  allow?: string[];
+  /** Also show it while a deploy has the service down (instead of Servify's "starting" page). */
+  duringDeploys?: boolean;
 }
 
 /** A service's link to an env file on its server (envfile.ts). Only key names are kept, and a hash of the content. */

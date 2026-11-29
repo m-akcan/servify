@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ServiceView, Protocol, PublicServer, SafetyPolicy } from '../lib/types.ts';
 import { api } from '../lib/api.ts';
-import { Button, Segmented, Switch, Field, Stepper, toastError, toast, Tooltip, CopyButton, confirmDialog } from '../components/ui.tsx';
+import { Button, Segmented, Switch, Field, Stepper, toastError, toast, Tooltip, CopyButton, confirmDialog, Badge } from '../components/ui.tsx';
 import { navigate } from '../lib/router.ts';
 import { openVolumeDialog, detachVolume, bytes } from '../lib/volumes.tsx';
 import { openMoveDialog } from '../lib/moveproject.tsx';
@@ -926,6 +926,63 @@ function AutoRestartRow({ s }: { s: ServiceView }) {
 }
 
 /** Router access control: who may connect (IP lists), basic auth and a rate limit. Applies immediately. */
+type Maint = { on: boolean; title?: string | null; message?: string | null; startsAt?: number | null; until?: number | null; allow?: string[]; duringDeploys?: boolean };
+const toLocal = (t?: number | null) => {
+  if (!t) return '';
+  const d = new Date(t);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const fromLocal = (v: string) => (v ? new Date(v).getTime() : null);
+
+/** "We'll be right back" page on the service's domains, now or in a planned window. */
+function MaintenanceSettings({ service: s }: { service: ServiceView }) {
+  const m: Maint = ((s as unknown as { maintenance?: Maint | null }).maintenance ?? { on: false }) as Maint;
+  const active = !!(s as unknown as { maintenanceActive?: boolean }).maintenanceActive;
+  const save = (next: Partial<Maint>) => patch(s.id, { maintenance: { ...m, ...next } });
+  const ended = m.on && !!m.until && m.until <= Date.now();
+  const planned = m.on && !!m.startsAt && m.startsAt > Date.now();
+  return (
+    <>
+      <div className="setting-row">
+        <div className="grow">
+          <div className="title">
+            Maintenance page {active && <Badge tone="warn">showing now</Badge>} {planned && <Badge tone="idle">planned</Badge>} {ended && <Badge tone="idle">ended</Badge>}
+          </div>
+          <div className="desc">Visitors get a “we’ll be right back” page (HTTP 503 with Retry-After) instead of the app. Takes effect at once; your allowed addresses still reach the app.</div>
+        </div>
+        <Switch checked={m.on} onChange={(v) => void save({ on: v })} label="Maintenance page" />
+      </div>
+      <div className="ns-grid">
+        <Field label="Title">
+          <CommitInput value={m.title ?? ''} placeholder="We’ll be right back" onCommit={(v) => void save({ title: v || null })} />
+        </Field>
+        <Field label="Still reach the app" hint="Addresses or CIDRs, comma-separated; “private” = your own network.">
+          <CommitInput mono value={(m.allow ?? []).join(', ')} placeholder="private, 203.0.113.4" onCommit={(v) => void save({ allow: v.split(',').map((x) => x.trim()).filter(Boolean) })} />
+        </Field>
+      </div>
+      <Field label="Message">
+        <CommitInput value={m.message ?? ''} placeholder={`${s.name} is down for maintenance. Please check back soon.`} onCommit={(v) => void save({ message: v || null })} />
+      </Field>
+      <div className="ns-grid">
+        <Field label="Starts (optional)" hint="Planned work: the page goes up by itself.">
+          <input className="input" type="datetime-local" value={toLocal(m.startsAt)} onChange={(e) => void save({ startsAt: fromLocal(e.target.value) })} />
+        </Field>
+        <Field label="Until (optional)" hint="The page goes away by itself, and says when you’ll be back.">
+          <input className="input" type="datetime-local" value={toLocal(m.until)} onChange={(e) => void save({ until: fromLocal(e.target.value) })} />
+        </Field>
+      </div>
+      <div className="setting-row">
+        <div className="grow">
+          <div className="title">Also while a deploy has it down</div>
+          <div className="desc">Show this page instead of Servify’s “starting” page when a deploy stops the old version first (services with volumes or published ports).</div>
+        </div>
+        <Switch checked={!!m.duringDeploys} onChange={(v) => void save({ duringDeploys: v })} label="Maintenance page during deploys" />
+      </div>
+    </>
+  );
+}
+
 function AccessControl({ service: s }: { service: ServiceView }) {
   const a = s.access ?? { allow: [], deny: [], basicAuth: null, rateLimit: null };
   const http = s.protocol === 'http';
@@ -1329,6 +1386,12 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
       {s.protocol !== 'none' && (
         <Section title="Access control" icon="shield" desc="Who may reach this service through the router. Applies immediately, also to its domains over HTTPS and to WebSockets.">
           <AccessControl service={s} />
+        </Section>
+      )}
+
+      {s.protocol === 'http' && s.source.type !== 'redirect' && (
+        <Section title="Maintenance" icon="sliders" desc="A page for planned work or long deploys, on this service’s URL and domains.">
+          <MaintenanceSettings service={s} />
         </Section>
       )}
 
