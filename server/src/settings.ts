@@ -42,6 +42,8 @@ export const NOTIFY_EVENTS = [
   'envfile.drift',
   // Automatic DNS (dns.ts): a record conflicts or can't be written, or Cloudflare can't be reached.
   'dns.problem',
+  // Disk use per volume (volumeusage.ts): one volume grew fast.
+  'volume.growth',
 ] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
@@ -50,7 +52,7 @@ const channelSchema = z.object({
   name: z.string().min(1).max(60),
   type: z.enum(['webhook', 'slack', 'discord', 'telegram', 'ntfy', 'email']),
   enabled: z.boolean().default(true),
-  events: z.array(z.enum(NOTIFY_EVENTS)).default(['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'selfbackup.failed', 'cert.failed', 'server.usage', 'auth.failed', 'envfile.drift', 'dns.problem']),
+  events: z.array(z.enum(NOTIFY_EVENTS)).default(['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'selfbackup.failed', 'cert.failed', 'server.usage', 'auth.failed', 'envfile.drift', 'dns.problem', 'volume.growth']),
   /** webhook / slack / discord: endpoint URL. ntfy: server URL (default https://ntfy.sh). */
   url: z.string().optional(),
   /** webhook: HMAC-SHA256 signing secret (X-Servify-Signature). ntfy: access token. */
@@ -134,6 +136,8 @@ export type Settings = {
   envFileEventAdded?: boolean;
   /** …and dns.problem (automatic DNS), when it was introduced. */
   dnsEventAdded?: boolean;
+  /** …and volume.growth, when it was introduced. */
+  volumeEventAdded?: boolean;
 };
 
 export const trafficAlertsSchema = z.object({
@@ -242,6 +246,11 @@ export function getSettings(): Settings {
   if (!cache.dnsEventAdded) {
     for (const ch of cache.notifications.channels) if (ch.events.includes('cert.failed') && !ch.events.includes('dns.problem')) ch.events.push('dns.problem');
     cache.dnsEventAdded = true;
+    save(cache);
+  }
+  if (!cache.volumeEventAdded) {
+    for (const ch of cache.notifications.channels) if (ch.events.includes('server.usage') && !ch.events.includes('volume.growth')) ch.events.push('volume.growth');
+    cache.volumeEventAdded = true;
     save(cache);
   }
   if (!cache.updateEventAdded) {

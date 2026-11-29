@@ -149,6 +149,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
 
   // Volumes.
   'PATCH /volumes/:id': { level: 'write', params: V },
+  'GET /volumes/:id/usage': { level: 'read', params: V },
   'POST /volumes/:id/attach': { level: 'write', params: V, body: { serviceId: 'service' } },
   'POST /volumes/:id/detach': { level: 'write', params: V },
   'DELETE /volumes/:id': { level: 'write', params: V },
@@ -265,6 +266,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'DELETE /settings/backups/destinations/:id': { level: 'owner', ownerMessage: SETTINGS },
   'GET /settings/webhooks/deliveries': { level: 'owner', ownerMessage: SETTINGS },
   // Servify's own backup: the recovery key opens every secret, so all of it is the owner's.
+  'GET /settings/volume-growth': { level: 'read' },
+  'PUT /settings/volume-growth': { level: 'owner', ownerMessage: SETTINGS },
   'GET /members': { level: 'owner', ownerMessage: MEMBERS },
   'POST /members': { level: 'owner', ownerMessage: MEMBERS },
   'PATCH /members/:id': { level: 'owner', ownerMessage: MEMBERS },

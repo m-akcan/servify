@@ -3825,6 +3825,41 @@ async function memberChecks() {
   }
 }
 
+/**
+ * Disk use per volume (ONLY=volume-growth): start Servify with SERVIFY_VOLUME_POLL_MS=2000,
+ * SERVIFY_VOLUME_SAMPLE_MS=2000 and SERVIFY_VOLUME_GROWTH_WINDOW_MS=12000. A service writes 40 MB into its volume: the
+ * volume's history fills in, its growth shows, and one volume.growth alert names it (once per window). Alerts off: none.
+ */
+async function volumeGrowthChecks() {
+  console.log('\n▸ disk use per volume');
+  const before = await api('GET', '/settings/volume-growth');
+  await api('PUT', '/settings/volume-growth', { enabled: true, minBytes: 10 * 1024 * 1024, minPct: 10, windowHours: 1 });
+  const P = await api('POST', '/projects', { name: `volg-${Date.now().toString(36)}` });
+  projectsToDelete.push(P.id);
+  try {
+    const svc = (await api('POST', `/projects/${P.id}/services`, { name: 'writer', image: 'alpine:3.20', protocol: 'none', startCommand: 'sleep 1d', deploy: false })).service;
+    const vol = await api('POST', `/projects/${P.id}/volumes`, { name: 'grow-data', serviceId: svc.id, mountPath: '/data' });
+    const volId = vol.id ?? vol.volume?.id;
+    await api('POST', `/services/${svc.id}/deploy`);
+    await running(P.id, 'writer');
+    const t0 = Date.now();
+    await waitFor(async () => (await api('GET', `/volumes/${volId}/usage`)).points.length >= 2, 30_000, 'first samples').catch(() => null);
+    await sleep(Math.max(0, 13_000 - (Date.now() - t0))); // a window of history before the growth
+    await exec(svc.id, 'dd if=/dev/urandom of=/data/big bs=1M count=40 2>/dev/null; sync');
+    const alert = await waitFor(async () => (await api('GET', '/alerts?limit=50')).alerts.find((a) => a.event === 'volume.growth' && a.projectId === P.id), 40_000, 'the growth alert').catch(() => null);
+    const u = await api('GET', `/volumes/${volId}/usage`);
+    check('the volume\'s size history fills in and shows the growth', u.points.length >= 3 && u.latest?.bytes >= 40 * 1024 * 1024 && u.change24h > 30 * 1024 * 1024, JSON.stringify({ n: u.points.length, latest: u.latest, d: u.change24h, perDay: u.perDay }));
+    check('a fast-growing volume raises one volume.growth alert naming it', !!alert && /grow-data/.test(alert.title + alert.message) && /grew by/.test(alert.message), JSON.stringify(alert));
+    await sleep(5000);
+    const count = (await api('GET', '/alerts?limit=100')).alerts.filter((a) => a.event === 'volume.growth' && a.projectId === P.id).length;
+    check('…once per window, not on every sample', count === 1, String(count));
+    const bad = await api('PUT', '/settings/volume-growth', { windowHours: 0 }).catch((e) => e.message);
+    check('settings are validated', /400/.test(String(bad)), String(bad));
+  } finally {
+    await api('PUT', '/settings/volume-growth', before).catch(() => {});
+  }
+}
+
 /** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
 async function migrateRemoteChecks() {
   console.log('\n▸ bringing existing containers in on an added server');
@@ -4112,6 +4147,7 @@ async function main() {
   if (process.env.ONLY === 'gitstatus') return gitStatusChecks();
   if (process.env.ONLY === 'maintenance') return maintenanceChecks();
   if (process.env.ONLY === 'members') return memberChecks();
+  if (process.env.ONLY === 'volume-growth') return volumeGrowthChecks();
   const P = await api('POST', '/projects', { name: `features-${Date.now().toString(36)}` });
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);

@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import * as volumeusage from './volumeusage.ts';
 import * as members from './members.ts';
 import * as gitstatus from './gitstatus.ts';
 import * as dns from './dns.ts';
@@ -1382,6 +1383,9 @@ api.post('/settings/registries/:id/test', async (c) => {
   return c.json(await testRegistryLogin(c.req.param('id')));
 });
 // Servify's own backup (selfbackup.ts) and the recovery after a restore: owner only.
+api.get('/volumes/:id/usage', (c) => c.json(volumeusage.volumeUsage(c.req.param('id'), Number(c.req.query('days') ?? 7))));
+api.get('/settings/volume-growth', (c) => c.json(volumeusage.growthSettings()));
+api.put('/settings/volume-growth', async (c) => c.json(volumeusage.updateGrowthSettings(actor(c), (await jsonBody(c)) ?? {})));
 api.get('/members', (c) => c.json(members.listMembers()));
 api.post('/members', async (c) => c.json(members.createMember(actor(c), (await jsonBody(c)) ?? {}), 201));
 api.patch('/members/:id', async (c) => c.json(members.updateMember(actor(c), c.req.param('id'), (await jsonBody(c)) ?? {})));

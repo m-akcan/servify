@@ -6,6 +6,7 @@
  * Attach and detach take effect immediately (the service is redeployed) so a volume is never mounted by two
  * services at once, and replicas only ever mount volumes currently attached to their own service.
  */
+import { noteVolumeSize, pruneVolumeUsage } from './volumeusage.ts';
 import { volumesTable, services as servicesTable, projects as projectsTable, kv } from './db.ts';
 import type { Service, Volume, VolumeRecord } from './types.ts';
 import type { SafetyOutcome } from './backups.ts';
@@ -813,6 +814,7 @@ async function pollNodeSizes(node: string) {
     for (const v of volumesTable.all().filter((x) => nodeOf(x) === node)) {
       const s = usage.get(v.dockerName);
       if (s === undefined || s < 0) continue;
+      noteVolumeSize(v, s);
       if (sizes.get(v.dockerName) !== s) {
         sizes.set(v.dockerName, s);
         publish(withSize(v));
@@ -825,5 +827,6 @@ async function pollNodeSizes(node: string) {
 
 export function startVolumes() {
   setTimeout(() => void pollSizes(), 5000);
-  setInterval(() => void pollSizes(), 60_000);
+  setInterval(() => void pollSizes(), Number(process.env.SERVIFY_VOLUME_POLL_MS) || 60_000);
+  setInterval(() => pruneVolumeUsage(), 86_400_000).unref();
 }

@@ -264,6 +264,40 @@ function ServiceServer({ service: s }: { service: ServiceView }) {
   );
 }
 
+type VolumeUsage = { points: { ts: number; bytes: number }[]; latest: { ts: number; bytes: number } | null; change24h: number | null; perDay: number | null };
+
+/** A volume's size over the last 7 days (hourly samples) and how fast it grows. */
+function VolumeTrend({ volumeId }: { volumeId: string }) {
+  const [u, setU] = useState<VolumeUsage | null>(null);
+  useEffect(() => {
+    const load = () => api.get<VolumeUsage>(`/volumes/${volumeId}/usage?days=7`).then(setU).catch(() => {});
+    void load();
+    const t = setInterval(load, 5 * 60_000);
+    return () => clearInterval(t);
+  }, [volumeId]);
+  if (!u || u.points.length < 2) return null;
+  const pts = u.points;
+  const min = Math.min(...pts.map((p) => p.bytes));
+  const max = Math.max(...pts.map((p) => p.bytes));
+  const t0 = pts[0].ts;
+  const t1 = pts[pts.length - 1].ts;
+  const W = 72;
+  const H = 18;
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${(((p.ts - t0) / Math.max(1, t1 - t0)) * W).toFixed(1)},${(H - 1 - ((p.bytes - min) / Math.max(1, max - min)) * (H - 2)).toFixed(1)}`).join(' ');
+  const rate = u.perDay;
+  const label = rate === null ? null : `${rate >= 0 ? '+' : '−'}${bytes(Math.abs(rate))}/day`;
+  return (
+    <Tooltip label={`Last 7 days: ${bytes(min)} – ${bytes(max)}${u.change24h !== null ? ` · ${u.change24h >= 0 ? '+' : '−'}${bytes(Math.abs(u.change24h))} in 24 h` : ''}`}>
+      <span className="vol-trend">
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
+          <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+        </svg>
+        {label && <span className="mono">{label}</span>}
+      </span>
+    </Tooltip>
+  );
+}
+
 function ServiceVolumes({ service: s }: { service: ServiceView }) {
   const vols = useStore((st) => st.current?.volumes);
   const attached = s.volumes.filter((m) => !m.hostPath && !m.borrowed).map((m) => ({ m, v: m.volumeId ? vols?.[m.volumeId] : undefined }));
@@ -296,6 +330,7 @@ function ServiceVolumes({ service: s }: { service: ServiceView }) {
           <span className="mono">{m.name}</span>
           <Icon name="arrowRight" size={12} className="faint" />
           <span className="mono grow truncate">{m.mountPath}</span>
+          {v && <VolumeTrend volumeId={v.id} />}
           {v && <span className="faint mono" style={{ fontSize: 11 }}>{bytes(v.sizeBytes)}</span>}
           {s.activeDeploymentId && !s.stopped && (
             <a className="btn btn-ghost btn-sm" href={`/api/services/${s.id}/volumes/${encodeURIComponent(m.name)}/download`} download>

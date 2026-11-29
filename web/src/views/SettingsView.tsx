@@ -26,6 +26,7 @@ const EVENTS = [
   ['selfbackup.failed', 'Servify’s own backup failed'],
   ['envfile.drift', 'An env file differs from its variables, or can’t be read'],
   ['dns.problem', 'Automatic DNS: a record conflicts or can’t be written'],
+  ['volume.growth', 'A volume is growing fast'],
   ['backup.succeeded', 'Backup succeeded'],
   ['cert.failed', 'Certificate failed'],
   ['preview.ready', 'Preview ready'],
@@ -821,6 +822,7 @@ function Notifications({ settings, reload, health, reloadHealth }: { settings: S
       {settings.trafficAlerts && <TrafficAlertsCard value={settings.trafficAlerts} reload={reload} />}
       <FailureReminders hours={settings.alerts.failureRemindHours ?? 24} reload={reload} />
       <LowDisk disk={settings.disk} reload={reload} />
+      <VolumeGrowth />
       {deliveries.length > 0 && (
         <Card title="Recent deliveries">
           <div className="delivery-list">
@@ -972,6 +974,52 @@ function FailureReminders({ hours, reload }: { hours: number; reload: () => void
 }
 
 /** Low disk space protection: the two lines per disk (empty = the SERVIFY_DISK_* env value, else the default). */
+type Growth = { enabled: boolean; windowHours: number; minBytes: number; minPct: number };
+
+/** Alerts (event volume.growth) when one volume grows fast; history per volume in each service's Volumes. */
+function VolumeGrowth() {
+  const [g, setG] = useState<Growth | null>(null);
+  const [draft, setDraft] = useState<Growth | null>(null);
+  useEffect(() => {
+    api.get<Growth>('/settings/volume-growth').then((x) => (setG(x), setDraft(x))).catch(() => {});
+  }, []);
+  if (!g || !draft) return null;
+  const dirty = JSON.stringify(g) !== JSON.stringify(draft);
+  const save = async (next: Growth) => {
+    try {
+      const saved = await api.put<Growth>('/settings/volume-growth', next);
+      setG(saved);
+      setDraft(saved);
+      toast({ title: 'Volume growth alerts saved', tone: 'ok' });
+    } catch (e) {
+      toastError(e, 'Could not save');
+    }
+  };
+  const gb = Math.round((draft.minBytes / 1024 ** 3) * 100) / 100;
+  return (
+    <Card
+      title="Fast-growing volumes"
+      desc="Servify keeps an hourly size history of every volume (30 days, shown in each service’s Volumes) and alerts when one grows by both of these within the window — with how long the server’s disk lasts at that rate."
+      right={<Switch checked={draft.enabled} onChange={(v) => void save({ ...draft, enabled: v })} label="Volume growth alerts" />}
+    >
+      <div className="row" style={{ gap: 10, flexWrap: 'wrap', fontSize: 13 }}>
+        <span>Grows by at least</span>
+        <input className="input mono" type="number" min={0.01} step="any" style={{ width: 80 }} value={gb} onChange={(e) => setDraft({ ...draft, minBytes: Math.round(Number(e.target.value) * 1024 ** 3) })} />
+        <span className="faint">GB and</span>
+        <input className="input mono" type="number" min={0} step="any" style={{ width: 70 }} value={draft.minPct} onChange={(e) => setDraft({ ...draft, minPct: Number(e.target.value) })} />
+        <span className="faint">% within</span>
+        <input className="input mono" type="number" min={1} max={336} style={{ width: 70 }} value={draft.windowHours} onChange={(e) => setDraft({ ...draft, windowHours: Number(e.target.value) })} />
+        <span className="faint">hours</span>
+        {dirty && (
+          <Button size="sm" variant="primary" onClick={() => void save(draft)}>
+            Save
+          </Button>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 function LowDisk({ disk, reload }: { disk: DiskSettings; reload: () => void }) {
   const [draft, setDraft] = useState(disk);
   const dirty = JSON.stringify(draft) !== JSON.stringify(disk);

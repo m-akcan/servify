@@ -1427,6 +1427,13 @@ a.panel-link:hover {
   background: var(--bg-3);
   color: var(--text-2);
 }
+.vol-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+}
 .auth-switch {
   display: block;
   margin: 14px auto 0;
