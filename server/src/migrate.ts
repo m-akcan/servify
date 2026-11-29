@@ -26,6 +26,13 @@
  * helper container there (`cp -a`, the folder mounted read-only), the copy is checked (entries and bytes), and the
  * volume is mounted at the same path. The untouched folder is the way back, so copies aren't backed up; a rollback
  * deletes them (Servify made them) and removes the copy helpers, also after a restart in the middle of a copy.
+ *
+ * Bind-mounted single files (./nginx.conf:/etc/nginx/nginx.conf:ro) get the same two choices: "keep" (a host-file mount,
+ * this machine only, under SERVIFY_HOST_MOUNTS) or "copy": read on that server by a helper with the file mounted
+ * read-only, after the stop, and stored as a config file of the new service (files.ts) at the same path with its mode,
+ * owner and read-only flag. Only path, size and mode are recorded: the content never enters the operation record or
+ * its log. A rollback deletes the new services and their config files; the original file is never touched. The Docker
+ * socket, devices, /proc, /sys and files Docker or the system manage (/etc/localtime, /etc/hosts…) are refused.
  */
 import { kv, projects as projectsTable, services as servicesTable, volumesTable, deployments as deploymentsTable } from './db.ts';
 import { dockerFor, isOnline, LOCAL, nodeName, nodeOf, onNodeChange } from './nodes.ts';
@@ -43,6 +50,8 @@ import type { PublishedPort, Volume } from './types.ts';
 import { hostname } from 'node:os';
 import { join, posix } from 'node:path';
 import { statSync } from 'node:fs';
+import { checkFilePath, mountClash, setServiceFile, FILE_MAX_BYTES, FILES_TOTAL_MAX } from './files.ts';
+import { readTarFile } from './tar.ts';
 
 const SECRET_RE = /SECRET|PASSWORD|PASSWD|TOKEN|KEY|PASS$|CREDENTIAL|PRIVATE|AUTH/i;
 const ALIAS_RE = /^[a-z0-9]([a-z0-9_.-]*[a-z0-9])?$/;
@@ -227,6 +236,8 @@ export type PlannedMount =
   | { kind: 'host'; hostPath: string; mountPath: string; readOnly: boolean }
   /** A host folder copied into a new Servify volume `name` (`sharedFrom`: the service whose copy of the same folder this one shares). */
   | { kind: 'copy'; hostPath: string; mountPath: string; readOnly: boolean; name: string; sizeBytes: number | null; files: number | null; sharedFrom: string | null }
+  /** A host file copied into the service's config files (files.ts). */
+  | { kind: 'file'; hostPath: string; mountPath: string; readOnly: boolean; sizeBytes: number | null; mode: string | null; uid: number | null; gid: number | null }
   | { kind: 'dropped'; what: string; mountPath: string };
 export type PlannedService = {
   containerId: string;
@@ -258,8 +269,14 @@ export type PlannedService = {
 /** What happens to a bind-mounted host folder: it stays where it is (a host folder in Servify) or is copied into a new volume. */
 export type FolderChoice = 'keep' | 'copy';
 export type PlannedFolder = {
-  /** "<container>:<path in the container>": the key of `folders` in the plan and migrate bodies. */
+  /** "<container>:<path in the container>": the key of `folders` in the plan and migrate bodies (files too). */
   key: string;
+  /** A host folder, or a single file (copied into the service's config files instead of a volume). */
+  kind: 'folder' | 'file';
+  /** Files: permission bits ("0644") and owner, read while planning. */
+  mode?: string | null;
+  uid?: number | null;
+  gid?: number | null;
   container: string;
   service: string;
   hostPath: string;
@@ -292,6 +309,8 @@ export type MigrationPlan = {
   folders: PlannedFolder[];
   /** The folders to copy, all together, against that server's Docker disk (null when nothing is copied). */
   copy: { folders: number; bytes: number | null; freeBytes: number | null; totalBytes: number | null; reserveBytes: number | null } | null;
+  /** The single files to copy into config files (null when none). */
+  copyFiles: { files: number; bytes: number } | null;
   steps: string[];
 };
 /** In memory only: variable values for creating the services (never stored in the operation record). */
@@ -404,6 +423,71 @@ async function withHelper<T>(d: DockerClient, name: string, mounts: unknown[], l
 }
 
 const bindRo = (src: string, target = '/from') => ({ Type: 'bind', Source: src, Target: target, ReadOnly: true });
+
+// ───────────────────────────── host files copied into config files ─────────────────────────────
+
+/** Bind sources (or targets) that are never brought in, with what to do instead. */
+function systemFileReason(src: string, dest: string): string | null {
+  const s = normPath(src);
+  const d = normPath(dest);
+  const any = (...ps: string[]) => ps.includes(s) || ps.includes(d);
+  if (any('/etc/localtime', '/etc/timezone')) return "the server's time zone file isn't carried into Servify — remove this mount and set the TZ variable instead (e.g. TZ=Europe/Berlin), which most images understand";
+  if (any('/etc/hosts', '/etc/resolv.conf', '/etc/hostname')) return 'Docker writes that file for every container itself (Servify\'s containers get their own) — remove this mount; services reach each other by their names in the project';
+  const k = ['/proc', '/sys'].find((x) => underDir(s, x) || underDir(d, x));
+  if (k) return `it is the kernel's (${k}) — Servify doesn't pass that into services; keep this container outside Servify`;
+  if (underDir(s, '/dev')) return `${s} is a device — devices aren't passed through; keep this container outside Servify`;
+  return null;
+}
+
+type BindKind = { type: 'dir' | 'file' | 'device' | 'socket' | 'other' | 'missing' | null; size: number | null; mode: number | null; uid: number | null; gid: number | null };
+/**
+ * What a bind source is on its server: a folder, a regular file, a device… This machine (outside a container) answers
+ * with stat; elsewhere a helper with the path mounted read-only does. `type: null`: couldn't tell.
+ */
+async function probeBind(d: DockerClient, nodeId: string, src: string): Promise<BindKind> {
+  const none: BindKind = { type: null, size: null, mode: null, uid: null, gid: null };
+  if (nodeId === LOCAL && !config.inContainer) {
+    try {
+      const st = statSync(src);
+      const type = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : st.isCharacterDevice() || st.isBlockDevice() ? 'device' : st.isSocket() ? 'socket' : 'other';
+      return { type, size: st.size, mode: st.mode & 0o7777, uid: st.uid, gid: st.gid };
+    } catch (e) {
+      return { ...none, type: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : null };
+    }
+  }
+  try {
+    return await withHelper(d, `svf-migprobe-${id().slice(-8)}`, [bindRo(src)], { [COPY_LABEL]: 'plan' }, async (cid) => {
+      const r = await d.execCapture(cid, ['stat', '-L', '-c', '%F|%s|%u|%g|%a', '/from'], { timeoutMs: 15_000 });
+      const [f, size, uid, gid, mode] = r.stdout.trim().split('|');
+      if (r.exitCode !== 0 || !f) return none;
+      const type = /directory/.test(f) ? 'dir' : /regular/.test(f) ? 'file' : /special/.test(f) ? 'device' : /socket/.test(f) ? 'socket' : 'other';
+      return { type, size: Number(size), mode: parseInt(mode, 8) & 0o7777, uid: Number(uid), gid: Number(gid) };
+    });
+  } catch (e) {
+    if (unreachable(e)) throw e;
+    return { ...none, type: /does not exist|no such file|not a directory|invalid mount/i.test((e as Error).message) ? 'missing' : null };
+  }
+}
+
+/** Read one host file on a server (helper, file mounted read-only), through Docker's archive API: bytes, mode, owner. */
+async function readHostFile(d: DockerClient, src: string, labels: Record<string, string>, name: string) {
+  return withHelper(d, name, [bindRo(src)], labels, async (cid) => {
+    const res = await d.archive(cid, '/from');
+    const chunks: Buffer[] = [];
+    let n = 0;
+    for await (const ch of res) {
+      n += (ch as Buffer).length;
+      if (n > FILE_MAX_BYTES + 64 * 1024) {
+        res.destroy();
+        throw new Error(`${src} is over ${fmtBytes(FILE_MAX_BYTES)} — config files can be at most ${fmtBytes(FILE_MAX_BYTES)}`);
+      }
+      chunks.push(ch as Buffer);
+    }
+    const f = readTarFile(Buffer.concat(chunks));
+    if (!f) throw new Error(`${src} is not a regular file`);
+    return f;
+  });
+}
 
 type Measured = { facts: FolderFacts | null; freeBytes: number | null; totalBytes: number | null; error: string | null; missing?: boolean; timedOut?: boolean };
 /**
@@ -708,7 +792,58 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
           continue;
         }
         const readOnly = m.RW === false;
-        const folder: PlannedFolder = { key: `${cname}:${dest}`, container: cname, service: slug, hostPath: src, mountPath: dest, readOnly, choice: null, keep: { allowed: false, reason: null }, copy: { allowed: true, reason: null }, volumeName: null, sharedFrom: null, sizeBytes: null, files: null, freeBytes: null };
+        const sysFile = systemFileReason(src, dest);
+        if (sysFile) {
+          w('block', 'volumes', `${src} → ${dest}: ${sysFile}.`);
+          continue;
+        }
+        const kind = await probeBind(d, nodeId, src);
+        if (kind.type === 'device' || kind.type === 'socket' || kind.type === 'other') {
+          w('block', 'volumes', `${src} → ${dest}: it is ${kind.type === 'device' ? 'a device file — devices aren\'t passed through' : kind.type === 'socket' ? 'a socket — Servify doesn\'t pass sockets into services' : 'neither a folder nor a regular file'}. Keep this container outside Servify, or remove the mount.`);
+          continue;
+        }
+        if (kind.type === 'file') {
+          // ── a single file: keep it in place (this machine, under SERVIFY_HOST_MOUNTS) or copy it into a config file
+          const file: PlannedFolder = { key: `${cname}:${dest}`, kind: 'file', container: cname, service: slug, hostPath: src, mountPath: dest, readOnly, choice: null, keep: { allowed: false, reason: null }, copy: { allowed: true, reason: null }, volumeName: null, sharedFrom: null, sizeBytes: kind.size, files: null, freeBytes: null, mode: kind.mode === null ? null : (kind.mode & 0o777).toString(8).padStart(4, '0'), uid: kind.uid, gid: kind.gid };
+          let hostPath: string | null = null;
+          if (nodeId !== LOCAL) file.keep.reason = `host files on an added server can't stay in place — SERVIFY_HOST_MOUNTS only covers the machine Servify runs on, and Servify can't check files on ${nodeName(nodeId)}`;
+          else {
+            try {
+              hostPath = checkHostPath(src, true);
+              file.keep.allowed = true;
+            } catch (e) {
+              const why = (e as Error).message;
+              const fix = /SERVIFY_HOST_MOUNTS|host folders are off/.test(why) ? ` (to keep it in place, add its folder or one above it to SERVIFY_HOST_MOUNTS, e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, posix.dirname(src)].join(',')}, and restart Servify)` : '';
+              file.keep.reason = `${why}${fix}`;
+            }
+          }
+          const others = ((info.Mounts ?? []) as any[]).filter((o) => o.Destination !== dest).map((o) => ({ mountPath: String(o.Destination), hostPath: o.Type === 'bind' ? String(o.Source) : null }));
+          let pathProblem: string | null = null;
+          try {
+            checkFilePath(dest);
+          } catch (e) {
+            pathProblem = (e as Error).message;
+          }
+          const clash = mountClash(dest, others);
+          if (nodeId === LOCAL && underDir(normPath(src), config.dataDir)) file.copy = { allowed: false, reason: `${src} is Servify's own data — that is never copied` };
+          else if (pathProblem) file.copy = { allowed: false, reason: pathProblem };
+          else if (clash) file.copy = { allowed: false, reason: `a config file there can't work: ${clash}` };
+          else if (kind.size !== null && kind.size > FILE_MAX_BYTES) file.copy = { allowed: false, reason: `${src} is ${fmtBytes(kind.size)} — a config file can be at most ${fmtBytes(FILE_MAX_BYTES)}; put it in a volume instead` };
+          const asked = askedChoice(input.folders, [file.key, `${svcName}:${dest}`, `${slug}:${dest}`]);
+          file.choice = asked ?? (file.keep.allowed ? 'keep' : file.copy.allowed ? 'copy' : null);
+          folders.push(file);
+          const what = `host file ${src} → ${dest}`;
+          if (!file.choice) w('block', 'volumes', `${what}: it can't stay in place (${file.keep.reason}) and can't be copied into Servify (${file.copy.reason}).`);
+          else if (file.choice === 'keep' && !file.keep.allowed) w('block', 'volumes', `${what}: it can't stay in place: ${file.keep.reason}.${file.copy.allowed ? ' Choose "Copy into Servify" instead.' : ''}`);
+          else if (file.choice === 'copy' && !file.copy.allowed) w('block', 'volumes', `${what}: it can't be copied into Servify: ${file.copy.reason}.${file.keep.allowed ? ' Keep it in place instead.' : ''}`);
+          else if (file.choice === 'keep') mounts.push({ kind: 'host', hostPath: hostPath!, mountPath: dest, readOnly });
+          else {
+            mounts.push({ kind: 'file', hostPath: normPath(src), mountPath: dest, readOnly, sizeBytes: kind.size, mode: file.mode ?? null, uid: kind.uid, gid: kind.gid });
+            warnings.push({ container: cname, service: slug, level: 'warn', setting: 'files', message: `host file ${src} is copied into ${slug}'s config files at ${dest} (${fmtBytes(kind.size)}${file.mode ? `, mode ${file.mode}` : ''}${readOnly ? ', read-only' : ''}) while the container is stopped. Changes the app writes to that file inside the container won't survive a redeploy — edit it in the service's settings (Files) instead. The original file on ${where} is left untouched.` });
+          }
+          continue;
+        }
+        const folder: PlannedFolder = { key: `${cname}:${dest}`, kind: 'folder', container: cname, service: slug, hostPath: src, mountPath: dest, readOnly, choice: null, keep: { allowed: false, reason: null }, copy: { allowed: true, reason: null }, volumeName: null, sharedFrom: null, sizeBytes: null, files: null, freeBytes: null };
         // ── keep in place: a host folder in Servify (this machine only, under SERVIFY_HOST_MOUNTS)
         let hostPath: string | null = null;
         if (nodeId !== LOCAL) {
@@ -861,6 +996,16 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
   }
 
   const copy = await planCopies(d, nodeId, project, services, folders, copyMounts, warnings);
+  // Copied files become config files: the per-service total applies.
+  let fileCount = 0;
+  let fileBytes = 0;
+  for (const s of services) {
+    const fs = s.mounts.filter((m): m is Extract<PlannedMount, { kind: 'file' }> => m.kind === 'file');
+    const total = fs.reduce((n, m) => n + (m.sizeBytes ?? 0), 0);
+    fileCount += fs.length;
+    fileBytes += total;
+    if (total > FILES_TOTAL_MAX) warnings.push({ container: s.container, service: s.slug, level: 'block', setting: 'files', message: `the host files copied for ${s.slug} add up to ${fmtBytes(total)} — a service's config files can be at most ${fmtBytes(FILES_TOTAL_MAX)} together. Keep some in place.` });
+  }
 
   // Dependencies → names of planned services; unknown ones are only noted.
   const bySlugOrName = (n: string) => services.find((s) => s.name === n || s.slug === n || s.container === n);
@@ -899,6 +1044,7 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
     backups: { destination: dest?.name ?? 'this machine', where: anyBackup && dest?.path ? join(dest.path, project.slug) : null, from: anyBackup ? remote : null },
     folders,
     copy,
+    copyFiles: fileCount ? { files: fileCount, bytes: fileBytes } : null,
     steps: [
       `Pin the exact image each container runs under servify-migrate/…:pre-migration${remote ? ` on ${remote}` : ''} (nothing is pulled)`,
       `Stop the old containers${remote ? ` on ${remote}` : ''} and set their restart policy to "no" (remembered for a rollback)`,
@@ -907,8 +1053,11 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
       ...(copy
         ? [`Copy ${copy.folders === 1 ? 'the host folder' : `${copy.folders} host folders`} (${fmtBytes(copy.bytes)}) into new volumes${remote ? ` on ${remote}` : ''} while nothing runs, check each copy (file count and bytes) and mount it at the same path — the copies aren't backed up: the original folders stay untouched`]
         : []),
+      ...(fileCount
+        ? [`Copy ${fileCount === 1 ? 'the host file' : `${fileCount} host files`} (${fmtBytes(fileBytes)}) into the services' config files while nothing runs, with their mode, owner and read-only flag — Servify places them at the same path on every start; the original files stay untouched`]
+        : []),
       'Start the services in dependency order and wait until each is healthy',
-      `If anything fails: remove the new services (data untouched), release the volumes${copy ? ', delete the copied volumes (the folders stay untouched)' : ''} and start the old containers again`,
+      `If anything fails: remove the new services (data untouched${fileCount ? ', their config files with them' : ''}), release the volumes${copy ? ', delete the copied volumes (the folders stay untouched)' : ''} and start the old containers again`,
       ...(remote ? [`If ${remote} goes offline on the way: nothing is deleted — Servify waits for it, and puts things back once it is reachable`] : []),
     ],
   };
@@ -949,6 +1098,8 @@ export type MigrationRecord = {
   backups: { service: string; backupId: string | null; destination: string; where: string | null; sizeBytes: number | null; reused: boolean }[];
   /** Host folders copied into new Servify volumes (created by this run: deleted on a rollback; the folders are never touched). */
   copies?: CopyRecord[];
+  /** Host files copied into config files of the new services (path, size and mode only — never the content). */
+  fileCopies?: FileCopyRecord[];
   steps: Step[];
   log: string[];
   committed: boolean;
@@ -963,6 +1114,7 @@ export type MigrationRecord = {
   /** Where that pause is: after the services started (default), right after they were created (before the commit point) or inside the first folder copy. */
   testPauseAt?: 'created' | 'copying' | 'started' | null;
 };
+export type FileCopyRecord = { key: string; service: string; hostPath: string; mountPath: string; readOnly: boolean; status: 'pending' | 'done'; sizeBytes: number | null; detail: string | null };
 export type CopyRecord = {
   key: string;
   service: string;
@@ -987,7 +1139,7 @@ const STEPS: [StepKey, string][] = [
   ['stop', 'Stop the old containers'],
   ['create', 'Create the services and take over the volumes'],
   ['backup', 'Back up the volumes'],
-  ['copy', 'Copy the host folders into volumes'],
+  ['copy', 'Copy host folders and files into Servify'],
   ['start', 'Start the services and wait until healthy'],
   ['verify', 'Check they keep running'],
 ];
@@ -1281,6 +1433,7 @@ async function run(rec: MigrationRecord) {
 
     // ── copy host folders into new volumes (after the backup: the untouched folders are their way back)
     await copyFolders(rec, plan, projectId);
+    await copyFiles(rec, plan);
 
     // ── start in dependency order, each healthy before the next
     setStep(rec, 'start', 'running');
@@ -1380,6 +1533,34 @@ async function copyFolders(rec: MigrationRecord, plan: MigrationPlan, projectId:
     logLine(rec, `${c.service} shares the copy ${owner.name} at ${c.mountPath}`);
   }
   setStep(rec, 'copy', 'done', owners.map((c) => `${c.hostPath} → ${c.name} (${(c.files ?? 0).toLocaleString('en')} entries, ${fmtBytes(c.sizeBytes)})`).join('; '));
+}
+
+/**
+ * Every host file chosen for copying: read on the run's server now that nothing runs (helper, file mounted read-only)
+ * and stored as a config file of its new service at the same path, with its mode, owner and read-only flag.
+ */
+async function copyFiles(rec: MigrationRecord, plan: MigrationPlan) {
+  const items = plan.services.flatMap((s) => s.mounts.flatMap((m) => (m.kind === 'file' ? [{ s, m }] : [])));
+  if (!items.length) return;
+  const where = serverLabel(recNode(rec));
+  const before = rec.steps.find((x) => x.key === 'copy');
+  const folderDetail = before?.status === 'done' ? before.detail : null;
+  rec.fileCopies = items.map(({ s, m }) => ({ key: `${s.container}:${m.mountPath}`, service: s.slug, hostPath: m.hostPath, mountPath: m.mountPath, readOnly: m.readOnly, status: 'pending', sizeBytes: m.sizeBytes, detail: null }));
+  setStep(rec, 'copy', 'running', `0 of ${items.length} file${items.length === 1 ? '' : 's'} copied`);
+  for (const [i, { s, m }] of items.entries()) {
+    const fc = rec.fileCopies[i];
+    const sid = rec.services.find((x) => x.containerId === s.containerId)!.id;
+    const f = await onServer(rec, `reading ${m.hostPath}`, (d) => readHostFile(d, m.hostPath, { [COPY_LABEL]: rec.id }, `svf-migfile-${rec.id.slice(-6)}-${i}`));
+    if (f.data.length > FILE_MAX_BYTES) throw new Error(`${m.hostPath} on ${where} is ${fmtBytes(f.data.length)} now — a config file can be at most ${fmtBytes(FILE_MAX_BYTES)}`);
+    const mode = (f.mode & 0o777).toString(8).padStart(4, '0');
+    setServiceFile(rec.actor, servicesTable.get(sid)!, { path: m.mountPath, content: f.data.toString('base64'), encoding: 'base64', mode, uid: f.uid, gid: f.gid, readOnly: m.readOnly }, { quiet: true });
+    fc.status = 'done';
+    fc.sizeBytes = f.data.length;
+    fc.detail = `${fmtBytes(f.data.length)}, mode ${mode}, owner ${f.uid}:${f.gid}${m.readOnly ? ', read-only' : ''}`;
+    setStep(rec, 'copy', 'running', `${i + 1} of ${items.length} file${items.length === 1 ? '' : 's'} copied`);
+    logLine(rec, `Copied the file ${m.hostPath} into ${s.slug}'s config files at ${m.mountPath} (${fc.detail}) — the original is untouched`);
+  }
+  setStep(rec, 'copy', 'done', [folderDetail, rec.fileCopies.map((c) => `${c.hostPath} → ${c.service}:${c.mountPath} (${c.detail})`).join('; ')].filter(Boolean).join('; '));
 }
 
 /**

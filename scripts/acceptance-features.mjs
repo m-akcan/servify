@@ -77,8 +77,10 @@
  * helper under /opt on Docker's disk): both choices offered (keep only where SERVIFY_HOST_MOUNTS allows it), size,
  * entries and free space in the plan, a single file and /etc refused for copying; the move with "copy" (same files in
  * the volumes: listing, owners, modes, times, symlink, checksums; read-only kept; no backups of copies; folders
- * untouched); and a failing one (copies deleted, folders untouched, old container running). Needs `docker compose`;
- * MIGRATE_PORT (default 18490) and the next 3 ports must be free; MIGRATE_PREFIX (default migr-test) names everything,
+ * untouched); and a failing one (copies deleted, folders untouched, old container running). Then a single bind-mounted
+ * file (an nginx config): both choices, copied into a read-only config file (served with it, original untouched), and
+ * a failing one (rolled back, file untouched); /etc/localtime refused with the TZ hint. Needs `docker compose`;
+ * MIGRATE_PORT (default 18490) and the next 5 ports must be free; MIGRATE_PREFIX (default migr-test) names everything,
  * MIGRATE_TMP is where the test folders go (default the system temp dir; Docker must be able to mount it). Everything
  * it creates is removed. About a minute and a half.
  *
@@ -89,7 +91,7 @@
  * with volumes and a published port): discovery per server (agent containers left out, nothing mixed up between
  * servers), the plan (host folders there can't stay in place, and default to a copy), the migration (services, pinned images and containers on the
  * server, volumes backed up from it, same port and data, old containers stopped with restart "no"), removing the old
- * containers; a host folder on that server copied into a volume there (same files, owners and symlink, folder untouched); a failing start that rolls back there; and the agent stopped in the middle: nothing destroyed, a list of
+ * containers; a host folder on that server copied into a volume there (same files, owners and symlink, folder untouched); a single file there copied into a config file; a failing start that rolls back there; and the agent stopped in the middle: nothing destroyed, a list of
  * what is left, an "offline" discovery, and the rollback finishing by itself once the agent is back. About 3 minutes.
  *
  * Push alerts on phones (ONLY=push): a fake UnifiedPush/Web Push endpoint on 127.0.0.1 decrypts what Servify sends
@@ -3014,10 +3016,11 @@ networks:
     const appMounts = fp.services[0]?.mounts ?? [];
     check('folders: a copied folder shows its size, entries and the free disk space', !fp.blocked && h?.choice === 'copy' && h.sizeBytes === 200_000 + 14 + 6 + 5 && h.files === 8 && h.freeBytes > 0 && fp.copy?.folders === 2 && fp.copy.freeBytes > 0, JSON.stringify({ h, copy: fp.copy, w: fp.warnings }));
     check('folders: copies keep read-only, the note says the folder stays untouched, a copy step is planned', appMounts.some((m) => m.kind === 'copy' && m.mountPath === '/own' && m.readOnly) && fp.warnings.some((w) => w.setting === 'folders' && /left untouched/.test(w.message)) && fp.steps.some((s) => /^Copy /.test(s)), JSON.stringify(appMounts));
-    sh(`docker create --name ${MPFX}-file -v ${join(src, 'a.txt')}:/a.txt --mount type=bind,src=/etc,dst=/hostetc,readonly alpine:3.20 sleep 1`);
+    sh(`docker create --name ${MPFX}-file -v ${join(src, 'a.txt')}:/a.txt -v /etc/localtime:/etc/localtime:ro --mount type=bind,src=/etc,dst=/hostetc,readonly alpine:3.20 sleep 1`);
     const fileKey = `${MPFX}-file:/a.txt`;
     const bad2 = await api('POST', '/migrate/plan', { containers: [`${MPFX}-file`], folders: { [fileKey]: 'copy', [`${MPFX}-file:/hostetc`]: 'copy' } });
-    check('folders: a single file and a system folder are not copyable, with the reason', bad2.blocked && bad2.warnings.some((w) => w.level === 'block' && /single file/.test(w.message)) && bad2.warnings.some((w) => w.level === 'block' && /system path/.test(w.message)), JSON.stringify(bad2.warnings));
+    const fe = bad2.folders?.find((f) => f.key === fileKey);
+    check('folders: a single file can be copied (into config files); a system folder and /etc/localtime are refused (TZ suggested)', fe?.kind === 'file' && fe.choice === 'copy' && fe.copy.allowed && bad2.warnings.some((w) => w.level === 'block' && /system path/.test(w.message)) && bad2.warnings.some((w) => w.level === 'block' && /TZ variable/.test(w.message)) && !bad2.warnings.some((w) => w.level === 'block' && /a\.txt/.test(w.message)), JSON.stringify({ fe, w: bad2.warnings }));
     sh(`docker rm -f ${MPFX}-file`);
 
     const frun = await api('POST', '/migrate', { group: `compose:${MPFX}-fold`, folders: { [htmlKey]: 'copy' } });
@@ -3050,6 +3053,51 @@ networks:
     check('folders: a failing start rolls back and deletes the copied volumes', frolled?.status === 'rolled-back' && frolled.copies?.length === 2 && frolled.copies.every((c) => c.status === 'deleted' && c.dockerName && !vols.includes(c.dockerName)), JSON.stringify(frolled?.error ?? frolled?.copies));
     check('folders: after the rollback the folder is untouched and the old container runs again', listing(src) === srcList && listing(OWN) === ownList && policy(`${MPFX}-foldrb-app-1`) === 'unless-stopped running' && (await api('GET', '/projects')).filter((p) => !before2.has(p.id)).length === 0);
     check('folders: no copy helpers left', !sh("docker ps -a --filter label=servify.migrate-copy --format '{{.Names}}'"));
+
+    // ── a single bind-mounted file (an nginx config) copied into a config file of the new service
+    const cdir = join(dir, `${MPFX}-conf`);
+    mkdirSync(cdir);
+    const confPath = join(cdir, 'default.conf');
+    writeFileSync(confPath, 'server {\n  listen 80;\n  location / { add_header X-Migs-File yes always; return 200 "conf-marker\\n"; }\n}\n');
+    const confSum = sha256File(confPath);
+    const confSize = statSync(confPath).size;
+    const fileYml = (name, p) => `name: ${name}
+services:
+  app:
+    image: nginx:alpine
+    ports: ["${p}:80"]
+    volumes:
+      - ${confPath}:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped
+networks:
+  default: { name: ${name}_default }
+`;
+    upYml(`${MPFX}-file1`, fileYml(`${MPFX}-file1`, port + 4));
+    await waitFor(async () => (await page(port + 4)).includes('conf-marker'), 30_000, 'nginx serving with the bind-mounted config');
+    const confKey = `${MPFX}-file1-app-1:/etc/nginx/conf.d/default.conf`;
+    const cp0 = await api('POST', '/migrate/plan', { group: `compose:${MPFX}-file1` });
+    const c0 = cp0.folders?.find((f) => f.key === confKey);
+    check('files: the plan offers both choices for a single file, with size and mode', c0?.kind === 'file' && c0.copy.allowed && c0.sizeBytes === confSize && /^0[0-7]{3}$/.test(c0.mode ?? '') && c0.choice === (c0.keep.allowed ? 'keep' : 'copy') && (c0.keep.allowed || /SERVIFY_HOST_MOUNTS/.test(c0.keep.reason ?? '')), JSON.stringify(c0));
+    if (c0?.keep.allowed) check('files: keeping it in place mounts that file', cp0.services[0].mounts.some((m) => m.kind === 'host' && m.hostPath === confPath && m.mountPath === '/etc/nginx/conf.d/default.conf' && m.readOnly));
+    const cp = await api('POST', '/migrate/plan', { group: `compose:${MPFX}-file1`, folders: { [confKey]: 'copy' } });
+    check('files: copying is planned, and the plan says redeploys reset it and the original stays untouched', !cp.blocked && cp.services[0].mounts.some((m) => m.kind === 'file' && m.readOnly) && cp.copyFiles?.files === 1 && cp.warnings.some((w) => w.setting === 'files' && /won't survive a redeploy/.test(w.message) && /left untouched/.test(w.message)) && cp.steps.some((x) => /host file/.test(x)), JSON.stringify({ m: cp.services[0]?.mounts, w: cp.warnings }));
+    const crun = await api('POST', '/migrate', { group: `compose:${MPFX}-file1`, folders: { [confKey]: 'copy' } });
+    const cdone = await waitRun(crun.id);
+    if (cdone?.projectId) projectsToDelete.push(cdone.projectId);
+    const cServed = await fetch(`http://127.0.0.1:${port + 4}/`).then(async (r) => ({ h: r.headers.get('x-migs-file'), b: await r.text() })).catch(() => ({ h: null, b: '' }));
+    check('files: migration done, the file copied, the service serves with that config', cdone?.status === 'done' && cdone.fileCopies?.[0]?.status === 'done' && cServed.h === "yes" && cServed.b.trim() === "conf-marker", JSON.stringify({ e: cdone?.error, fc: cdone?.fileCopies, cServed }));
+    const csvc = cdone?.projectId ? (await api('GET', `/projects/${cdone.projectId}`)).services.find((x) => x.slug === 'app') : null;
+    const cf = csvc ? await api('GET', `/services/${csvc.id}/files/content?path=${encodeURIComponent('/etc/nginx/conf.d/default.conf')}`) : null;
+    check('files: stored as a read-only config file with the same content, no bind mount left', cf?.readOnly === true && cf.content === readFileSync(confPath, 'utf8') && !sh(`docker inspect -f '{{range .Mounts}}{{.Type}} {{end}}' $(docker ps -q --filter label=servify.service=${csvc?.id} | head -1)`).includes('bind'));
+    check('files: the record holds no content, the original file is untouched', !JSON.stringify(cdone).includes('conf-marker') && sha256File(confPath) === confSum);
+    await api('POST', `/migrate/runs/${crun.id}/remove-old`).catch(() => {});
+
+    upYml(`${MPFX}-file2`, fileYml(`${MPFX}-file2`, port + 5));
+    await waitFor(async () => (await page(port + 5)).includes('conf-marker'), 30_000, 'second nginx with the config');
+    const before3 = new Set((await api('GET', '/projects')).map((p) => p.id));
+    const crb = await api('POST', '/migrate', { group: `compose:${MPFX}-file2`, folders: { [`${MPFX}-file2-app-1:/etc/nginx/conf.d/default.conf`]: 'copy' }, testFail: 'app' });
+    const crolled = await waitRun(crb.id);
+    check('files: a failing start rolls back — no project left, the old container serves again, the file untouched', crolled?.status === 'rolled-back' && (await api('GET', '/projects')).filter((p) => !before3.has(p.id)).length === 0 && policy(`${MPFX}-file2-app-1`) === 'unless-stopped running' && sha256File(confPath) === confSum && !!(await waitFor(async () => (await page(port + 5)).includes('conf-marker'), 20_000, 'old nginx back')), JSON.stringify(crolled?.error));
   } finally {
     for (const id of projectsToDelete.splice(0)) await api('DELETE', `/projects/${id}`).catch(() => {});
     await sleep(2000);
@@ -3070,6 +3118,167 @@ networks:
     } catch {}
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Config files of a service (ONLY=files): the tar the files go in with (unit-ish, through server/src/tar.ts), then on
+ * the instance: a text file, a binary one and a 0600 read-only one owned by 101 placed into nginx (content, mode,
+ * owner), the path rules and caps, the "config files" pending change and a restart picking up a new version, a cron job
+ * run seeing its file, contents masked for read and deploy tokens (REST and MCP), export with and without secrets,
+ * import, duplicate, and nothing in the activity log or in the database file in plain text. FILES_PREFIX (default
+ * migs-test) names the project. About a minute.
+ */
+async function filesChecks() {
+  const PFX = process.env.FILES_PREFIX ?? 'migs-test';
+  console.log('\n▸ config files: the tar placement (unit)');
+  const { tarEntry, tarEnd, readTarFile } = await import(new URL('../server/src/tar.ts', import.meta.url).href);
+  const blob = Buffer.from([0, 1, 2, 3, 254, 255, 10, 13, 0]);
+  const longName = `opt/${'x'.repeat(120)}/f.bin`;
+  const t1 = Buffer.concat([...tarEntry('etc/app/a.conf', blob, 0o600, Date.now(), { uid: 101, gid: 202 }), tarEnd()]);
+  const r1 = readTarFile(t1);
+  check('tar: data, mode and owner round-trip', r1?.name === 'etc/app/a.conf' && r1.data.equals(blob) && r1.mode === 0o600 && r1.uid === 101 && r1.gid === 202, JSON.stringify(r1 && { ...r1, data: r1.data.length }));
+  const r2 = readTarFile(Buffer.concat([...tarEntry(longName, blob), tarEnd()]));
+  check('tar: long paths go through a pax header', r2?.name === longName && r2.data.equals(blob) && t1.length % 512 === 0);
+  const policySrc = readFileSync(new URL('../server/src/policy.ts', import.meta.url), 'utf8');
+  check('policy: the file routes and tools are classified (contents masked below write)', ["'GET /services/:id/files': { level: 'read'", "'GET /services/:id/files/content': { level: 'read'", "'PUT /services/:id/files': { level: 'write'", "'DELETE /services/:id/files': { level: 'write'", "list_service_files: { level: 'read'", "get_service_file: { level: 'read'", "set_service_file: { level: 'write'", "delete_service_file: { level: 'write'"].every((x) => policySrc.includes(x)));
+
+  console.log('\n▸ config files: placed into the containers');
+  const P = await api('POST', '/projects', { name: `${PFX}-files` });
+  projectsToDelete.push(P.id);
+  const web = (await api('POST', `/projects/${P.id}/services`, { name: 'web', image: 'nginx:alpine', port: 80, deploy: false })).service;
+  const raw = async (method, path, body, headers = {}) => {
+    const r = await fetch(`${BASE}/api${path}`, { method, headers: { 'content-type': 'application/json', ...(COOKIE ? { cookie: COOKIE } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+    const text = await r.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    return { status: r.status, body: json, text };
+  };
+  const conf = (v) => `server {\n  listen 80;\n  location / { add_header X-Servify-File ${v} always; return 200 "files-${v}\\n"; }\n}\n`;
+  const SECRET = `file-secret-${randomBytes(6).toString('hex')}`;
+  const bin = randomBytes(3000);
+  await api('PUT', `/services/${web.id}/files`, { path: '/etc/nginx/conf.d/default.conf', content: conf('v1') });
+  await api('PUT', `/services/${web.id}/files`, { path: '/opt/app/blob.bin', content: bin.toString('base64'), encoding: 'base64' });
+  const sec = await api('PUT', `/services/${web.id}/files`, { path: '/opt/app/secret.txt', content: `${SECRET}\n`, mode: '0600', uid: 101, gid: 101, readOnly: true });
+  check('set: mode, owner and read-only are stored', sec.mode === '0600' && sec.uid === 101 && sec.readOnly === true && sec.text === true);
+  const list = await api('GET', `/services/${web.id}/files`);
+  check('list: three files, no contents', list.length === 3 && list.every((f) => !('content' in f)) && list.find((f) => f.path === '/opt/app/blob.bin')?.text === false);
+  const refuse = async (body, re, label) => {
+    const r = await raw('PUT', `/services/${web.id}/files`, body);
+    check(`refused: ${label}`, r.status >= 400 && r.status < 500 && re.test(r.body?.error ?? ''), `${r.status} ${r.body?.error}`);
+  };
+  await refuse({ path: 'etc/x.conf', content: 'x' }, /absolute/, 'a relative path');
+  await refuse({ path: '/etc/../x', content: 'x' }, /"\.\."/, 'a path with ..');
+  await refuse({ path: '/proc/x', content: 'x' }, /kernel/, 'under /proc');
+  await refuse({ path: '/etc/hosts', content: 'x' }, /Docker writes/, '/etc/hosts');
+  await refuse({ path: '/opt/app/blob.bin/x', content: 'x' }, /folder/, 'a file under another file');
+  await refuse({ path: '/opt/big', content: 'a'.repeat(1024 * 1024 + 1) }, /at most 1\.0 MB/, 'over 1 MB, with the numbers');
+  await refuse({ path: '/opt/x', content: 'x', mode: '9999' }, /octal/, 'a bad mode');
+  await api('PATCH', `/services/${web.id}`, { volumes: [{ name: 'data', mountPath: '/data' }] });
+  await refuse({ path: '/data/app.conf', content: 'x' }, /inside the volume mounted at \/data/, 'inside a volume');
+  await refuse({ path: '/opt/app', content: 'x' }, /folder/, 'a file where other files need a folder');
+
+  await api('POST', `/services/${web.id}/deploy`);
+  const up = await running(P.id, 'web');
+  const host = up?.url ? new URL(up.url).host : '';
+  const h1 = await hit(host);
+  check('nginx serves with the placed config', h1.status === 200 && h1.headers['x-servify-file'] === 'v1' && h1.body.trim() === 'files-v1', `${h1.status} ${h1.body.slice(0, 80)}`);
+  const ex = (await exec(web.id, `stat -c '%a %u:%g' /opt/app/secret.txt /etc/nginx/conf.d/default.conf; cat /opt/app/secret.txt; sha256sum /opt/app/blob.bin`).catch((e) => ({ output: e.message }))).output;
+  check('inside: read-only 0600 → 0400 owned by 101:101, 0644 root, same content', ex.includes('400 101:101') && ex.includes('644 0:0') && ex.includes(SECRET), ex.slice(0, 200));
+  check('inside: the binary file is byte for byte', ex.includes(createHash('sha256').update(bin).digest('hex')));
+  const pend0 = (await api('GET', `/services/${web.id}`)).pendingChanges;
+  check('nothing pending after the deploy', pend0.length === 0, JSON.stringify(pend0));
+  await api('PUT', `/services/${web.id}/files`, { path: '/etc/nginx/conf.d/default.conf', content: conf('v2') });
+  check('a changed file is a pending change ("config files")', (await api('GET', `/services/${web.id}`)).pendingChanges.includes('config files'));
+  check('…and the running container still has the old one', (await hit(host)).headers['x-servify-file'] === 'v1');
+  await api('POST', `/services/${web.id}/restart`);
+  const v2 = await waitFor(async () => (await hit(host)).headers['x-servify-file'] === 'v2', 120_000, 'v2 served');
+  await sleep(1000);
+  check('a restart places the new version', !!v2 && (await api('GET', `/services/${web.id}`)).pendingChanges.length === 0);
+
+  console.log('\n▸ config files: cron jobs, tokens, export, import, duplicate');
+  const job = (await api('POST', `/projects/${P.id}/services`, { name: 'job', image: 'alpine:3.20', protocol: 'none', startCommand: 'cat /etc/job/settings.ini', deploy: false })).service;
+  await api('PATCH', `/services/${job.id}`, { schedule: '0 3 1 1 *' });
+  await api('PUT', `/services/${job.id}/files`, { path: '/etc/job/settings.ini', content: 'job-sees-its-file\n' });
+  await api('POST', `/services/${job.id}/deploy`);
+  await waitFor(async () => (await api('GET', `/services/${job.id}`)).activeDeploymentId, 120_000, 'job deployed');
+  await api('POST', `/services/${job.id}/run`);
+  const jr = await waitFor(async () => (await api('GET', `/services/${job.id}/runs?limit=1`)).find((r) => r.status !== 'running' && r.finishedAt), 60_000, 'job run');
+  check('a cron job run sees its config file', /job-sees-its-file/.test(jr?.output ?? ''), JSON.stringify(jr).slice(0, 200));
+
+  const tokens = [];
+  const mk = async (name, scope) => {
+    const t = await api('POST', '/tokens', { name: `${PFX}-${name}`, scope });
+    tokens.push(`${PFX}-${name}`);
+    return { authorization: `Bearer ${t.token}` };
+  };
+  try {
+    const rd = await mk('files-read', 'read');
+    const dp = await mk('files-deploy', 'deploy');
+    const q = `?path=${encodeURIComponent('/opt/app/secret.txt')}`;
+    const lr = await raw('GET', `/services/${web.id}/files`, null, rd);
+    const cr = await raw('GET', `/services/${web.id}/files/content${q}`, null, rd);
+    const cd = await raw('GET', `/services/${web.id}/files/content${q}`, null, dp);
+    const dr = await raw('GET', `/services/${web.id}/files/download${q}`, null, rd);
+    const pr = await raw('PUT', `/services/${web.id}/files`, { path: '/opt/x', content: 'x' }, rd);
+    const xr = await raw('DELETE', `/services/${web.id}/files${q}`, null, dp);
+    check('read token: lists the files, content masked, download and changes refused', lr.status === 200 && lr.body.length === 3 && cr.status === 200 && cr.body.masked === true && cr.body.content === null && !cr.text.includes(SECRET) && dr.status === 403 && pr.status === 403, `${lr.status} ${cr.status} ${dr.status} ${pr.status}`);
+    check('deploy token: content masked, delete refused', cd.status === 200 && cd.body.content === null && !cd.text.includes(SECRET) && xr.status === 403, `${cd.status} ${xr.status}`);
+    const own = await raw('GET', `/services/${web.id}/files/content${q}`);
+    const dl = await fetch(`${BASE}/api/services/${web.id}/files/download?path=${encodeURIComponent('/opt/app/blob.bin')}`, { headers: COOKIE ? { cookie: COOKIE } : {} });
+    const dlBuf = Buffer.from(await dl.arrayBuffer());
+    check('owner: content and download', own.body?.content === `${SECRET}\n` && own.body.encoding === 'utf8' && dl.status === 200 && dlBuf.equals(bin) && /blob\.bin/.test(dl.headers.get('content-disposition') ?? ''));
+    const mcp = async (headers, name, args) => {
+      const r = await fetch(BASE + '/mcp', { method: 'POST', headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+      const j = await r.json().catch(() => ({}));
+      return { error: !!(j.result?.isError || j.error), text: j.result?.content?.[0]?.text ?? j.error?.message ?? '' };
+    };
+    const owner = COOKIE ? { cookie: COOKIE } : {};
+    const mg = await mcp(rd, 'get_service_file', { service: web.id, path: '/opt/app/secret.txt' });
+    const ms = await mcp(rd, 'set_service_file', { service: web.id, path: '/opt/x', content: 'x' });
+    const mo = await mcp(owner, 'set_service_file', { service: web.id, path: '/opt/app/mcp.txt', content: 'via-mcp', mode: '0640' });
+    const ml = await mcp(owner, 'list_service_files', { service: web.id });
+    const md = await mcp(owner, 'delete_service_file', { service: web.id, path: '/opt/app/mcp.txt' });
+    check('MCP: read token gets the file masked and cannot set one', !mg.error && /"masked": true/.test(mg.text) && !mg.text.includes(SECRET) && ms.error, `${mg.text.slice(0, 120)} | ${ms.text.slice(0, 120)}`);
+    check('MCP: set, list and delete as the owner', !mo.error && /0640/.test(mo.text) && /config files/.test(mo.text) && /mcp\.txt/.test(ml.text) && !md.error, `${mo.text.slice(0, 160)} | ${md.text.slice(0, 80)}`);
+  } finally {
+    for (const t of await api('GET', '/tokens').catch(() => [])) if (tokens.includes(t.name)) await api('DELETE', `/tokens/${t.id}`).catch(() => {});
+  }
+
+  const exp = await api('GET', `/projects/${P.id}/export`);
+  const expS = await api('GET', `/projects/${P.id}/export?secrets=1`);
+  const ew = exp.services.find((s) => s.name === 'web');
+  const ews = expS.services.find((s) => s.name === 'web');
+  check('export without secrets: which files, no contents', ew?.files?.length === 3 && ew.files.every((f) => !('content' in f)) && !JSON.stringify(exp).includes(SECRET));
+  check('export with secrets: the contents', ews?.files?.find((f) => f.path === '/opt/app/secret.txt')?.content === `${SECRET}\n` && ews.files.find((f) => f.path === '/opt/app/blob.bin')?.encoding === 'base64');
+  const imp = await api('POST', '/projects/import', { spec: exp, deploy: false, name: `${PFX}-files-imp` });
+  projectsToDelete.push(imp.project.id);
+  const impS = await api('POST', '/projects/import', { spec: expS, deploy: false, name: `${PFX}-files-imps` });
+  projectsToDelete.push(impS.project.id);
+  const impWeb = (await api('GET', `/projects/${impS.project.id}`)).services.find((s) => s.slug === 'web');
+  const impFiles = impWeb ? await api('GET', `/services/${impWeb.id}/files`) : [];
+  check('import without contents: the files are listed as left out', (imp.dropped ?? []).filter((d) => /config file/.test(d)).length === 4, JSON.stringify(imp.dropped));
+  check('import with contents: the files come along (mode and owner too)', impFiles.length === 3 && impFiles.find((f) => f.path === '/opt/app/secret.txt')?.uid === 101 && (impS.dropped ?? []).every((d) => !/config file/.test(d)), JSON.stringify(impS.dropped));
+  const dup = await api('POST', `/services/${job.id}/duplicate`);
+  const dupFiles = await api('GET', `/services/${dup.service.id}/files`);
+  check('duplicate: the copy has the files', dupFiles.length === 1 && dupFiles[0].path === '/etc/job/settings.ini');
+  const del = await api('DELETE', `/services/${web.id}/files?path=${encodeURIComponent('/opt/app/blob.bin')}`);
+  check('delete: the file is gone, a pending change', del.files.length === 2 && (await api('GET', `/services/${web.id}`)).pendingChanges.includes('config files'));
+  const acts = await api('GET', '/activity?limit=200');
+  check('activity names the files, never their contents', acts.some((a) => /config file \/opt\/app\/secret\.txt/.test(a.summary)) && !JSON.stringify(acts).includes(SECRET) && !JSON.stringify(acts).includes('files-v2'));
+  if (DATA) {
+    await sleep(1500);
+    const dbFiles = ['servify.db', 'servify.db-wal'].map((f) => join(DATA, f)).filter(existsSync);
+    // (The job's own output is kept with its runs: only the stored file is checked.)
+    check('no file content in plain text in the database files', dbFiles.every((f) => !readFileSync(f).includes(SECRET)), dbFiles.filter((f) => readFileSync(f).includes(SECRET)).join(', '));
+    await api('DELETE', `/services/${dup.service.id}`);
+    const { DatabaseSync } = await import('node:sqlite');
+    const sdb = new DatabaseSync(join(DATA, 'servify.db'), { readOnly: true });
+    const left = sdb.prepare('SELECT COUNT(*) AS n FROM service_files WHERE service_id = ?').get(dup.service.id).n;
+    sdb.close();
+    check('deleting a service deletes its files', left === 0, String(left));
+  } else console.log('  – skipped the on-disk checks (set SERVIFY_DATA_DIR)');
 }
 
 /** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
@@ -3206,6 +3415,24 @@ networks:
     check('…same files there (owners, modes, symlink, checksums), the folder untouched', fvList === foldList && /1234:5678 750/.test(fvList) && /link -> index\.html/.test(fvList) && nodeList(FOLD) === foldList, `${fvList.slice(0, 300)}\n---\n${foldList.slice(0, 300)}`);
     await api('POST', `/migrate/runs/${frun.id}/remove-old`).catch(() => {});
 
+    // ── a single file on the server (an nginx config) copied into a config file, read there
+    const CONF = `/srv/${MPFX}-conf/default.conf`;
+    onNode(`sh -c 'mkdir -p /srv/${MPFX}-conf && printf "server { listen 80; location / { return 200 \\"conf-remote\\\\n\\"; } }\\n" > ${CONF} && chmod 640 ${CONF}'`);
+    const confSum = onNode(`sha256sum ${CONF}`);
+    onNode(`docker run -d --name ${MPFX}-rfile --restart unless-stopped -p ${port + 3}:80 -v ${CONF}:/etc/nginx/conf.d/default.conf:ro nginx:alpine`);
+    await waitFor(async () => page(port + 3).trim() === 'conf-remote', 30_000, 'nginx with the config on the server');
+    const cplan = await api('POST', '/migrate/plan', { containers: [`${MPFX}-rfile`], server: serverId });
+    const rf = cplan.folders?.[0];
+    check('plan on the server: the single file defaults to a copy (keep is greyed out there), mode read there', !cplan.blocked && rf?.kind === 'file' && rf.choice === 'copy' && rf.keep.allowed === false && /added server/.test(rf.keep.reason ?? '') && rf.mode === '0640', JSON.stringify({ rf, w: cplan.warnings }));
+    const crun = await api('POST', '/migrate', { containers: [`${MPFX}-rfile`], server: serverId });
+    const cdone = await waitRun(crun.id);
+    if (cdone?.projectId) projectsToDelete.push(cdone.projectId);
+    const csvc = cdone?.projectId ? (await api('GET', `/projects/${cdone.projectId}`)).services[0] : null;
+    const cfiles = csvc ? await api('GET', `/services/${csvc.id}/files`) : [];
+    check('the file was copied from the server and the service serves with it there', cdone?.status === 'done' && cdone.fileCopies?.[0]?.status === 'done' && page(port + 3).trim() === 'conf-remote' && cfiles[0]?.mode === '0640' && cfiles[0].readOnly === true, JSON.stringify({ e: cdone?.error, fc: cdone?.fileCopies, cfiles }));
+    check('…the file on the server untouched', onNode(`sha256sum ${CONF}`) === confSum);
+    await api('POST', `/migrate/runs/${crun.id}/remove-old`).catch(() => {});
+
     // ── port clashes are per server: the same host port on this machine plans without a port block
     sh(`docker run -d --name ${MPFX}-localport -p 127.0.0.1:${port}:80 nginx:alpine`);
     const localPlan = await api('POST', '/migrate/plan', { containers: [`${MPFX}-localport`] });
@@ -3262,6 +3489,7 @@ async function main() {
   if (!secret || secret.includes('•')) throw new Error('needs owner access: set SERVIFY_COOKIE or run Servify with SERVIFY_AUTH=none');
   if (process.env.ONLY === 'auth') return authChecks();
   if (process.env.ONLY === 'notify') return notifyChecks();
+  if (process.env.ONLY === 'files') return filesChecks();
   const P = await api('POST', '/projects', { name: `features-${Date.now().toString(36)}` });
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);
