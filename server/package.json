@@ -2,7 +2,7 @@
   "name": "@servify/server",
   "private": true,
   "type": "module",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "bin": {
     "servify": "./bin/servify.mjs"
   },
