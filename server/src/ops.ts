@@ -2,6 +2,7 @@
  * The service layer. REST handlers, MCP tools and background jobs all call these functions,
  * so every capability is available to humans and agents alike, with the same validation.
  */
+import { assertNotFileOwned, publicEnvFile } from './envfile.ts';
 import { z } from 'zod';
 import { isStatusPageDomain } from './uptimeshared.ts';
 import { cannotSleep, wake, touch } from './sleep.ts';
@@ -102,6 +103,7 @@ export function serializeService(s: Service, view: View = { revealSecrets: true 
   out.external = externalTarget(s);
   out.restoring = isRestoring(s.id);
   out.autoRestart = autoRestartInfo(s);
+  out.envFile = publicEnvFile(s.envFile);
   return out as Service & { url: string | null; tcpAddress: string | null; pendingChanges: string[] };
 }
 
@@ -1438,6 +1440,7 @@ export function setVariables(actor: Actor, serviceId: string, vars: Record<strin
   const next = opts.replace ? { ...vars } : { ...svc.env, ...vars };
   // Masked values coming back from a read-only view must not overwrite real secrets.
   for (const [k, v] of Object.entries(next)) if (v === '••••••••' && k in svc.env) next[k] = svc.env[k];
+  assertNotFileOwned(svc, next);
   svc.env = next;
   if (opts.secretKeys) svc.secretKeys = [...new Set(opts.secretKeys)];
   svc.secretKeys = svc.secretKeys.filter((k) => k in svc.env);
@@ -1450,6 +1453,9 @@ export function setVariables(actor: Actor, serviceId: string, vars: Record<strin
 
 export function deleteVariable(actor: Actor, serviceId: string, key: string) {
   const svc = getServiceOrThrow(serviceId);
+  const next = { ...svc.env };
+  delete next[key];
+  assertNotFileOwned(svc, next);
   delete svc.env[key];
   svc.secretKeys = svc.secretKeys.filter((k) => k !== key);
   svc.updatedAt = Date.now();

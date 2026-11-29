@@ -36,6 +36,7 @@ const TOKENS = 'only the owner can manage tokens';
 const DEVICES = 'only the owner can manage devices';
 const SIGNIN = 'only the owner can manage sign-in';
 const PUSH = 'push alerts are set up from the Servify app on a phone';
+const ENVFILE = 'Linking an env file reads a file on the server, so only the owner can do it in the dashboard, not with an agent token';
 const SERVERS = 'Managing servers can only be set by the owner in the dashboard, not with an agent token';
 
 const P = { id: 'project' } as const;
@@ -195,6 +196,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'POST /services/:id/scale': { level: 'write', params: S },
   'PUT /services/:id/variables': { level: 'write', params: S },
   'DELETE /services/:id/variables/:key': { level: 'write', params: S },
+  'POST /services/:id/env-file/check': { level: 'write', params: S },
+  'POST /services/:id/env-file/apply': { level: 'write', params: S },
   'PUT /services/:id/files': { level: 'write', params: S },
   'DELETE /services/:id/files': { level: 'write', params: S },
   'POST /services/:id/unmount': { level: 'write', params: S },
@@ -234,6 +237,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'POST /servers': { level: 'owner', ownerMessage: SERVERS },
   'PATCH /servers/:id': { level: 'owner', ownerMessage: SERVERS },
   'PUT /servers/:id/folders': { level: 'owner', ownerMessage: SERVERS },
+  'PUT /services/:id/env-file': { level: 'owner', ownerMessage: ENVFILE },
+  'DELETE /services/:id/env-file': { level: 'owner', ownerMessage: ENVFILE },
   'POST /servers/:id/token': { level: 'owner', ownerMessage: SERVERS },
   'POST /servers/:id/agent/upgrade': { level: 'owner', ownerMessage: SERVERS },
   'DELETE /servers/:id': { level: 'owner', ownerMessage: SERVERS },

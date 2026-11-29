@@ -38,6 +38,8 @@ export const NOTIFY_EVENTS = [
   'monitor.down',
   'monitor.up',
   'monitor.cert_expiring',
+  // Env files (envfile.ts): a linked file differs from its service's variables, or can't be read.
+  'envfile.drift',
 ] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
@@ -46,7 +48,7 @@ const channelSchema = z.object({
   name: z.string().min(1).max(60),
   type: z.enum(['webhook', 'slack', 'discord', 'telegram', 'ntfy', 'email']),
   enabled: z.boolean().default(true),
-  events: z.array(z.enum(NOTIFY_EVENTS)).default(['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'selfbackup.failed', 'cert.failed', 'server.usage', 'auth.failed']),
+  events: z.array(z.enum(NOTIFY_EVENTS)).default(['deploy.failed', 'service.crashed', 'job.failed', 'backup.failed', 'selfbackup.failed', 'cert.failed', 'server.usage', 'auth.failed', 'envfile.drift']),
   /** webhook / slack / discord: endpoint URL. ntfy: server URL (default https://ntfy.sh). */
   url: z.string().optional(),
   /** webhook: HMAC-SHA256 signing secret (X-Servify-Signature). ntfy: access token. */
@@ -126,6 +128,8 @@ export type Settings = {
   monitorEventsAdded?: boolean;
   /** …and selfbackup.failed (Servify's own backup), when it was introduced. */
   selfBackupEventAdded?: boolean;
+  /** …and envfile.drift (env files), when it was introduced. */
+  envFileEventAdded?: boolean;
 };
 
 export const trafficAlertsSchema = z.object({
@@ -224,6 +228,11 @@ export function getSettings(): Settings {
   if (!cache.selfBackupEventAdded) {
     for (const ch of cache.notifications.channels) if (ch.events.includes('backup.failed') && !ch.events.includes('selfbackup.failed')) ch.events.push('selfbackup.failed');
     cache.selfBackupEventAdded = true;
+    save(cache);
+  }
+  if (!cache.envFileEventAdded) {
+    for (const ch of cache.notifications.channels) if (ch.events.includes('deploy.failed') && !ch.events.includes('envfile.drift')) ch.events.push('envfile.drift');
+    cache.envFileEventAdded = true;
     save(cache);
   }
   if (!cache.updateEventAdded) {

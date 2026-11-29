@@ -260,6 +260,8 @@ export interface Service {
   portHandoff?: boolean | null;
   /** A move to another server with its data, running or just finished (relocate.ts). */
   move?: ServiceMove | null;
+  /** Variables linked to a dotenv file on the service's server (envfile.ts). Owner only; never copied or exported. */
+  envFile?: EnvFileLink | null;
   x: number;
   y: number;
   status: ServiceStatus;
@@ -267,6 +269,29 @@ export interface Service {
   stopped: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+/** A service's link to an env file on its server (envfile.ts). Only key names are kept, and a hash of the content. */
+export interface EnvFileLink {
+  path: string;
+  /** sync: the variables the file defines follow it. watch: only report the differences. */
+  mode: 'sync' | 'watch';
+  /** sync: redeploy by itself when the file changes (otherwise the change waits as a pending deploy). */
+  redeploy?: boolean;
+  /** The keys the file had at the last read (sync: the keys it owns). */
+  keys: string[];
+  hash: string | null;
+  checkedAt: number | null;
+  /** When the file last changed a variable. */
+  changedAt: number | null;
+  /** Why the last read failed (the variables keep their last values meanwhile). */
+  error: string | null;
+  /** watch: what differs, by name. */
+  diff?: { added: string[]; changed: string[]; removed: string[] } | null;
+  /** watch: the difference last notified (so it is said once). */
+  notified?: string | null;
+  /** Names in the file that can't be variable names (left out). */
+  skipped?: string[];
 }
 
 export type DeploymentStatus =

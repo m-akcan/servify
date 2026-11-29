@@ -1427,6 +1427,25 @@ a.panel-link:hover {
   background: var(--bg-3);
   color: var(--text-2);
 }
+.envfile-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  background: var(--bg-2);
+}
+.envfile-card.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+}
+.envfile-card.err {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--line));
+}
+.envfile-err {
+  color: var(--err);
+}
+.var-key svg:last-child:not(:first-child) {
+  opacity: 0.6;
+  margin-left: 4px;
+}
 .var-add {
   display: grid;
   grid-template-columns: 180px 1fr auto;

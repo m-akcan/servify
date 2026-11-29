@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { checkEnvFile, linkEnvFile, takeEnvFile, unlinkEnvFile } from './envfile.ts';
 import { receiveUpload } from './uploads.ts';
 import * as dbb from './dbbrowser.ts';
 import { overview } from './overview.ts';
@@ -699,6 +700,18 @@ api.put('/services/:id/variables', async (c) => {
   const body = await jsonBody<{ variables: Record<string, string>; replace?: boolean; secretKeys?: string[] }>(c);
   return c.json(ops.setVariables(actor(c), c.req.param('id'), body.variables ?? {}, { replace: body.replace, secretKeys: body.secretKeys }));
 });
+api.put('/services/:id/env-file', async (c) => {
+  const body = await jsonBody<{ path?: string; mode?: string; redeploy?: boolean }>(c);
+  return c.json(ops.serializeService(await linkEnvFile(actor(c), c.req.param('id'), body ?? {})));
+});
+api.delete('/services/:id/env-file', (c) => c.json(ops.serializeService(unlinkEnvFile(actor(c), c.req.param('id')))));
+api.post('/services/:id/env-file/check', async (c) => {
+  const id = c.req.param('id');
+  ops.getServiceOrThrow(id);
+  await checkEnvFile(id);
+  return c.json(ops.serializeService(ops.getServiceOrThrow(id), view(c)));
+});
+api.post('/services/:id/env-file/apply', async (c) => c.json(ops.serializeService(await takeEnvFile(actor(c), c.req.param('id')), view(c))));
 api.delete('/services/:id/variables/:key', (c) => c.json(ops.deleteVariable(actor(c), c.req.param('id'), c.req.param('key'))));
 api.get('/services/:id/variables/resolved', (c) => {
   // Resolution can pull secrets from other services (e.g. a Postgres password inside DATABASE_URL),

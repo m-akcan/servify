@@ -2,6 +2,7 @@
  * Deploy pipeline: queued → building (pull or build) → deploying (start new replicas, health-check)
  * → active (switch traffic, drain old). Failed deploys never touch the running version.
  */
+import { syncBeforeDeploy } from './envfile.ts';
 import { createWriteStream, existsSync, readFileSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { parseRepo, sameRepo } from './imageupdates.ts';
@@ -359,6 +360,16 @@ async function runDeployment(depId: string, actor: Actor) {
     const d = dockerFor(node);
     dep.nodeId = node === LOCAL ? null : node;
     if (node !== LOCAL) log(`▸ Deploying on server ${nodeName(node)}`);
+    // A linked env file kept in step: read it now, so this deploy runs with what it says right now (envfile.ts).
+    // Rollbacks and restarts bring back their old settings, so they don't.
+    if (!dep.image && dep.trigger !== 'rollback' && dep.trigger !== 'restart' && svc.envFile?.mode === 'sync') {
+      const env = await syncBeforeDeploy(svc.id, log);
+      if (env) {
+        dep.config.env = env;
+        saveDep(dep);
+        svc = servicesTable.get(svc.id) ?? svc;
+      }
+    }
     const crossRefs = referencedServicesOn(svc);
     if (crossRefs.length) log(`▸ ${crossRefs.join(', ')} run${crossRefs.length === 1 ? 's' : ''} on another server — reached over Servify's private network relay (main port only)`);
     // Set by restarts, rollbacks and moves: they bring back an image that ran before rather than a fresh pull.

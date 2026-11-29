@@ -204,7 +204,7 @@ A token has a **scope** and, optionally, a **project list**:
 
 Deploy tokens and project-limited tokens start with `svs_` instead of `svf_`. Servify 0.2.3 and older only accept `svf_`, so if an update is rolled back to such a version, these tokens stop working rather than acting as full-access tokens.
 
-**Owner-only** actions stay owner-only for every token whatever its scope: servers, instance settings, notifications and delivery logs, tokens and devices, HTTPS settings and certificate retries, Servify updates, host folders and local-path builds, published ports, external routes and taking over Docker volumes. The dashboard, a signed-in phone and `SERVIFY_AUTH=none` are the owner.
+**Owner-only** actions stay owner-only for every token whatever its scope: servers, instance settings, notifications and delivery logs, tokens and devices, HTTPS settings and certificate retries, Servify updates, host folders, linking env files and local-path builds, published ports, external routes and taking over Docker volumes. The dashboard, a signed-in phone and `SERVIFY_AUTH=none` are the owner.
 
 **Deploy tokens vs. deploy hooks.** A deploy hook (`/_servify/hooks/deploy/<service>/<secret>`, under a service's Settings) redeploys one service as configured and says nothing back. A deploy token covers several services or projects, can ship a specific image tag, restart or roll back, and can follow the deploy and read its logs, so CI can wait for the result and fail the build:
 
@@ -372,6 +372,20 @@ A service can have **files** that Servify keeps and puts into each of its contai
 - **Added servers:** files go in through the Docker API (`PUT /containers/{id}/archive`), so they work there too, without an agent update.
 
 API (reads: any token; contents: write tokens and the owner; changes: write): `GET /api/services/:id/files` (path, size, mode, uid, gid, readOnly, text), `GET /api/services/:id/files/content?path=/etc/app/app.conf` (`content` as UTF-8 text, or base64 for binary files with `"encoding": "base64"`; `"masked": true` and no content below write), `GET /api/services/:id/files/download?path=…`, `PUT /api/services/:id/files` (`{"path", "content", "encoding": "utf8"|"base64", "mode": "0644", "uid", "gid", "readOnly", "renameFrom"}`; content may be left out to change only mode, owner or read-only, or to rename), `DELETE /api/services/:id/files?path=…`. MCP: `list_service_files`, `get_service_file`, `set_service_file`, `delete_service_file`.
+
+## Env files
+
+A service's variables can follow a dotenv file on its server, for example the `api.env` an app's own scripts or Compose file already use. In the service's **Variables** tab, choose **Link env file…** and give its absolute path on that server. Servify only reads the file; it never writes it.
+
+- **Keep in step:** the variables the file defines follow it. Keys added, changed or dropped in the file are added, changed or removed in the service's variables. Variables you set only in Servify, such as `${{ postgres.DATABASE_URL }}` references, are left alone. Servify reads the file every 30 s and again when a deploy starts, so a deploy runs with what the file says at that moment. A change waits as a pending deploy, like any variable change, unless you turn on **Redeploy by itself when the file changes**. Keys the file owns are marked in the tab and can't be edited there (the API answers 409): change them in the file.
+- **Only warn:** nothing changes by itself. When the file and the variables differ, the tab says which keys (changed, only in the file, dropped from the file), and the `envfile.drift` notification says it once per difference. **Take the file's values** copies them over.
+- **The format** is the one Docker Compose reads for `env_file`: `KEY=value`, `export KEY=value`, quoted values and `#` comments, with no `${…}` interpolation. Names that can't be variable names are left out and listed. Files are limited to 256 KB.
+- **If the file can't be read** (it's missing during a `git pull`, the server is offline, or the folder is no longer allowed), nothing is removed. The variables keep their last values, the tab shows why, and `envfile.drift` says so once.
+- **Where:** the path must be under the server's allowed host folders: `SERVIFY_HOST_MOUNTS` on this machine, **Servers → ⋯ → Host folders…** on an added server. A single file can be allowed there on its own, so its folder doesn't have to be shared with services. Symlinks are followed and must stay inside. On an added server a short-lived helper container reads the file.
+- **Secrets:** new keys with secret-looking names are marked secret. Activity entries, notifications and the API only ever carry key names; Servify stores a hash of the file, not its content.
+- **Copies:** the link is owner-only and stays with the service. It is left out of exports, **Duplicate**, environments and previews (they get the variables as they are). After moving a service to another server, the path must exist and be allowed there, or the link shows the error.
+
+API: `PUT /api/services/:id/env-file {"path": "/srv/app/api.env", "mode": "sync" | "watch", "redeploy": false}` and `DELETE /api/services/:id/env-file` (owner only); `POST /api/services/:id/env-file/check` (read it now) and `POST /api/services/:id/env-file/apply` (take its values), both for write tokens. The service shows the link as `envFile` (`path`, `mode`, `redeploy`, `keys`, `checkedAt`, `changedAt`, `error`, `diff`).
 
 ## Security (container hardening)
 
@@ -770,6 +784,7 @@ Agents get the MCP tools `list_docker_containers` and `plan_container_migration`
 | `SERVIFY_HOOK_FAIL_LIMIT` | `20` | Failed hook requests per client per 10 minutes before it has to wait (`0` = off) |
 | `SERVIFY_AUTH_FAIL_LIMIT` | `10` | Wrong basic-auth passwords per client and service per 5 minutes before it has to wait (`0` = off) |
 | `SERVIFY_HOST_MOUNTS` | | Folders services may mount from the host (comma-separated). Empty = host folders off |
+| `SERVIFY_ENVFILE_CHECK_MS` | `30000` | How often linked env files are read |
 | `SERVIFY_AUTH` | `password` | `none` disables the dashboard password (single-user machines only) |
 | `SERVIFY_LOG_RETENTION_DAYS` / `SERVIFY_LOG_MAX_LINES` | `7` / `200000` | Runtime log history per service |
 | `SERVIFY_LOG_SEARCH_INDEX` | on | `off` drops the search index for logs (saves disk; search scans instead) |

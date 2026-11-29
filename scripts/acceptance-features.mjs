@@ -3697,6 +3697,37 @@ networks:
     await api('POST', `/migrate/runs/${krun.id}/remove-old`).catch(() => {});
     onNode(`docker rm -f ${MPFX}-escape`);
 
+    // ── an env file on the server linked to the kept service's variables
+    const ENVF = `/srv/${MPFX}-env/app.env`;
+    onNode(`sh -c 'mkdir -p /srv/${MPFX}-env && printf "GREETING=hello\\nAPI_TOKEN=one\\n# note\\nexport EXTRA=\\"a b\\"\\n" > ${ENVF}'`);
+    await api('PUT', `/servers/${serverId}/folders`, { folders: [KEEP, ENVF] }); // the file alone is allowed, not its folder
+    const ksvc = kdone?.projectId ? (await api('GET', `/projects/${kdone.projectId}`)).services[0] : null;
+    if (ksvc) {
+      const outside = await api('PUT', `/services/${ksvc.id}/env-file`, { path: `/srv/${MPFX}-env/other.env`, mode: 'sync' }).catch((e) => e.message);
+      check('env file: a path outside the allowed folders is refused', typeof outside === 'string' && /403/.test(outside), String(outside));
+      const linked = await api('PUT', `/services/${ksvc.id}/env-file`, { path: ENVF, mode: 'sync' });
+      check('env file: linking takes its values (export and quotes understood, secret names marked)', linked.env.GREETING === 'hello' && linked.env.EXTRA === 'a b' && linked.secretKeys.includes('API_TOKEN') && linked.envFile?.mode === 'sync' && !('hash' in linked.envFile), JSON.stringify({ keys: Object.keys(linked.env), f: linked.envFile }));
+      const edit = await api('PUT', `/services/${ksvc.id}/variables`, { variables: { GREETING: 'changed here' } }).catch((e) => e.message);
+      check('env file: a key the file owns can\'t be changed in Servify', typeof edit === 'string' && /409/.test(edit) && /GREETING/.test(edit), String(edit));
+      onNode(`sh -c 'printf "GREETING=bye\\nAPI_TOKEN=one\\n" > ${ENVF}'`);
+      const before = (await api('GET', `/services/${ksvc.id}/deployments?limit=1`))[0]?.id;
+      await api('POST', `/services/${ksvc.id}/deploy`);
+      const dep = await waitFor(async () => { const d = (await api('GET', `/services/${ksvc.id}/deployments?limit=1`))[0]; return d && d.id !== before && ['active', 'failed'].includes(d.status) ? d : null; }, 120_000, 'deploy');
+      const greet = (await exec(ksvc.id, 'printenv GREETING').catch(() => ({ output: '' }))).output.trim();
+      const after = await api('GET', `/services/${ksvc.id}`);
+      check('env file: a deploy reads it first — the changed value runs, the dropped key is gone', dep?.status === 'active' && greet === 'bye' && !('EXTRA' in after.env) && !after.pendingChanges.includes('variables'), JSON.stringify({ st: dep?.status, greet, keys: Object.keys(after.env), p: after.pendingChanges }));
+      onNode(`mv ${ENVF} ${ENVF}.away`);
+      const gone = await api('POST', `/services/${ksvc.id}/env-file/check`);
+      check('env file: a missing file keeps the last values and says why', /doesn't exist|can't|not/.test(gone.envFile?.error ?? '') && gone.env.GREETING === 'bye' && gone.env.API_TOKEN !== undefined, JSON.stringify(gone.envFile));
+      onNode(`sh -c 'mv ${ENVF}.away ${ENVF} && printf "GREETING=again\\nAPI_TOKEN=one\\n" > ${ENVF}'`);
+      await api('PUT', `/services/${ksvc.id}/env-file`, { path: ENVF, mode: 'watch' });
+      const watched = await api('POST', `/services/${ksvc.id}/env-file/check`);
+      check('env file (warn only): the difference is shown by name, nothing changes', JSON.stringify(watched.envFile?.diff?.changed) === '["GREETING"]' && watched.env.GREETING === 'bye', JSON.stringify(watched.envFile));
+      const taken = await api('POST', `/services/${ksvc.id}/env-file/apply`);
+      check('env file (warn only): "take the file\'s values" sets them', taken.env.GREETING === 'again' && !taken.envFile?.diff, JSON.stringify(taken.envFile));
+      await api('DELETE', `/services/${ksvc.id}/env-file`);
+    }
+
     // ── a file inside a volume of the same container: copied into that volume
     const SET = `/srv/${MPFX}-set/settings.yml`;
     onNode(`sh -c 'mkdir -p /srv/${MPFX}-set && echo "answer: from-host" > ${SET} && chmod 644 ${SET}'`);

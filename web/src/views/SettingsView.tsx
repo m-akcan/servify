@@ -22,6 +22,7 @@ const EVENTS = [
   ['job.failed', 'Cron job failed'],
   ['backup.failed', 'Backup or restore failed'],
   ['selfbackup.failed', 'Servify’s own backup failed'],
+  ['envfile.drift', 'An env file differs from its variables, or can’t be read'],
   ['backup.succeeded', 'Backup succeeded'],
   ['cert.failed', 'Certificate failed'],
   ['preview.ready', 'Preview ready'],
