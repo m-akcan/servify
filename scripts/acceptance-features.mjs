@@ -69,7 +69,7 @@
  *
  * Bringing existing containers in (ONLY=migrate): a small Compose project made with the docker CLI (migr-test-acc*:
  * nginx with a named volume and a published port, redis with a named volume, a variable and cap_add), marker data in
- * both volumes; discovery, the plan (mapping and the cap_add warning), the migration (same port, same data, old
+ * both volumes; discovery, the plan (mapping, cap_add carried), the migration (same port, same data, the capability, old
  * containers stopped with restart policy "no"), removing the old containers; then a second project whose migration
  * fails on purpose (SERVIFY_TEST_HOOKS=1 on the instance enables the `testFail` knob) and must roll back: old
  * containers running again with their restart policy, no Servify services, volumes intact. Then host folders: a Compose
@@ -2960,7 +2960,7 @@ networks:
     const again = await api('POST', '/migrate/plan', { group: `compose:${MPFX}-acc` });
     check("the old containers can't be brought in twice", again.blocked && again.warnings.some((w) => w.setting === 'already'));
     const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
-    check('remove the old containers: gone, volumes kept, compose hint', rm.removed.length === 2 && !sh("docker ps -a --format '{{.Names}}'").includes(`${MPFX}-acc-web-1`) && sh('docker volume ls -q').includes(`${MPFX}-acc_data`) && /docker compose down/.test(rm.compose?.hint ?? ''), JSON.stringify(rm));
+    check('remove the old containers: gone, volumes kept, compose hint', rm.removed.length === 2 && !sh("docker ps -a --format '{{.Names}}'").split('\n').includes(`${MPFX}-acc-web-1`) && sh('docker volume ls -q').includes(`${MPFX}-acc_data`) && /docker compose down/.test(rm.compose?.hint ?? ''), JSON.stringify(rm));
 
     // ── a migration that fails: everything goes back
     up(`${MPFX}-acc-rb`, port + 1, false);
@@ -3413,12 +3413,24 @@ async function hardeningChecks() {
     }, 20_000, 'nginx logs').catch(() => '');
     check('logs still arrive (nginx started its workers as another user)', !!logs);
     check('no pending change after the deploy', !(await api('GET', `/services/${web.id}`)).pendingChanges.includes('security'));
+    await api('PATCH', `/services/${web.id}`, { readOnlyRootfs: false });
+    const r3 = await raw('PUT', `/services/${web.id}/files`, { path: '/etc/x.conf', content: 'x' });
+    check('refused: a config file while the running deployment is still read-only ("deploy first")', r3.status === 409 && /deploy the Security change first/.test(r3.error), `${r3.status} ${r3.error}`);
+    await api('PATCH', `/services/${web.id}`, { readOnlyRootfs: true });
 
     const rb = await api('POST', `/services/${web.id}/rollback`, { deploymentId: depA.id });
     await depActive(web.id, rb.id);
     const hcR = inspectHc(cidOf(rb.id));
     check('rollback to the first deployment: its settings (writable, Docker capabilities)', !hcR.ReadonlyRootfs && !hcR.CapDrop?.length && !hcR.Tmpfs && !(hcR.SecurityOpt ?? []).length, JSON.stringify({ r: hcR.ReadonlyRootfs, d: hcR.CapDrop, t: hcR.Tmpfs }));
     check('after the rollback the service settings differ from what runs: "security" pending', (await api('GET', `/services/${web.id}`)).pendingChanges.includes('security'));
+    const same = (x) => !!x && x.readOnlyRootfs === true && x.noNewPrivileges === true && JSON.stringify(x.capDrop) === '["ALL"]' && JSON.stringify(x.capAdd) === JSON.stringify(after.capAdd) && JSON.stringify(x.tmpfs) === JSON.stringify(after.tmpfs);
+    const dup = await api('POST', `/services/${web.id}/duplicate`);
+    check('duplicate: the copy has the same hardening', same(await api('GET', `/services/${dup.service.id}`)));
+    await api('DELETE', `/services/${dup.service.id}`).catch(() => {});
+    const env = await api('POST', `/projects/${P.id}/environments`, { name: 'staging', deploy: false });
+    const envWeb = (await api('GET', `/projects/${env.id}`)).services.find((x) => x.name === 'web');
+    check('environment: the copy has the same hardening', same(envWeb), JSON.stringify(envWeb && { a: envWeb.capAdd, t: envWeb.tmpfs }));
+    await api('DELETE', `/projects/${env.id}`).catch(() => {});
 
     console.log('\n▸ hardening: a cron job run');
     const job = (await api('POST', `/projects/${P.id}/services`, { name: 'job', image: 'alpine:3.20', deploy: false })).service;

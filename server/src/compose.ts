@@ -14,7 +14,7 @@ import { templates } from './templates.ts';
 import { iconForImage } from './icons.ts';
 import type { Protocol, Service, Source } from './types.ts';
 import { HttpError, slugify } from './util.ts';
-import { capName, extraCaps, hardeningOf, parseSecurityOpts, parseTmpfsOptions, sizeToMb, tmpfsMode, type Hardening, type TmpfsMount } from './hardening.ts';
+import { capName, extraCaps, hardeningOf, normalizeHardening, tmpfsClash, parseSecurityOpts, parseTmpfsOptions, sizeToMb, tmpfsMode, type Hardening, type TmpfsMount } from './hardening.ts';
 
 export type ComposeService = {
   name: string;
@@ -384,6 +384,14 @@ export function planCompose(input: { yaml: string; env?: string; basePath?: stri
     }
     if (tpl && !volumes.length && tpl.volumes.length) volumes.push(...tpl.volumes);
     if (tmpfs.length) hardening.tmpfs = tmpfs;
+    // The same checks the import makes, so the preview shows what is really kept.
+    const checked = normalizeHardening({ tmpfs: hardening.tmpfs }, { strict: false });
+    for (const p of checked.problems) w(`${p} — ignored`);
+    hardening.tmpfs = (checked.value.tmpfs ?? []).filter((t: TmpfsMount) => {
+      const why = tmpfsClash([t], volumes);
+      if (why) w(`${why} — ignored`);
+      return !why;
+    });
 
     // ── command (Compose overrides CMD / ENTRYPOINT separately; the image keeps the other one)
     const cmd = argv(svc.command);

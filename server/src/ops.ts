@@ -1720,7 +1720,7 @@ function importedHardening(actor: Actor, raw: Record<string, unknown>, volumes: 
     });
     if (!h.tmpfs.length) delete h.tmpfs;
   }
-  return { capAdd: h.capAdd ?? null, capDrop: h.capDrop ?? null, noNewPrivileges: h.noNewPrivileges ?? null, readOnlyRootfs: h.readOnlyRootfs ?? null, tmpfs: h.tmpfs ?? null };
+  return h; // only the set fields: unset ones stay Docker's defaults (and out of exports)
 }
 
 export function exportProject(projectId: string, opts: { secrets?: boolean } = {}): ProjectSpec {

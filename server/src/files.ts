@@ -22,7 +22,7 @@
  */
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { db, kv } from './db.ts';
+import { db, kv, deployments as deploymentsTable } from './db.ts';
 import { seal, open } from './crypto.ts';
 import { tarEntry, tarEnd } from './tar.ts';
 import type { DockerClient } from './docker.ts';
@@ -32,7 +32,7 @@ import { HttpError, id } from './util.ts';
 import { tmpfsAsMounts, type Hardening } from './hardening.ts';
 
 /** Docker's archive API refuses to write into a read-only root filesystem (see hardening.ts). */
-export const READ_ONLY_FILES = (name: string) => `${name} has a read-only root filesystem, and Docker can't place config files into one — turn "Read-only root filesystem" off (Security) to use config files, or put the file in a volume`;
+export const READ_ONLY_FILES = (name: string) => `${name} has a read-only root filesystem, and Docker can't place config files into one — turn "Read-only root filesystem" off (Security) and deploy to use config files, or put the file in a volume`;
 
 export const FILE_MAX_BYTES = 1024 * 1024;
 export const FILES_TOTAL_MAX = 8 * 1024 * 1024;
@@ -208,6 +208,12 @@ export function setServiceFile(actor: Actor, svc: Service, input: SetFileInput, 
   if (svc.readOnlyRootfs) throw new HttpError(400, READ_ONLY_FILES(svc.name));
   const clash = mountClash(path, [...(svc.volumes ?? []), ...tmpfsAsMounts(svc.tmpfs)]);
   if (clash) throw new HttpError(400, `${path} can't be a config file of ${svc.name}: ${clash}`);
+  // New containers (a replaced replica, a restart, the next cron run) come from the running deployment: until the
+  // Security change is deployed, its read-only root or tmpfs would make every one of them fail.
+  const live = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId)?.config : null;
+  if (live?.readOnlyRootfs) throw new HttpError(409, `${svc.name} still runs with a read-only root filesystem — deploy the Security change first, then add config files`);
+  const liveClash = live ? mountClash(path, tmpfsAsMounts(live.tmpfs)) : null;
+  if (liveClash) throw new HttpError(409, `${path} can't be a config file of ${svc.name} yet: in the running deployment ${liveClash.replace(/ — .*$/, '')} — deploy the Security change first`);
 
   const now = Date.now();
   const meta: ServiceFileMeta = { id: existing?.id ?? id('file'), serviceId: svc.id, path, size: data.length, rev: id('rev'), mode, uid, gid, readOnly, text: isText(data), createdAt: existing?.createdAt ?? now, updatedAt: now };
