@@ -14,7 +14,7 @@ import { bus, recordActivity, type Actor } from './events.ts';
 import { HttpError, id, slugify } from './util.ts';
 import { config } from './config.ts';
 import { posix } from 'node:path';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import type { DockerClient } from './docker.ts';
 import { INSTANCE_ID, LABEL, busy, drainAndRemove, replicasOf, requestReconcile, refreshServiceStatus } from './engine.ts';
 
@@ -44,7 +44,7 @@ export function systemPathReason(raw: string): string | null {
 }
 
 /**
- * Validate a host folder: absolute, under SERVIFY_HOST_MOUNTS, never system folders, the Docker socket or Servify's
+ * Validate a host folder (or a single regular file): absolute, under SERVIFY_HOST_MOUNTS, never system folders, the Docker socket or Servify's
  * own data. On this machine it must exist and its real path (symlinks resolved) must still be allowed.
  */
 export function checkHostPath(raw: string, local = true): string {
@@ -59,7 +59,11 @@ export function checkHostPath(raw: string, local = true): string {
   if (local) {
     // Docker would silently create a missing folder (that's how "/path/to/media" mounts happen): refuse instead.
     if (!existsSync(p)) throw new HttpError(400, `${p} doesn't exist on this machine`);
-    check(realpathSync(p));
+    const real = realpathSync(p);
+    check(real);
+    // A single file can be mounted too (a config file kept in place); sockets, devices and pipes never are.
+    const st = statSync(real);
+    if (!st.isDirectory() && !st.isFile()) throw new HttpError(403, `${p} is ${st.isSocket() ? 'a socket' : st.isCharacterDevice() || st.isBlockDevice() ? 'a device file' : 'a pipe'} — only folders and regular files can be mounted`);
   }
   return p;
 }

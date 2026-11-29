@@ -168,6 +168,10 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /services/:id/runs': { level: 'read', params: S },
   // Secrets and data: the handlers also require write (revealSecrets).
   'GET /services/:id/variables/resolved': { level: 'read', params: S },
+  // Config files: the list for every reader; contents masked below write, downloads refused below write.
+  'GET /services/:id/files': { level: 'read', params: S },
+  'GET /services/:id/files/content': { level: 'read', params: S },
+  'GET /services/:id/files/download': { level: 'read', params: S },
   'GET /services/:id/volumes/:name/download': { level: 'read', params: S },
   'GET /services/:id/deploy-hook': { level: 'read', params: S },
   'GET /services/:id/db': { level: 'read', params: S },
@@ -191,6 +195,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'POST /services/:id/scale': { level: 'write', params: S },
   'PUT /services/:id/variables': { level: 'write', params: S },
   'DELETE /services/:id/variables/:key': { level: 'write', params: S },
+  'PUT /services/:id/files': { level: 'write', params: S },
+  'DELETE /services/:id/files': { level: 'write', params: S },
   'POST /services/:id/unmount': { level: 'write', params: S },
   'POST /services/:id/backups': { level: 'write', params: S },
   'POST /services/:id/add-connected': { level: 'write', params: S },
@@ -311,6 +317,9 @@ export const TOOL_POLICIES: Record<string, Policy> = {
   create_volume: { level: 'write', params: { project: 'project', service: 'service' } },
 
   get_service: { level: 'read', params: svc },
+  // Config files: contents masked below write.
+  list_service_files: { level: 'read', params: svc },
+  get_service_file: { level: 'read', params: svc },
   list_deployments: { level: 'read', params: svc },
   get_service_logs: { level: 'read', params: svc },
   // Across services: only what is in reach is searched (named projects/services out of reach read as not found).
@@ -348,6 +357,8 @@ export const TOOL_POLICIES: Record<string, Policy> = {
   delete_service: { level: 'write', params: svc },
   set_variables: { level: 'write', params: svc },
   delete_variable: { level: 'write', params: svc },
+  set_service_file: { level: 'write', params: svc },
+  delete_service_file: { level: 'write', params: svc },
   exec_command: { level: 'write', params: svc },
   run_job: { level: 'write', params: svc },
   load_test: { level: 'write', params: svc },

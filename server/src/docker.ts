@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import type { DatabaseKind } from './types.ts';
 
 export type DockerTarget = { socketPath: string } | { host: string; port: number };
@@ -412,6 +412,12 @@ export function createDockerClient(target: DockerTarget) {
 
     /** Tar stream of a path inside a container (GET /containers/{id}/archive). */
     archive: (id: string, path: string) => stream('GET', `/containers/${id}/archive`, { query: { path } }),
+    /**
+     * Unpack a tar into a container (created or running) at `path` (PUT /containers/{id}/archive). The entries' modes and
+     * owners are kept; missing parent folders are made (root, 0755); an existing folder is never replaced by a file.
+     */
+    putArchive: (id: string, path: string, tar: Buffer) =>
+      call('PUT', `/containers/${id}/archive`, { query: { path, noOverwriteDirNonDir: true }, rawBody: Readable.from([tar]), headers: { 'Content-Type': 'application/x-tar', 'Content-Length': String(tar.length) }, timeout: 60_000 }),
 
     stats: (id: string) => call<any>('GET', `/containers/${id}/stats`, { query: { stream: false, 'one-shot': true }, timeout: 8000 }),
 

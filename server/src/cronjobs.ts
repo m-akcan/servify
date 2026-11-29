@@ -12,6 +12,7 @@ const MAX_RUNTIME_MS = Number(process.env.SERVIFY_JOB_MAX_SECONDS ?? 3600) * 100
 import { minuteOf } from './cron.ts';
 import { mountsFor, hostMountsFor, sharedWriteOwners } from './volumes.ts';
 import { anyPending, dropPending, pruneSchedState, readBeat, reportOutcome, stepSchedule, writeBeat, type CatchUpInfo } from './schedstate.ts';
+import { placeServiceFiles } from './files.ts';
 
 const running = new Set<string>();
 const SCHEDULER: Actor = { type: 'system', name: 'scheduler' };
@@ -131,6 +132,7 @@ export async function runJob(svc: Service, trigger: JobRun['trigger'], actor: Ac
     if (dep.config.user) spec.User = dep.config.user;
     if (dep.config.workdir) spec.WorkingDir = dep.config.workdir;
     cid = await docker.createContainer(`svf-job-${svc.slug}-${run.id.slice(-6)}`, spec);
+    await placeServiceFiles(docker, cid, svc.id, dep.config.volumes); // config files (files.ts), before the start
     await docker.startContainer(cid);
     const startedCid = cid;
     let timedOut = false;
