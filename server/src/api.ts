@@ -1163,10 +1163,15 @@ function ownerOnly(c: Context<Env>) {
 }
 
 api.get('/settings', (c) => c.json(settings.publicSettings(isOwner(c))));
-// Servify's own updates (owner only; nothing is checked until asked).
+// Servify's own updates (owner only). Checked in the background every 6 hours unless turned off; installed only on request.
 api.get('/system/update', (c) => {
   ownerOnly(c);
   return c.json(updater.updateStatus());
+});
+api.put('/system/update/settings', async (c) => {
+  ownerOnly(c);
+  const body = await c.req.json().catch(() => ({}));
+  return c.json(updater.setAutoCheck(actor(c), body?.autoCheck !== false));
 });
 api.post('/system/update/check', async (c) => {
   ownerOnly(c);

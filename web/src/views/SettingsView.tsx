@@ -9,6 +9,7 @@ import { timeAgo } from '../lib/format.ts';
 import { SignInCards } from './SecuritySignIn.tsx';
 import { ReclaimSpace } from './Reclaim.tsx';
 import { SelfBackup } from './SelfBackup.tsx';
+import { installAndWait, type UpdateStatus, type Release as UpdateRelease } from '../lib/updateflow.ts';
 import { TrafficAlertsCard, type TrafficAlertSettings } from '../components/TrafficAlerts.tsx';
 
 // ───────────────────────────── types ─────────────────────────────
@@ -287,17 +288,10 @@ function StartAtLogin() {
   );
 }
 
-type Release = { version: string; tag: string; url: string; notes: string; publishedAt: string | null; signed?: boolean; unsigned?: boolean };
-type UpdateStatus = {
-  version: string;
-  installDir: string;
-  cannotUpdate: string | null;
-  lastCheck: { at: number; release: Release | null; blocked?: string | null; error?: string } | null;
-  lastUpdate: { from: string; to: string; state: 'switched' | 'confirmed' | 'rolled-back' | 'failed'; error: string | null; finishedAt: number | null; previousKeptAt: string | null } | null;
-};
+type Release = UpdateRelease & { unsigned?: boolean };
 type UpdateCheck = { current: string; latest: Release | null; available: boolean; newer?: boolean; blocked?: string | null; error?: string };
 
-/** Updating Servify itself: checks only when asked, installs a release and restarts (rolling back if it can't start). */
+/** Updating Servify itself: checks in the background (or when asked), installs a release and restarts (rolling back if it can't start). */
 function Updates() {
   const [st, setSt] = useState<UpdateStatus | null>(null);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
@@ -334,43 +328,44 @@ function Updates() {
     if (!yes) return;
     setPhase('installing');
     try {
-      await api.post('/system/update', { version: rel.version });
-      setPhase('restarting');
-      // Wait for the new version to answer (or the old one, after a rollback).
-      const until = Date.now() + 8 * 60_000;
-      while (Date.now() < until) {
-        await new Promise((r) => setTimeout(r, 2000));
-        const h = await fetch('/api/health').then((r) => (r.ok ? r.json() : null), () => null);
-        if (!h) continue;
-        const s = await api.get<UpdateStatus>('/system/update').catch(() => null);
-        if (s?.lastUpdate?.state === 'confirmed' && h.version === rel.version) {
-          toast({ title: `Updated to ${rel.version}`, tone: 'ok' });
-          location.reload();
-          return;
-        }
-        if (s?.lastUpdate && (s.lastUpdate.state === 'rolled-back' || s.lastUpdate.state === 'failed')) {
-          toast({ title: `The update to ${rel.version} didn’t work`, body: s.lastUpdate.error ?? undefined, tone: 'err' });
-          setSt(s);
-          setPhase('idle');
-          return;
-        }
+      const r = await installAndWait(rel.version, () => setPhase('restarting'));
+      if (r.ok) {
+        toast({ title: `Updated to ${rel.version}`, tone: 'ok' });
+        location.reload();
+        return;
       }
-      toast({ title: 'Still restarting', body: 'Reload this page in a minute.', tone: 'idle' });
+      if (r.ok === false) toast({ title: `The update to ${rel.version} didn’t work`, body: r.error, tone: 'err' });
+      else toast({ title: 'Still restarting', body: 'Reload this page in a minute.', tone: 'idle' });
       setPhase('idle');
+      void load();
     } catch (e) {
       toastError(e, 'Could not update');
       setPhase('idle');
       void load();
     }
   };
+  const setAuto = async (on: boolean) => {
+    try {
+      setSt(await api.put<UpdateStatus>('/system/update/settings', { autoCheck: on }));
+    } catch (e) {
+      toastError(e, 'Could not save');
+    }
+  };
   const last = st.lastUpdate;
-  const rel = check?.available ? check.latest : null;
+  // An installable release: from a check just made here, or the last background check.
+  const rel = check?.available ? check.latest : !check && st.available && st.lastCheck?.release ? st.lastCheck.release : null;
   const blocked = check?.newer && check.blocked && check.latest ? { version: check.latest.version, url: check.latest.url, why: check.blocked } : null;
   return (
     <Card
       title="Updates"
       icon={<Icon name="arrowUp" size={16} />}
-      desc={`Version ${st.version}. Servify looks for a new release only when you ask.`}
+      desc={
+        <>
+          Version {st.version}.{' '}
+          {st.autoCheck ? 'Servify looks for a new release every 6 hours and offers it in a popup; it installs only when you say so.' : 'Servify looks for a new release only when you ask.'}
+          {st.lastCheck?.at ? ` Last checked ${timeAgo(st.lastCheck.at)}.` : ''}
+        </>
+      }
       right={
         <Button size="sm" disabled={phase !== 'idle'} onClick={() => void doCheck()}>
           {phase === 'checking' ? 'Checking…' : 'Check for updates'}
@@ -416,6 +411,12 @@ function Updates() {
             {blocked.why}. Nothing was installed; your version keeps running.
           </div>
         </div>
+      )}
+      {!st.autoCheckForced && (
+        <label className="row" style={{ gap: 8, fontSize: 12.5, marginTop: rel || blocked ? 12 : 0, marginBottom: 6 }}>
+          <Switch checked={!!st.autoCheck} onChange={(v) => void setAuto(v)} label="Check for updates in the background" />
+          Check for updates in the background and tell me (popup, notifications)
+        </label>
       )}
       {last && last.state !== 'switched' && (
         <div className="faint" style={{ fontSize: 12, lineHeight: 1.6, marginTop: rel ? 10 : 0 }}>

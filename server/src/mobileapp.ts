@@ -30,6 +30,7 @@ import { pipeline } from 'node:stream/promises';
 import { config } from './config.ts';
 import { persistPaused } from './diskguard.ts';
 import { recordActivity, SYSTEM } from './events.ts';
+import { notify } from './notify.ts';
 import { ANDROID_SIGNER_SHA256 } from './releasekey.ts';
 import { checkAsset, manifestName, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES, signatureName, trustedKeys, verifyReleaseManifest, type ReleaseManifest } from './releasesig.ts';
 import { fetchSmall, releaseFeed, releaseUrlForTag } from './updater.ts';
@@ -255,6 +256,7 @@ async function refresh(): Promise<void> {
   writeAtomic(manifestPath(version), manifestBytes);
   writeAtomic(sigPath(version), sigBytes);
   renameSync(tmp, apkPath(entry));
+  const isNewer = !s.current || entry.versionCode > s.current.versionCode;
   if (s.current && verifiedCurrent && s.current.versionCode !== entry.versionCode) s.previous = s.current;
   s.current = entry;
   verifiedCurrent = true;
@@ -268,6 +270,15 @@ async function refresh(): Promise<void> {
   note = `mirrored ${entry.versionName} (versionCode ${entry.versionCode}) from ${tag}`;
   console.log(`[mobile] ${note}`);
   recordActivity(SYSTEM, 'mobile.mirror', `Phone app ${entry.versionName} is ready for your phones (from release ${tag})`);
+  // Phones learn about it right away (push alerts, or the 15-minute check): tapping it opens the app's update popup.
+  if (isNewer)
+    notify({
+      event: 'servify.update',
+      level: 'info',
+      title: `Servify app ${entry.versionName} is ready`,
+      message: `A new version of the Android app is ready on this Servify. Open the app and tap Update (it downloads from your Servify, about ${(entry.size / 1024 / 1024).toFixed(1)} MB).`,
+      dedupeKey: `app.update:${entry.versionCode}`,
+    });
 }
 
 /** Check the running version's release now (a check already running is joined). */

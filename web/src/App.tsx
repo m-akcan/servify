@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useStore, checkAuth, loadProjects, loadSystem, connectEvents, store } from './lib/store.ts';
 import { useRoute } from './lib/router.ts';
 import { MenuHost, ToastHost, ConfirmHost } from './components/ui.tsx';
+import { UpdatePrompt } from './components/UpdatePrompt.tsx';
 import { AuthScreen } from './views/Auth.tsx';
 import { Home } from './views/Home.tsx';
 import { ProjectView } from './views/ProjectView.tsx';
@@ -56,6 +57,7 @@ export function App() {
       <ConfirmHost />
       <ToastHost />
       <EventToasts />
+      <UpdatePrompt />
       <Shortcuts />
     </>
   );

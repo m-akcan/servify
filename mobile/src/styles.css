@@ -1804,3 +1804,8 @@ button.bar-row:active {
 .stats[data-four] {
   grid-template-columns: repeat(2, 1fr);
 }
+
+/* the update offer as a sheet (UpdateBanner.tsx) */
+.update-sheet .update-row > svg {
+  color: var(--signal);
+}

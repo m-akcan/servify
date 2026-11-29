@@ -2083,3 +2083,53 @@
   font-size: 12px;
   word-break: break-all;
 }
+
+/* ───────────── update popup ───────────── */
+.update-prompt {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 60;
+  width: min(380px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 14px 12px;
+  border-radius: 14px;
+  background: var(--bg-2);
+  border: 1px solid var(--line-2, var(--line));
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+.update-prompt-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--signal, var(--ok));
+  background: color-mix(in srgb, var(--signal, var(--ok)) 14%, transparent);
+}
+.update-prompt-title {
+  font-weight: 650;
+}
+.update-prompt-notes {
+  margin: 0;
+  padding: 8px 10px;
+  list-style: none;
+  border-radius: 9px;
+  background: var(--bg-1);
+  font-size: 12px;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+@media (max-width: 520px) {
+  .update-prompt {
+    right: 16px;
+    left: 16px;
+    width: auto;
+    bottom: 16px;
+  }
+}

@@ -22,6 +22,7 @@ import { busy } from './engine.ts';
 import { HttpError } from './util.ts';
 import { recordActivity, SYSTEM, type Actor } from './events.ts';
 import { notify } from './notify.ts';
+import { kv } from './db.ts';
 import { flushLogs } from './logstore.ts';
 import { flushAccessLog } from './accesslog.ts';
 import { restoresRunning } from './backups.ts';
@@ -161,7 +162,57 @@ export function cannotUpdate(): string | null {
   return null;
 }
 
-let lastCheck: { at: number; release: Release | null; blocked?: string | null; error?: string } | null = null;
+type LastCheck = { at: number; release: Release | null; blocked?: string | null; error?: string };
+/** The last answer of the release feed, kept across restarts so the dashboard can offer an update right away. */
+let lastCheck: LastCheck | null = (() => {
+  try {
+    return JSON.parse(kv.get('updates.lastCheck') ?? 'null');
+  } catch {
+    return null;
+  }
+})();
+function rememberCheck(c: LastCheck) {
+  lastCheck = c;
+  try {
+    kv.set('updates.lastCheck', JSON.stringify(c));
+  } catch {}
+}
+
+/** Background checks (on unless turned off in Settings → General → Updates, or SERVIFY_UPDATE_CHECK=0). */
+export const autoCheckEnabled = () => process.env.SERVIFY_UPDATE_CHECK !== '0' && kv.get('updates.autoCheck') !== 'off';
+export function setAutoCheck(actor: Actor, on: boolean) {
+  kv.set('updates.autoCheck', on ? 'on' : 'off');
+  recordActivity(actor, 'servify.update', on ? 'Servify checks for updates in the background again' : 'Background update checks turned off', null, null);
+  return updateStatus();
+}
+
+let checkTimer: NodeJS.Timeout | null = null;
+/**
+ * Look for a new release a minute after start and then every 6 hours. A new installable release is announced once
+ * (notification channels and phones with push alerts); the dashboard shows it as a popup with an Update button.
+ * Nothing is downloaded or installed until the owner asks.
+ */
+export function startUpdateChecks() {
+  if (checkTimer || process.env.SERVIFY_UPDATE_CHECK === '0') return;
+  const tick = async () => {
+    if (!autoCheckEnabled()) return;
+    const r = await checkForUpdate();
+    if (!r.available || !r.latest || kv.get('updates.notified') === r.latest.version) return;
+    kv.set('updates.notified', r.latest.version);
+    const how = cannotUpdate();
+    notify({
+      event: 'servify.update',
+      level: 'info',
+      title: `Servify ${r.latest.version} is available`,
+      message: `This Servify runs ${config.version}. ${how ? `It can't update itself here (${how}).` : 'Update from the dashboard (the popup, or Settings → General → Updates): it takes a few seconds and goes back on its own if the new version can\'t start.'}`,
+      links: [{ label: "What's new", url: r.latest.url }],
+      dedupeKey: `servify.update:${r.latest.version}`,
+    });
+  };
+  setTimeout(() => void tick().catch(() => {}), Number(process.env.SERVIFY_UPDATE_FIRST_CHECK_MS ?? 60_000)).unref();
+  checkTimer = setInterval(() => void tick().catch(() => {}), 6 * 3600_000);
+  checkTimer.unref();
+}
 
 export async function fetchJson(url: string) {
   const res = await fetch(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': `servify/${config.version}` }, signal: AbortSignal.timeout(20_000) });
@@ -240,16 +291,16 @@ async function findRelease(): Promise<Found> {
 }
 
 /**
- * Ask the release feed for the newest release (on request only). `available` means newer and installable;
+ * Ask the release feed for the newest release (on request, and every 6 hours in the background: startUpdateChecks). `available` means newer and installable;
  * `blocked` says why a newer release won't be installed (not signed, signature invalid …).
  */
 export async function checkForUpdate(): Promise<{ current: string; latest: Release | null; available: boolean; newer: boolean; blocked: string | null; error?: string }> {
   try {
     const f = await findRelease();
-    lastCheck = { at: Date.now(), release: f.release, blocked: f.blocked };
+    rememberCheck({ at: Date.now(), release: f.release, blocked: f.blocked });
     return { current: config.version, latest: f.release, available: f.newer && !f.blocked, newer: f.newer, blocked: f.blocked };
   } catch (e) {
-    lastCheck = { at: Date.now(), release: null, error: (e as Error).message };
+    rememberCheck({ at: Date.now(), release: lastCheck?.release ?? null, blocked: lastCheck?.blocked, error: (e as Error).message });
     return { current: config.version, latest: null, available: false, newer: false, blocked: null, error: (e as Error).message };
   }
 }
@@ -261,6 +312,13 @@ export function updateStatus() {
     installDir: INSTALL_DIR,
     cannotUpdate: cannotUpdate(),
     lastCheck,
+    autoCheck: autoCheckEnabled(),
+    autoCheckForced: process.env.SERVIFY_UPDATE_CHECK === '0',
+    /** A newer release that can be installed: what the dashboard's popup offers. */
+    available:
+      lastCheck?.release && newer(lastCheck.release.version, config.version) && !lastCheck.blocked
+        ? { version: lastCheck.release.version, url: lastCheck.release.url, notes: (lastCheck.release.notes ?? '').slice(0, 1200), publishedAt: lastCheck.release.publishedAt }
+        : null,
     lastUpdate: m ? { from: m.from, to: m.to, state: m.state, error: m.error ?? null, startedAt: m.startedAt, finishedAt: m.finishedAt ?? null, previousKeptAt: m.state === 'confirmed' && existsSync(m.prevDir) ? m.prevDir : null } : null,
   };
 }

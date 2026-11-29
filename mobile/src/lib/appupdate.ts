@@ -42,7 +42,9 @@ interface AppUpdatePlugin {
 const native = registerPlugin<AppUpdatePlugin>('AppUpdate');
 const isNative = Capacitor.isNativePlatform();
 
-const CHECK_EVERY = 6 * 3600_000;
+// Cheap (a small JSON from your own Servify): often enough that a new app shows up soon after the server mirrored it.
+const CHECK_EVERY = 10 * 60_000;
+const LATER_MS = 24 * 3600_000;
 const cacheKey = (serverId: string) => `servify.appUpdate:${serverId}`;
 const DISMISSED_KEY = 'servify.appUpdate.dismissed';
 
@@ -61,16 +63,22 @@ function writeCache(serverId: string, update: AppUpdate | null) {
     /* checked again next time */
   }
 }
+/** The version "Later" was tapped for, while that still holds (a day; a newer version is offered at once). */
 export function dismissedCode(): number {
   try {
-    return Number(localStorage.getItem(DISMISSED_KEY)) || 0;
+    const raw = localStorage.getItem(DISMISSED_KEY);
+    if (!raw) return 0;
+    const v = raw.startsWith('{') ? (JSON.parse(raw) as { code: number; until: number }) : { code: Number(raw), until: 0 };
+    return v.until > Date.now() ? v.code : 0;
   } catch {
     return 0;
   }
 }
+/** Later: ask again in a day (or for the next version). 0 forgets it. */
 export function dismiss(versionCode: number) {
   try {
-    localStorage.setItem(DISMISSED_KEY, String(versionCode));
+    if (!versionCode) localStorage.removeItem(DISMISSED_KEY);
+    else localStorage.setItem(DISMISSED_KEY, JSON.stringify({ code: versionCode, until: Date.now() + LATER_MS }));
   } catch {
     /* shown again next time */
   }

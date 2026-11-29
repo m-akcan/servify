@@ -38,7 +38,7 @@ import { startSelfBackupSchedule } from './selfbackup.ts';
 import { statusResponse } from './statuspage.ts';
 import { statusPageForPath } from './uptimeshared.ts';
 import { acquireLock } from './lock.ts';
-import { settleUpdate, uncountUpdateAttempt } from './updater.ts';
+import { settleUpdate, uncountUpdateAttempt, startUpdateChecks } from './updater.ts';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -215,6 +215,7 @@ async function main() {
   startEnvironments();
   startUptime();
   startSelfBackupSchedule();
+  startUpdateChecks();
   (await import('./volumes.ts')).startVolumes();
   (await import('./pgcluster.ts')).startClusters();
   (await import('./nodes.ts')).startServers();

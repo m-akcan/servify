@@ -88,52 +88,53 @@ export function UpdateBanner() {
   };
 
   const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.received / progress.total) * 100)) : 0;
+  const later = () => {
+    dismiss(offer.versionCode);
+    setDismissed(offer.versionCode);
+    setError(null);
+  };
   return (
-    <div className="update-banner" role="status">
-      <div className="update-row">
-        <Icon name="download" size={18} />
-        <div className="grow">
-          <div className="title">Update available: {offer.versionName}</div>
-          <div className="meta">
-            {phase === 'downloading'
-              ? `Downloading from your Servify… ${progress ? `${mb(progress.received)} of ${mb(progress.total)}` : ''}`
-              : phase === 'installing'
-                ? 'Checking the download and opening the installer…'
-                : phase === 'waiting'
-                  ? 'Confirm the update in Android’s installer. Servify restarts afterwards.'
-                  : `From ${new URL(server.url).host} · ${mb(offer.size)}`}
+    <>
+      <div className="scrim" onClick={phase === 'idle' ? later : undefined} />
+      <div className="sheet update-sheet" role="dialog" aria-modal="true" aria-label={`Update available: ${offer.versionName}`}>
+        <div className="grabber" />
+        <div className="update-row">
+          <Icon name="download" size={20} />
+          <div className="grow">
+            <div className="title">Servify app {offer.versionName} is ready</div>
+            <div className="meta">
+              {phase === 'downloading'
+                ? `Downloading from your Servify… ${progress ? `${mb(progress.received)} of ${mb(progress.total)}` : ''}`
+                : phase === 'installing'
+                  ? 'Checking the download and opening the installer…'
+                  : phase === 'waiting'
+                    ? 'Confirm the update in Android’s installer. Servify restarts afterwards.'
+                    : `From ${new URL(server.url).host} · ${mb(offer.size)} · signed with the same key as this app`}
+            </div>
           </div>
         </div>
+        {phase === 'downloading' && (
+          <div className="update-progress" aria-label={`${pct}%`}>
+            <span style={{ width: `${pct}%` }} />
+          </div>
+        )}
+        {error && (
+          <div className="update-error" role="alert">
+            <Icon name="alert" size={14} />
+            <div>{error}</div>
+          </div>
+        )}
         {phase === 'idle' && (
-          <>
-            <button className="btn btn-primary btn-small" onClick={() => void start()}>
+          <div className="btns" style={{ marginTop: 16 }}>
+            <button className="btn" onClick={later}>
+              Later
+            </button>
+            <button className="btn btn-primary" onClick={() => void start()}>
               Update
             </button>
-            <button
-              className="icon-btn"
-              aria-label="Not now"
-              onClick={() => {
-                dismiss(offer.versionCode);
-                setDismissed(offer.versionCode);
-                setError(null);
-              }}
-            >
-              <Icon name="x" size={18} />
-            </button>
-          </>
+          </div>
         )}
       </div>
-      {phase === 'downloading' && (
-        <div className="update-progress" aria-label={`${pct}%`}>
-          <span style={{ width: `${pct}%` }} />
-        </div>
-      )}
-      {error && (
-        <div className="update-error" role="alert">
-          <Icon name="alert" size={14} />
-          <div>{error}</div>
-        </div>
-      )}
-    </div>
+    </>
   );
 }
