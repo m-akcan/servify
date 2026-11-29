@@ -624,7 +624,7 @@ api.post('/reclaim/delete', async (c) => {
   return c.json(await reclaimItems(actor(c), body.keys, { skipSafetyBackup: body.skipSafetyBackup === true }));
 });
 // Bring existing Docker containers into Servify (migrate.ts): list and plan are read-only; migrating is the owner's.
-api.get('/migrate/containers', async (c) => c.json(await migrate.listOutsideContainers({ size: c.req.query('size') === '1' })));
+api.get('/migrate/containers', async (c) => c.json(await migrate.listOutsideContainers({ size: c.req.query('size') === '1', server: c.req.query('server') ?? null })));
 api.post('/migrate/plan', async (c) => c.json(await migrate.planMigration(await jsonBody(c), { reveal: actor(c).type === 'user' })));
 api.post('/migrate', async (c) => c.json(await migrate.startMigration(actor(c), await jsonBody(c)), 202));
 api.get('/migrate/runs', (c) => c.json(migrate.listMigrations()));
