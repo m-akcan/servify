@@ -33,6 +33,11 @@
  * owner and read-only flag. Only path, size and mode are recorded: the content never enters the operation record or
  * its log. A rollback deletes the new services and their config files; the original file is never touched. The Docker
  * socket, devices, /proc, /sys and files Docker or the system manage (/etc/localtime, /etc/hosts…) are refused.
+ *
+ * Hardening comes along (hardening.ts): CapAdd / CapDrop, no-new-privileges from SecurityOpt, ReadonlyRootfs and tmpfs
+ * mounts (HostConfig.Tmpfs and tmpfs Mounts with their size and mode). A read-only container whose host files are copied
+ * into config files becomes writable (Docker can't place files into a read-only root), with a warning. Other security
+ * options (seccomp, AppArmor, SELinux labels), privileged mode and devices are still only warned about.
  */
 import { kv, projects as projectsTable, services as servicesTable, volumesTable, deployments as deploymentsTable } from './db.ts';
 import { dockerFor, isOnline, LOCAL, nodeName, nodeOf, onNodeChange } from './nodes.ts';
@@ -46,7 +51,8 @@ import { checkHostPath, adoptVolume, shareVolume, deleteVolume, createVolume, sy
 import { iconForImage } from './icons.ts';
 import { ensureSafetyBackup, HELPER_IMAGE } from './backups.ts';
 import { destinationById } from './settings.ts';
-import type { PublishedPort, Volume } from './types.ts';
+import type { PublishedPort, TmpfsMount, Volume } from './types.ts';
+import { hardeningOf, normalizeHardening, parseSecurityOpts, parseTmpfsOptions, tmpfsClash, type Hardening } from './hardening.ts';
 import { hostname } from 'node:os';
 import { join, posix } from 'node:path';
 import { statSync } from 'node:fs';
@@ -261,6 +267,8 @@ export type PlannedService = {
   aliases: string[];
   dependsOn: string[];
   resources: { cpus: number | null; memoryMb: number | null };
+  /** Capabilities, no-new-privileges, read-only root filesystem and tmpfs mounts, as the container had them. */
+  hardening: Hardening;
   restartPolicy: { Name: string; MaximumRetryCount?: number };
   stopTimeout: number;
   order: number;
@@ -760,6 +768,7 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
 
     // ── mounts
     const mounts: PlannedMount[] = [];
+    const tmpfsFound: TmpfsMount[] = [];
     for (const m of (info.Mounts ?? []) as any[]) {
       const dest = String(m.Destination);
       if (m.Type === 'volume') {
@@ -886,16 +895,37 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
           copyMounts.push({ folder, mount: pm, slug });
         }
       } else if (m.Type === 'tmpfs') {
-        mounts.push({ kind: 'dropped', what: 'tmpfs', mountPath: dest });
-        w('warn', 'tmpfs', `tmpfs at ${dest} isn't kept — the folder becomes part of the container's own files (its contents were temporary anyway).`);
+        // A tmpfs from a Compose long syntax / --mount: its size and mode are in HostConfig.Mounts.
+        const spec = ((hc.Mounts ?? []) as any[]).find((x) => x.Type === 'tmpfs' && x.Target === dest);
+        const o = spec?.TmpfsOptions ?? {};
+        tmpfsFound.push({ path: dest, ...(o.SizeBytes ? { sizeMb: Math.max(1, Math.ceil(o.SizeBytes / 1048576)) } : {}), ...(o.Mode ? { mode: (o.Mode & 0o7777).toString(8).padStart(4, '0') } : {}) });
       } else {
         w('block', 'volumes', `a ${m.Type} mount at ${dest} isn't supported.`);
       }
     }
-    for (const dest of Object.keys(hc.Tmpfs ?? {})) {
-      if (mounts.some((m) => m.mountPath === dest)) continue;
-      mounts.push({ kind: 'dropped', what: 'tmpfs', mountPath: dest });
-      w('warn', 'tmpfs', `tmpfs at ${dest} isn't kept (its contents were temporary anyway).`);
+    for (const [dest, opts] of Object.entries((hc.Tmpfs ?? {}) as Record<string, string>)) {
+      if (tmpfsFound.some((t) => t.path === dest)) continue;
+      tmpfsFound.push(parseTmpfsOptions(dest, opts));
+    }
+
+    // ── hardening (hardening.ts): capabilities, no-new-privileges, read-only root, tmpfs — carried over as they were
+    const sec = parseSecurityOpts(hc.SecurityOpt);
+    const { value: hv, problems: hp } = normalizeHardening({ capAdd: hc.CapAdd ?? null, capDrop: hc.CapDrop ?? null, noNewPrivileges: sec.noNewPrivileges, readOnlyRootfs: hc.ReadonlyRootfs === true, tmpfs: tmpfsFound }, { strict: false });
+    for (const p of hp) w('warn', 'hardening', `${p} — left out.`);
+    const hardening = hardeningOf(hv);
+    if (hardening.tmpfs?.length) {
+      const planned = mounts.filter((x) => x.kind !== 'dropped').map((x) => ({ mountPath: x.mountPath, hostPath: x.kind === 'host' ? x.hostPath : null }));
+      hardening.tmpfs = hardening.tmpfs.filter((t) => {
+        const why = tmpfsClash([t], planned) ?? mounts.filter((x) => x.kind === 'file').map((x) => mountClash(x.mountPath, [{ mountPath: t.path, tmpfs: true }])).find(Boolean) ?? null;
+        if (why) w('warn', 'tmpfs', `${why} — the tmpfs at ${t.path} isn't kept.`);
+        return !why;
+      });
+      if (!hardening.tmpfs.length) delete hardening.tmpfs;
+    }
+    if (hardening.readOnlyRootfs && mounts.some((x) => x.kind === 'file')) {
+      // Copied host files become config files, which Docker can't place into a read-only root filesystem.
+      delete hardening.readOnlyRootfs;
+      w('warn', 'read_only', `its root filesystem was read-only, but its host files are copied into config files, which need a writable one — in Servify it is writable.${nodeId === LOCAL ? ' Keep the files in place instead to stay read-only.' : ''}`);
     }
 
     // ── names on the network
@@ -938,8 +968,6 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
 
     // ── settings Servify doesn't carry
     if (hc.Privileged) w('warn', 'privileged', 'runs without privileged mode in Servify — if it needs it (hardware, kernel features), it fails its start and everything rolls back.');
-    if (hc.CapAdd?.length) w('warn', 'cap_add', `extra capabilities (${hc.CapAdd.join(', ')}) aren't granted.`);
-    if (hc.CapDrop?.length) w('warn', 'cap_drop', `dropped capabilities (${hc.CapDrop.join(', ')}) aren't dropped — it gets Docker's default set.`);
     if (hc.Devices?.length) w('warn', 'devices', `devices (${hc.Devices.map((x: any) => x.PathOnHost).join(', ')}) aren't passed through.`);
     if (hc.DeviceRequests?.length) w('warn', 'gpus', 'GPU access (--gpus) isn\'t passed through.');
     if (/^(host|container:)/.test(hc.PidMode ?? '')) w('warn', 'pid', `PID namespace "${hc.PidMode}" isn't shared.`);
@@ -948,8 +976,7 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
     if (hc.ExtraHosts?.length) w('warn', 'extra_hosts', `extra /etc/hosts entries (${hc.ExtraHosts.slice(0, 3).join(', ')}) aren't kept.`);
     if (hc.Sysctls && Object.keys(hc.Sysctls).length) w('warn', 'sysctls', `sysctls (${Object.keys(hc.Sysctls).join(', ')}) aren't set.`);
     if (hc.Ulimits?.length) w('warn', 'ulimits', `ulimits (${hc.Ulimits.map((u: any) => u.Name).join(', ')}) aren't set — Docker's defaults apply.`);
-    if ((hc.SecurityOpt ?? []).some((s: string) => s !== 'label=disable')) w('warn', 'security_opt', `security options (${hc.SecurityOpt.join(', ')}) aren't kept.`);
-    if (hc.ReadonlyRootfs) w('warn', 'read_only', 'its root filesystem was read-only; in Servify it is writable.');
+    if (sec.other.length) w('warn', 'security_opt', `security options (${sec.other.join(', ')}) aren't kept — Docker's default profiles apply (no-new-privileges is kept).`);
     if (hc.LogConfig?.Type && !['json-file', 'local'].includes(hc.LogConfig.Type)) w('warn', 'logging', `logs went to the "${hc.LogConfig.Type}" driver; in Servify they are kept by Servify (and Docker's json-file).`);
     if (hc.Runtime && hc.Runtime !== 'runc') w('warn', 'runtime', `the "${hc.Runtime}" runtime isn't kept.`);
     if (hc.GroupAdd?.length) w('warn', 'group_add', `extra groups (${hc.GroupAdd.join(', ')}) aren't added.`);
@@ -988,6 +1015,7 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
       aliases: [...aliases],
       dependsOn: [...deps],
       resources: { cpus: hc.NanoCpus ? hc.NanoCpus / 1e9 : null, memoryMb: hc.Memory ? Math.max(16, Math.round(hc.Memory / 1048576)) : null },
+      hardening,
       restartPolicy,
       stopTimeout: Math.max(30, Number(info.Config?.StopTimeout ?? 0) || 0),
       order: 0,
@@ -1368,6 +1396,8 @@ async function run(rec: MigrationRecord) {
         entrypoint: s.entrypoint,
         user: s.user,
         workdir: s.workdir,
+        // Owner only (startMigration), so extra capabilities come along as the container had them.
+        ...hardeningOf(s.hardening ?? {}),
         resources: s.resources,
         healthcheck: { ...svc.healthcheck, path: null, graceSec: GRACE_SEC },
         updatedAt: Date.now(),

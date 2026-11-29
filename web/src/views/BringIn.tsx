@@ -76,6 +76,7 @@ type Planned = {
   aliases: string[];
   dependsOn: string[];
   backup: boolean;
+  hardening?: { capAdd?: string[]; capDrop?: string[]; noNewPrivileges?: boolean; readOnlyRootfs?: boolean; tmpfs?: { path: string; sizeMb?: number | null }[] };
 };
 type Warning = { container: string; service: string; level: 'warn' | 'block'; setting: string; message: string };
 type ServerRef = { id: string; name: string; online: boolean };
@@ -126,7 +127,17 @@ function formatBytes(n: number) {
 }
 
 const live = (r: Run) => r.status === 'running' || r.status === 'rolling-back';
-const portText = (p: { host: number | null; container: number; protocol: string; hostIp?: string | null }) => `${p.hostIp ? `${p.hostIp}:` : ''}${p.host ?? '?'}→${p.container}${p.protocol === 'udp' ? '/udp' : ''}`;
+const hardeningText = (h: Planned['hardening']) =>
+  [
+    h?.capDrop?.length && `drops ${h.capDrop.join(', ')}`,
+    h?.capAdd?.length && `adds ${h.capAdd.join(', ')}`,
+    h?.noNewPrivileges && 'no-new-privileges',
+    h?.readOnlyRootfs && 'read-only root filesystem',
+    h?.tmpfs?.length && `tmpfs ${h.tmpfs.map((t) => t.path + (t.sizeMb ? ` (${t.sizeMb} MB)` : '')).join(', ')}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+const portText = (p:{ host: number | null; container: number; protocol: string; hostIp?: string | null }) => `${p.hostIp ? `${p.hostIp}:` : ''}${p.host ?? '?'}→${p.container}${p.protocol === 'udp' ? '/udp' : ''}`;
 const stepIcon: Record<Step['status'], string> = { pending: 'dot', running: 'refresh', done: 'check', failed: 'x', skipped: 'minus' };
 
 export function BringInModal({ open, onClose, initialRun }: { open: boolean; onClose: () => void; initialRun?: string | null }) {
@@ -426,6 +437,12 @@ function PlanView({ plan, busy, onChoose }: { plan: Plan; busy: boolean; onChoos
                 <>
                   <dt>Runs as</dt>
                   <dd className="mono">{[s.user && `user ${s.user}`, s.workdir && `in ${s.workdir}`].filter(Boolean).join(', ')}</dd>
+                </>
+              )}
+              {hardeningText(s.hardening) && (
+                <>
+                  <dt>Security</dt>
+                  <dd>kept as before: {hardeningText(s.hardening)}</dd>
                 </>
               )}
               <dt>Ports</dt>

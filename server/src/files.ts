@@ -13,19 +13,26 @@
  * folder at that path is never replaced (Docker refuses). Docker mounts a container's volumes for that call, so a file
  * at, under or above a mount target is refused: it would land in the volume or host folder.
  *
+ * Docker refuses that call on a read-only root filesystem, so a service with one has no config files (refused both ways),
+ * and a file under one of the service's tmpfs mounts is refused too (the tmpfs would hide it).
+ *
  * Changes take effect when containers are next created (a deploy or restart; the next run for a cron job). "Read-only"
  * places the file without write permission; a program running as root inside the container could still change its
  * copy, until the next deploy puts the stored one back.
  */
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { db, kv } from './db.ts';
+import { db, kv, deployments as deploymentsTable } from './db.ts';
 import { seal, open } from './crypto.ts';
 import { tarEntry, tarEnd } from './tar.ts';
 import type { DockerClient } from './docker.ts';
 import type { Service } from './types.ts';
 import { bus, recordActivity, type Actor } from './events.ts';
 import { HttpError, id } from './util.ts';
+import { tmpfsAsMounts, type Hardening } from './hardening.ts';
+
+/** Docker's archive API refuses to write into a read-only root filesystem (see hardening.ts). */
+export const READ_ONLY_FILES = (name: string) => `${name} has a read-only root filesystem, and Docker can't place config files into one — turn "Read-only root filesystem" off (Security) and deploy to use config files, or put the file in a volume`;
 
 export const FILE_MAX_BYTES = 1024 * 1024;
 export const FILES_TOTAL_MAX = 8 * 1024 * 1024;
@@ -78,9 +85,15 @@ export function checkFilePath(raw: unknown): string {
 }
 
 /** Why a file at `path` can't go into containers with these mounts (null: it can). */
-export function mountClash(path: string, mounts: { mountPath: string; hostPath?: string | null }[]): string | null {
+export function mountClash(path: string, mounts: { mountPath: string; hostPath?: string | null; tmpfs?: boolean }[]): string | null {
   for (const m of mounts) {
     const t = posix.normalize(m.mountPath).replace(/(.)\/+$/, '$1');
+    if (m.tmpfs) {
+      // A tmpfs is mounted over the container's files at the start: a file placed under it before would be hidden.
+      if (under(path, t)) return `it would be inside the tmpfs at ${t}, which starts empty and hides whatever was placed there — put the file elsewhere, or remove that tmpfs`;
+      if (under(t, path)) return `the tmpfs at ${t} is inside ${path}, which would have to be a folder`;
+      continue;
+    }
     const what = m.hostPath ? 'host folder' : 'volume';
     if (under(path, t)) return `it would be inside the ${what} mounted at ${t} — Servify would write it into that ${what}, not just the container. Put the file elsewhere, or keep it in the ${what}`;
     if (under(t, path)) return `the ${what} mounted at ${t} is inside ${path}, which would have to be a folder`;
@@ -192,8 +205,15 @@ export function setServiceFile(actor: Actor, svc: Service, input: SetFileInput, 
   if (others.length + 1 > FILES_MAX_COUNT) throw new HttpError(400, `${svc.name} already has ${others.length} config files (at most ${FILES_MAX_COUNT})`);
   const total = others.reduce((n, m) => n + m.size, 0) + data.length;
   if (total > FILES_TOTAL_MAX) throw new HttpError(413, `${svc.name}'s config files would add up to ${fmtSize(total)} — at most ${fmtSize(FILES_TOTAL_MAX)} per service. Put bigger files in a volume.`);
-  const clash = mountClash(path, svc.volumes ?? []);
+  if (svc.readOnlyRootfs) throw new HttpError(400, READ_ONLY_FILES(svc.name));
+  const clash = mountClash(path, [...(svc.volumes ?? []), ...tmpfsAsMounts(svc.tmpfs)]);
   if (clash) throw new HttpError(400, `${path} can't be a config file of ${svc.name}: ${clash}`);
+  // New containers (a replaced replica, a restart, the next cron run) come from the running deployment: until the
+  // Security change is deployed, its read-only root or tmpfs would make every one of them fail.
+  const live = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId)?.config : null;
+  if (live?.readOnlyRootfs) throw new HttpError(409, `${svc.name} still runs with a read-only root filesystem — deploy the Security change first, then add config files`);
+  const liveClash = live ? mountClash(path, tmpfsAsMounts(live.tmpfs)) : null;
+  if (liveClash) throw new HttpError(409, `${path} can't be a config file of ${svc.name} yet: in the running deployment ${liveClash.replace(/ — .*$/, '')} — deploy the Security change first`);
 
   const now = Date.now();
   const meta: ServiceFileMeta = { id: existing?.id ?? id('file'), serviceId: svc.id, path, size: data.length, rev: id('rev'), mode, uid, gid, readOnly, text: isText(data), createdAt: existing?.createdAt ?? now, updatedAt: now };
@@ -290,15 +310,19 @@ export function filesPending(serviceId: string): boolean {
  * Put the service's files into a created (not yet started) container. `mounts`: the container's mounts (volumes, host
  * folders) — a file in or over one is refused. Throws with a message for the deploy log; returns how many were placed.
  */
-export async function placeServiceFiles(d: DockerClient, cid: string, serviceId: string, mounts: { mountPath: string; hostPath?: string | null }[]): Promise<number> {
+export async function placeServiceFiles(d: DockerClient, cid: string, serviceId: string, mounts: { mountPath: string; hostPath?: string | null }[], hardening: Hardening = {}): Promise<number> {
   const rows = db.prepare('SELECT data, content FROM service_files WHERE service_id = ? ORDER BY path').all(serviceId) as Required<Row>[];
   const metas = rows.map((r) => JSON.parse(r.data) as ServiceFileMeta);
   if (!rows.length) {
     if (kv.get(placedKey(serviceId))) kv.delete(placedKey(serviceId));
     return 0;
   }
+  // A rollback can bring back a read-only snapshot while the service has config files today: Docker refuses to write
+  // into a read-only root filesystem, so say why instead of Docker's "rootfs is marked read-only".
+  if (hardening.readOnlyRootfs) throw new Error(`this deployment has a read-only root filesystem, and config files can't be placed into one (${metas.map((m) => m.path).join(', ')}). Remove the config files or deploy with the read-only root filesystem off.`);
+  const all = [...mounts, ...tmpfsAsMounts(hardening.tmpfs)];
   for (const m of metas) {
-    const clash = mountClash(m.path, mounts);
+    const clash = mountClash(m.path, all);
     if (clash) throw new Error(`the config file ${m.path} can't be placed: ${clash}`);
   }
   const parts: Buffer[] = [];

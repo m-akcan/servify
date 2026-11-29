@@ -51,6 +51,7 @@ import { iconForStack, referencedServicesOn } from './ops.ts';
 import { betterIcon } from './icons.ts';
 import { isCopyingData } from './relocate.ts';
 import { placeServiceFiles } from './files.ts';
+import { hardeningHostConfig, hardeningOf } from './hardening.ts';
 
 const lock = new KeyedLock();
 
@@ -212,12 +213,13 @@ async function runPreDeploy(svc: Service, dep: Deployment, env: Record<string, s
       NanoCpus: dep.config.resources.cpus ? Math.round(dep.config.resources.cpus * 1e9) : undefined,
       Memory: dep.config.resources.memoryMb ? dep.config.resources.memoryMb * 1024 * 1024 : undefined,
       Init: true,
+      ...hardeningHostConfig(dep.config, dep.config.volumes),
     },
     NetworkingConfig: { EndpointsConfig: { [network]: { Aliases: [] } } },
   };
   const cid = await d.createContainer(`svf-predeploy-${svc.slug}-${dep.id.slice(-6)}`, spec);
   try {
-    if (await placeServiceFiles(d, cid, svc.id, dep.config.volumes)) log('  config files placed');
+    if (await placeServiceFiles(d, cid, svc.id, dep.config.volumes, dep.config)) log('  config files placed');
     await d.startContainer(cid);
     let timedOut = false;
     const killer = setTimeout(() => {
@@ -287,6 +289,7 @@ export function queueDeployment(
           entrypoint: svc.entrypoint ?? null,
           ...(svc.user ? { user: svc.user } : {}),
           ...(svc.workdir ? { workdir: svc.workdir } : {}),
+          ...hardeningOf(svc),
           volumes: structuredClone(svc.volumes),
           ports: structuredClone(svc.ports ?? []),
           resources: { ...svc.resources },
