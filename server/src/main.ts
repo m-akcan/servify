@@ -35,6 +35,7 @@ import { startAccessLog, flushAccessLog, pruneAccessLog } from './accesslog.ts';
 import { startEnvironments } from './envs.ts';
 import { startUptime, pruneUptime } from './uptime.ts';
 import { startSelfBackupSchedule } from './selfbackup.ts';
+import { startPortKeepers } from './porthandoff.ts';
 import { statusResponse } from './statuspage.ts';
 import { statusPageForPath } from './uptimeshared.ts';
 import { acquireLock } from './lock.ts';
@@ -216,6 +217,7 @@ async function main() {
   startUptime();
   startSelfBackupSchedule();
   startUpdateChecks();
+  startPortKeepers();
   (await import('./volumes.ts')).startVolumes();
   (await import('./pgcluster.ts')).startClusters();
   (await import('./nodes.ts')).startServers();

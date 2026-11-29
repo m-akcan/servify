@@ -420,7 +420,7 @@ function PublishedPorts({ service: s }: { service: ServiceView }) {
       setRows(next);
       if (s.activeDeploymentId && !s.stopped) {
         await api.post(`/services/${s.id}/deploy`);
-        toast({ title: 'Ports saved', body: `${s.name} restarts with them (one replica, the old one stops first).`, tone: 'ok' });
+        toast({ title: 'Ports saved', body: s.portHandoff ? `${s.name} redeploys with them.` : `${s.name} restarts with them (one replica, the old one stops first).`, tone: 'ok' });
       } else toast({ title: 'Ports saved', body: 'They open on the next start.', tone: 'ok' });
       setDraft({ container: '', host: '', protocol: draft.protocol });
     } catch (e) {
@@ -449,6 +449,19 @@ function PublishedPorts({ service: s }: { service: ServiceView }) {
           </Button>
         </div>
       ))}
+      {rows.some((p) => p.protocol === 'tcp') && (
+        <div className="setting-row">
+          <div className="grow">
+            <div className="title">Deploy without downtime</div>
+            <div className="desc">
+              A small keeper container holds the TCP ports and forwards each connection to {s.name}, so a deploy starts the new version next to the old one and the ports never close.
+              The app then sees connections coming from the keeper instead of the client’s own address — fine behind a router that passes X-Forwarded-For, not for apps that need the player’s or client’s IP.
+              {rows.some((p) => p.protocol === 'udp') ? ' UDP ports stay as they are (the old version still stops first while there are any).' : ''} Applies on the next deploy.
+            </div>
+          </div>
+          <Switch checked={!!s.portHandoff} disabled={busy} onChange={(v) => void patch(s.id, { portHandoff: v }, true).then((ok) => ok && toast({ title: v ? 'Zero-downtime ports on' : 'Zero-downtime ports off', body: 'Deploy to apply it (the first switch stops the old version once).', tone: 'ok' }))} label="Deploy without downtime" />
+        </div>
+      )}
       <div className="row ports-add" style={{ gap: 8 }}>
         <input className="input mono" style={{ width: 120 }} placeholder="container" inputMode="numeric" value={draft.container} onChange={(e) => setDraft({ ...draft, container: e.target.value.replace(/\D/g, '') })} />
         <Icon name="arrowRight" size={12} className="faint" />
@@ -1409,7 +1422,7 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
         </Section>
       )}
 
-      <Section title="Published ports" icon="network" desc="Open container ports straight on the server — TCP or UDP — for game servers, voice chat and anything the router doesn’t handle. One replica; anyone who can reach the server can reach these.">
+      <Section title="Published ports" icon="network" desc="Open container ports straight on the server — TCP or UDP — for game servers, voice chat and anything the router doesn’t handle. Anyone who can reach the server can reach these. Normally one replica and a short gap on every deploy; turn on “Deploy without downtime” to avoid that for TCP ports.">
         <PublishedPorts service={s} />
       </Section>
       </>

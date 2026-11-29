@@ -38,6 +38,7 @@ import { buildSource, imageTag } from './builder.ts';
 import { nextRun } from './cron.ts';
 import { notify } from './notify.ts';
 import { hasSharedVolume, mountsFor, hostMountsFor, sharedWriteOwners } from './volumes.ts';
+import { directPorts, handoffPorts, ensureKeeper, removeKeepers } from './porthandoff.ts';
 
 /** Order to roll per-replica services in (clusters override: standbys first, primary last). */
 let rollingOrderHook: ((svc: Service, want: number) => number[] | null) | null = null;
@@ -278,7 +279,7 @@ export function queueDeployment(
     actor: actor.name,
     config: base
       ? // Rollbacks/restarts reuse the old image and settings, but always mount today's volumes.
-        { ...structuredClone(base.config), volumes: structuredClone(svc.volumes), ports: structuredClone(svc.ports ?? []) }
+        { ...structuredClone(base.config), volumes: structuredClone(svc.volumes), ports: structuredClone(svc.ports ?? []), portHandoff: svc.portHandoff ?? null }
       : {
           env: { ...svc.env },
           port: svc.port,
@@ -292,6 +293,7 @@ export function queueDeployment(
           ...hardeningOf(svc),
           volumes: structuredClone(svc.volumes),
           ports: structuredClone(svc.ports ?? []),
+          portHandoff: svc.portHandoff ?? null,
           resources: { ...svc.resources },
           source: structuredClone(svc.source),
           schedule: svc.schedule ?? null,
@@ -572,7 +574,13 @@ async function runDeployment(depId: string, actor: Actor) {
       if (holds.get(svc.id)?.size) throw new Error('a cluster member is still fenced or being rebuilt — deploy again when the cluster is healthy');
       svc = servicesTable.get(svc.id)!; // roll with the primary the cluster decided on
     }
-    const shared = hasSharedVolume(dep.config.volumes) || hasSharedVolume(svc.volumes) || !!dep.config.ports?.length;
+    // Ports: what the replicas bind themselves (handed-off TCP ports are held by a keeper and don't block a surge), and
+    // a switch between the two ways (the container that holds a port today has to let go of it first).
+    const prevCfg = svc.activeDeploymentId && svc.activeDeploymentId !== dep.id ? deploymentsTable.get(svc.activeDeploymentId)?.config : null;
+    const switchingPorts =
+      !!prevCfg &&
+      (directPorts(prevCfg).some((p) => handoffPorts(dep.config).some((q) => q.host === p.host)) || handoffPorts(prevCfg).some((p) => directPorts(dep.config).some((q) => q.host === p.host)));
+    const shared = hasSharedVolume(dep.config.volumes) || hasSharedVolume(svc.volumes) || directPorts(dep.config).length > 0 || switchingPorts;
     const rolling = !shared && dep.config.volumes.some((v) => v.perReplica);
     const want = shared ? 1 : Math.max(1, svc.replicas);
     const oldContainers = replicasOf(svc.id)
@@ -584,6 +592,9 @@ async function runDeployment(depId: string, actor: Actor) {
       stoppedOld = true;
       await drainAndRemove(oldContainers, 3000);
     }
+    // Back to ports bound by the container: the keeper has to let go of them before the new replica starts.
+    if (prevCfg && handoffPorts(prevCfg).length && !handoffPorts(dep.config).length) await removeKeepers(svc.id);
+    else if (switchingPorts && handoffPorts(dep.config).length) await ensureKeeper(svc, handoffPorts(dep.config));
     const ownGrace = svc.healthcheck.graceSec || 60;
     const graceSec = upgrade ? Math.max(ownGrace, UPGRADE_GRACE_SEC) : ownGrace;
     if (graceSec > ownGrace) log(`▸ New image on ${svc.name}'s data: allowing up to ${graceSec}s for the first start (data migrations) instead of ${ownGrace}s`);
@@ -651,6 +662,12 @@ async function runDeployment(depId: string, actor: Actor) {
       return;
     }
     setServiceStatus(svc.id, 'running', { activeDeploymentId: dep.id, detectedPort: dep.port });
+    // Handed-off ports: the keeper points at the service's name, so the new replicas already get connections; make
+    // sure it runs with this deployment's ports before the old replicas go.
+    if (handoffPorts(dep.config).length) {
+      await ensureKeeper(svc, handoffPorts(dep.config)).catch((err) => log(`! The port keeper could not be updated: ${(err as Error).message} (Servify retries in the background)`));
+      if (!recreate) log(`▸ Ports ${handoffPorts(dep.config).map((p) => p.host).join(', ')} stay open: the keeper forwards to the new version`);
+    }
     log(`✓ Traffic switched to ${dep.id.slice(-6)}`);
     recordActivity(actor, 'deployment.active', `${svc.name} is live (${dep.sourceLabel})`, svc.projectId, svc.id);
     notify({

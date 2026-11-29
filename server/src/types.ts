@@ -254,8 +254,10 @@ export interface Service {
   cluster?: ClusterConfig | null;
   /** The server it runs on (null/undefined = this machine). */
   nodeId?: string | null;
-  /** Ports published straight on the server (owner only). Forces one replica and stop-first deploys. */
+  /** Ports published straight on the server (owner only). Forces one replica and stop-first deploys, unless portHandoff. */
   ports?: PublishedPort[];
+  /** Zero-downtime deploys for the published TCP ports: a keeper container holds them and forwards (porthandoff.ts). */
+  portHandoff?: boolean | null;
   /** A move to another server with its data, running or just finished (relocate.ts). */
   move?: ServiceMove | null;
   x: number;
@@ -298,6 +300,7 @@ export interface DeploymentConfig {
   volumes: Volume[];
   /** Ports published straight on the server (today's, like volumes, also for rollbacks). */
   ports?: PublishedPort[];
+  portHandoff?: boolean | null;
   resources: { cpus: number | null; memoryMb: number | null };
   source: Source;
 }

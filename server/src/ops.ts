@@ -129,6 +129,7 @@ export function pendingChanges(s: Service): string[] {
   // Config files (files.ts): cron jobs pick them up on their next run, so only always-on services wait for a deploy.
   if (!deployedSchedule(s, d) && filesPending(s.id)) out.push('config files');
   if (JSON.stringify(c.ports ?? []) !== JSON.stringify(s.ports ?? [])) out.push('published ports');
+  if (!!(c as any).portHandoff !== !!s.portHandoff) out.push('port handoff');
   if (JSON.stringify(c.resources) !== JSON.stringify(s.resources)) out.push('resources');
   if (hardeningKey(c) !== hardeningKey(s)) out.push('security');
   if (c.protocol !== s.protocol) out.push('networking');
@@ -660,7 +661,8 @@ export const updateServiceInput = z.object({
   ports: z
     .array(z.object({ container: z.number().int().min(1).max(65535), host: z.number().int().min(1).max(65535), protocol: z.enum(['tcp', 'udp']), hostIp: z.string().nullable().optional() }))
     .optional()
-    .describe('Publish container ports straight on the server, TCP or UDP (game servers, voice…). Owner only. Forces one replica.'),
+    .describe('Publish container ports straight on the server, TCP or UDP (game servers, voice…). Owner only. Forces one replica and stop-first deploys, unless portHandoff (TCP).'),
+  portHandoff: z.boolean().nullable().optional().describe('Zero-downtime deploys for the published TCP ports: a keeper container holds them and forwards to the service, so a deploy starts the new version next to the old one. The app then sees connections from the keeper, not the client address. Applies on the next deploy'),
   cluster: z
     .object({ failoverAfterSec: z.number().int().min(0).max(3600).optional(), synchronous: z.boolean().optional() })
     .optional()
@@ -881,6 +883,7 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
     const next = await checkPorts(actor, svc, patch.ports);
     set('ports', next.length ? next : undefined, 'published ports');
   }
+  if (patch.portHandoff !== undefined) set('portHandoff', patch.portHandoff || null, 'zero-downtime published ports');
   if (patch.schedule !== undefined) {
     const sched = patch.schedule?.trim() || null;
     if (sched) {
@@ -1693,7 +1696,7 @@ export type ProjectSpec = {
 
 const SPEC_KEYS = [
   'name', 'icon', 'templateId', 'source', 'protocol', 'port', 'replicas', 'strategy', 'healthcheck', 'autoscale',
-  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'capAdd', 'capDrop', 'noNewPrivileges', 'readOnlyRootfs', 'tmpfs', 'cluster', 'x', 'y',
+  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'portHandoff', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'capAdd', 'capDrop', 'noNewPrivileges', 'readOnlyRootfs', 'tmpfs', 'cluster', 'x', 'y',
 ] as const;
 
 /**

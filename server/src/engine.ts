@@ -19,6 +19,7 @@ import { externalUpstreams } from './external.ts';
 import { LOCAL, nodeOf, isOnline, onlineNodes, dockerFor, dockerForContainer, setContainerNode, forgetContainer, containerNodeOf, forwardPort, pruneForwards, onNodeChange } from './nodes.ts';
 import { placeServiceFiles, hasServiceFiles } from './files.ts';
 import { hardeningHostConfig } from './hardening.ts';
+import { directPorts } from './porthandoff.ts';
 
 /** Every Servify instance (data dir) gets its own id so instances never touch each other's containers. */
 export const INSTANCE_ID = (() => {
@@ -249,7 +250,7 @@ export function effectiveReplicas(svc: Service, dep?: Deployment | null): number
   if (svc.stopped || deployedSchedule(svc, deployed)) return 0; // cron services run as one-off jobs, not replicas
   // Cap on what is actually mounted (the deployed config), not just the editable setting:
   // removing a volume in settings must not let N replicas share the deployed volume.
-  if (hasSharedVolume(svc.volumes) || hasSharedVolume(deployed?.config.volumes) || svc.ports?.length || deployed?.config.ports?.length) return Math.min(1, svc.replicas);
+  if (hasSharedVolume(svc.volumes) || hasSharedVolume(deployed?.config.volumes) || directPorts(svc).length || directPorts(deployed?.config).length) return Math.min(1, svc.replicas);
   return Math.max(0, svc.replicas);
 }
 
@@ -295,7 +296,8 @@ export async function createReplica(svc: Service, dep: Deployment, index: number
   const bindings: Record<string, { HostIp: string; HostPort: string }[]> = {};
   if (exposed && (remote || !config.inContainer)) bindings[`${port}/tcp`] = [{ HostIp: '127.0.0.1', HostPort: '' }];
   const published = dep.config.ports ?? [];
-  for (const p of published) {
+  // Handed-off TCP ports are held by the service's keeper (porthandoff.ts): the replica only exposes them.
+  for (const p of directPorts(dep.config)) {
     const key = `${p.container}/${p.protocol}`;
     (bindings[key] ??= []).push({ HostIp: p.hostIp || '0.0.0.0', HostPort: String(p.host) });
   }

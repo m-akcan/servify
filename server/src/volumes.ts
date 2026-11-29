@@ -201,8 +201,9 @@ export function mountsFor(serviceId: string, mounts: Volume[], index = 0) {
 
 /** Shared (single) volumes force one replica; per-replica sets don't. */
 export function hasSharedVolume(mounts: Volume[] | undefined) {
-  // Writable shared data (own volumes, read-and-write shares) forces one replica; read-only shares and per-replica sets don't.
-  return (mounts ?? []).some((m) => (m.hostPath ? !m.readOnly : m.borrowed ? !!m.writable : !m.perReplica));
+  // Writable shared data (own volumes, read-and-write shares) forces one replica; read-only mounts (shares, own volumes
+  // mounted read-only) and per-replica sets don't: two containers can read the same data at once.
+  return (mounts ?? []).some((m) => (m.hostPath ? !m.readOnly : m.borrowed ? !!m.writable : !m.perReplica && !m.readOnly));
 }
 
 /** Services of the project that write to this volume through a read-and-write share. */
