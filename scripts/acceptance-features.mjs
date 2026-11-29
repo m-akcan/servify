@@ -3186,7 +3186,7 @@ networks:
     check('same data (redis, on the server)', got === 'kept-remote', got);
     check('old containers stopped with restart policy "no" on the server', policy(`${MPFX}-remote-web-1`) === 'no exited' && policy(`${MPFX}-remote-cache-1`) === 'no exited');
     const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
-    check('remove the old containers on the server, volumes kept', rm.removed.length === 2 && !onNode("docker ps -a --format '{{.Names}}'").includes(`${MPFX}-remote-web-1`) && onNode('docker volume ls -q').includes(`${MPFX}-remote_data`));
+    check('remove the old containers on the server, volumes kept', rm.removed.length === 2 && !onNode("docker ps -a --format '{{.Names}}'").includes(`${MPFX}-remote-web-1`) && onNode('docker volume ls -q').includes(`${MPFX}-remote_data`), JSON.stringify({ removed: rm.removed, problems: rm.problems, error: rm.error }).slice(0, 300));
 
     // ── a host folder on the server copied into a volume there
     const FOLD = `/srv/${MPFX}-data`;
