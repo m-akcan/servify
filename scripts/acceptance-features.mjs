@@ -885,6 +885,8 @@ async function tokenChecks(A) {
     await waitFor(async () => (await api('GET', `/services/${web.id}/backups`)).find((b) => b.id === backup.id)?.status !== 'running', 120_000, 'backup');
     // A stored log line (search across all logs: get_log_context takes a line id).
     const logId = await waitFor(async () => (await api('GET', `/logs/search?services=${web.id}&limit=1`)).hits[0]?.id, 60_000, 'a stored log line');
+    // A config file (the get/set/delete_service_file tools take its path).
+    await api('PUT', `/services/${web.id}/files`, { path: '/etc/tok-test.conf', content: 'x' });
     return { P, web, spare, dep: deps[0], prevDep: deps[1], backup, logId };
   };
   const [FA, FB] = [await fixture(A), await fixture(B)];
@@ -1137,6 +1139,7 @@ async function tokenChecks(A) {
       // A line in project A, so it is in reach of every token here (a line out of reach is checked in ONLY=logsearch).
       get_log_context: { id: FA.logId },
       // Refused before they look the id up (level / project checks), so a made-up id is enough.
+      get_service_file: { path: '/etc/tok-test.conf' }, set_service_file: { path: '/etc/tok-test.conf', content: 'x' }, delete_service_file: { path: '/etc/tok-test.conf' },
       update_uptime_check: { id: 'mon_x' }, remove_uptime_check: { id: 'mon_x' }, run_uptime_check: { id: 'mon_x' }, update_status_page: { id: 'sp_x' }, delete_status_page: { id: 'sp_x' },
     }[name];
     return { ...a, ...(extra ?? {}) };
