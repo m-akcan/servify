@@ -613,6 +613,25 @@ A rollback can bring back an old image, but not old data: if a new version migra
 - A safety backup runs under the service's backup lock: it waits for a backup or restore already running and then looks again, and while it runs inside a deploy, restores of that service are refused (as for any deploy).
 - Deleting a detached volume reuses any recent backup that holds it, or one taken after it was detached; otherwise it archives just that volume, listed under the volume's id (`GET /api/services/<volume id>/backups`) and downloadable — restoring it means extracting the archive by hand. Backups made before safety backups existed don’t record which volumes they hold, so they don't count for detached volumes.
 
+### Backing up Servify itself
+
+Your services' data has its own backups, but Servify also holds a lot that would be painful to set up again: projects, services and their deployments, settings, encrypted secrets, certificates and the local CA, tokens, the records of every backup, and the master key that opens the secrets. **Settings → Servify backup** backs all of that up every day to one of your backup destinations (use an off-site one: this machine's own disk fails together with Servify). Upload sources (`servify up`) are included unless you turn that off. Logs, builds and metrics aren't.
+
+**The recovery key.** Backups are encrypted to a key only you hold. Create it once under Settings → Servify backup: it is shown once, as a line (`svfrk1.…`) and as a file to download. Keep it in your password manager, apart from the backups. Servify keeps only its public half, so it can make backups every night but can't open them, and neither can anyone who reads your bucket. Lose the key and the backups can't be opened; replace it and the backups made before still need the old one until they rotate out.
+
+Each backup is one file, `<prefix>/servify-self/servify-<time>-<key id>.svfbak`: a clear-text header (when, which key), then the gzipped archive encrypted with AES-256-GCM. The key for each file comes from a fresh X25519 key agreed with your public key (HKDF-SHA256), so a changed or truncated file never opens. Servify keeps the newest 14 by default (3–90), runs at the hour you choose, shows the last runs, and notifies through channels that get *Servify's own backup failed* (ticked automatically for channels that get backup failures).
+
+**Bringing Servify back** on a new or wiped machine: install Servify without starting it, then
+
+```bash
+servify recover --key servify-recovery-key.json --bucket <bucket> --endpoint <https://…> --region <region> \
+  --prefix <prefix> --access-key-id <key id> --secret-access-key-file <file>
+```
+
+(`--list` shows the backups there, `--name <file>` picks one, newest by default; or give a downloaded `.svfbak` file instead of the bucket options.) It decrypts and checks the backup and writes the database, the master key and the upload sources into the data folder (`SERVIFY_DATA_DIR`, default `~/.servify`). It refuses while a Servify runs there, and refuses a folder that already holds one unless you pass `--force`, which moves it aside rather than deleting it. Then start Servify. Services that ran on the old machine come back **stopped**, because their images and data were there. **Settings → Servify backup → Recovery** brings them back one by one: it redeploys each service (a fresh pull or build) and then restores its volumes from their newest backup on an off-site destination. Volumes without one start empty, and the list says so. Services on added servers keep running there the whole time; their agents reconnect, and Servify takes them over again, as long as the new machine answers on the same agent address (`SERVIFY_AGENT_PUBLIC_HOST` or its DNS name).
+
+API (owner only): `GET`/`PUT /api/settings/self-backup` (`{"enabled", "destinationId", "hour", "keep", "includeUploads"}`), `POST /api/settings/self-backup/key` (a new key, returned once), `POST /api/settings/self-backup/run`, `GET /api/recovery`, `POST /api/recovery/run`, `POST /api/recovery/dismiss`.
+
 ## Low disk space
 
 A full disk breaks SQLite, Docker and every service on it, so Servify watches the disks it writes to and backs off before they fill up: its **data disk** (`SERVIFY_DATA_DIR`), **Docker's disk** on this machine (`docker info` → DockerRootDir; when Docker runs in a VM — Docker Desktop, OrbStack, Colima — a throwaway `alpine` helper reads its `df` once a minute), and the Docker disk of every connected **server** (from the usage its agent reports). When the data and Docker directories share a disk it is one entry.

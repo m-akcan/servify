@@ -47,6 +47,32 @@ export function tarEntry(name: string, data: Buffer, mode = 0o644, mtime = Date.
 export const tarEnd = () => Buffer.alloc(1024);
 
 /**
+ * The header block(s) of an entry whose data is streamed after it (big files that shouldn't be held in memory).
+ * Names over 99 bytes and sizes over ustar's 8 GiB go into a pax header. Follow the data with tarPad(size).
+ */
+export function tarHeader(name: string, size: number, mode = 0o644, mtime = Date.now()): Buffer[] {
+  const recs: string[] = [];
+  const rec = (k: string, v: string) => {
+    const body = ` ${k}=${v}\n`;
+    const n = Buffer.byteLength(body);
+    let len = n + 1;
+    while (String(len).length + n !== len) len = String(len).length + n;
+    recs.push(`${len}${body}`);
+  };
+  if (Buffer.byteLength(name) > 99) rec('path', name);
+  const big = size > 0o77777777777;
+  if (big) rec('size', String(size));
+  const out: Buffer[] = [];
+  if (recs.length) {
+    const pax = Buffer.from(recs.join(''));
+    out.push(header('PaxHeader', pax.length, 0o644, 'x', mtime), pax, pad(pax.length));
+  }
+  out.push(header(name, big ? 0 : size, mode, '0', mtime));
+  return out;
+}
+export const tarPad = (size: number) => pad(size);
+
+/**
  * The first regular file in a tar held in memory (what Docker's GET /containers/{id}/archive returns for a single
  * file): its data, permission bits and owner. null when there is none. Long names (pax / GNU) are skipped over.
  */

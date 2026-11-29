@@ -8,6 +8,7 @@ import { Icon, BrandMark, type IconName } from '../components/Icon.tsx';
 import { timeAgo } from '../lib/format.ts';
 import { SignInCards } from './SecuritySignIn.tsx';
 import { ReclaimSpace } from './Reclaim.tsx';
+import { SelfBackup } from './SelfBackup.tsx';
 import { TrafficAlertsCard, type TrafficAlertSettings } from '../components/TrafficAlerts.tsx';
 
 // ───────────────────────────── types ─────────────────────────────
@@ -19,6 +20,7 @@ const EVENTS = [
   ['service.recovered', 'Service recovered'],
   ['job.failed', 'Cron job failed'],
   ['backup.failed', 'Backup or restore failed'],
+  ['selfbackup.failed', 'Servify’s own backup failed'],
   ['backup.succeeded', 'Backup succeeded'],
   ['cert.failed', 'Certificate failed'],
   ['preview.ready', 'Preview ready'],
@@ -89,6 +91,7 @@ const SECTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: 'https', label: 'HTTPS & domains', icon: 'certificate' },
   { id: 'notifications', label: 'Notifications', icon: 'bell' },
   { id: 'backups', label: 'Backup storage', icon: 'archive' },
+  { id: 'selfbackup', label: 'Servify backup', icon: 'shield' },
   { id: 'webhooks', label: 'Git webhooks', icon: 'webhook' },
   { id: 'reclaim', label: 'Reclaim space', icon: 'layers' },
   { id: 'registries', label: 'Registry logins', icon: 'key' },
@@ -141,6 +144,7 @@ export function SettingsView({ section }: { section?: string }) {
                 {active === 'https' && <Https settings={settings} reload={load} />}
                 {active === 'notifications' && <Notifications settings={settings} reload={load} health={health} reloadHealth={loadHealth} />}
                 {active === 'backups' && <Backups settings={settings} reload={load} />}
+                {active === 'selfbackup' && <SelfBackup destinations={settings.backups.destinations as any} />}
                 {active === 'webhooks' && <Webhooks settings={settings} reload={load} />}
                 {active === 'reclaim' && <ReclaimSpace />}
                 {active === 'registries' && <RegistryLogins />}

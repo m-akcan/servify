@@ -73,6 +73,7 @@ import { environmentsOf, createEnvironment, setPreviews } from './envs.ts';
 import { queryAccessLog, accessSummary, recentAccess, accessTotals } from './accesslog.ts';
 import { listSpikes, serviceTrafficAlerts } from './spikes.ts';
 import * as uptime from './uptime.ts';
+import * as selfbackup from './selfbackup.ts';
 import { ROUTE_POLICIES, type Policy, type TargetKind } from './policy.ts';
 import { mobileAppInfo, mobileAppFile, openMobileApp, parseRange, refreshMobileApp } from './mobileapp.ts';
 import { checkCall, isScoped, inReach, reachIds, eventFor, isUploadService } from './scopes.ts';
@@ -1299,6 +1300,17 @@ api.post('/settings/registries/:id/test', async (c) => {
   ownerOnly(c);
   return c.json(await testRegistryLogin(c.req.param('id')));
 });
+// Servify's own backup (selfbackup.ts) and the recovery after a restore: owner only.
+api.get('/settings/self-backup', (c) => c.json(selfbackup.selfBackupStatus()));
+api.put('/settings/self-backup', async (c) => c.json(selfbackup.updateSelfBackup(actor(c), await jsonBody(c))));
+api.post('/settings/self-backup/key', (c) => c.json(selfbackup.createRecoveryKey(actor(c))));
+api.post('/settings/self-backup/run', (c) => c.json(selfbackup.startSelfBackup(actor(c)), 202));
+api.get('/recovery', (c) => c.json(selfbackup.recoveryStatus()));
+api.post('/recovery/run', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  return c.json(await selfbackup.runRecovery(actor(c), Array.isArray(body?.services) ? body.services : undefined), 202);
+});
+api.post('/recovery/dismiss', (c) => c.json(selfbackup.dismissRecovery(actor(c))));
 api.get('/settings/webhooks/deliveries', (c) => {
   ownerOnly(c);
   return c.json(recentHookDeliveries());

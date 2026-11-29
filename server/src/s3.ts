@@ -312,6 +312,25 @@ export async function s3Delete(d: Destination, key: string) {
   res.resume();
 }
 
+/** Objects under a key prefix (ListObjectsV2, all pages): key, size and last-modified time. */
+export async function s3List(d: Destination, prefix: string): Promise<{ key: string; size: number; modified: number }[]> {
+  const out: { key: string; size: number; modified: number }[] = [];
+  let token: string | null = null;
+  for (let page = 0; page < 100; page++) {
+    const res = await retried(() => request(d, 'GET', '', undefined, {}, { 'list-type': '2', prefix, ...(token ? { 'continuation-token': token } : {}) }));
+    await check(res, `listing ${prefix || 'the bucket'}`);
+    const xml = await text(res);
+    for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+      const get = (tag: string) => (new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(m[1])?.[1] ?? '');
+      const key = get('Key').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+      out.push({ key, size: Number(get('Size')) || 0, modified: Date.parse(get('LastModified')) || 0 });
+    }
+    token = /<IsTruncated>true<\/IsTruncated>/.test(xml) ? (/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)?.[1] ?? null) : null;
+    if (!token) break;
+  }
+  return out;
+}
+
 /** Write, read back and delete a tiny object to prove the credentials and bucket work. */
 export async function s3Test(d: Destination) {
   const key = `${(d.prefix ?? '').replace(/^\/+|\/+$/g, '')}${d.prefix ? '/' : ''}.servify-connection-test`;

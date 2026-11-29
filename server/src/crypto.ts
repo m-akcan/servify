@@ -35,6 +35,8 @@ function loadKey(): { key: Buffer; source: 'env' | 'file' | 'created' } {
 const loaded = loadKey();
 const KEY = loaded.key;
 export const keySource = loaded.source;
+/** The 32-byte master key itself (Servify's own backup carries it, so a restored copy can open its secrets). */
+export const masterKeyBytes = (): Buffer => Buffer.from(KEY);
 
 export function isSealed(v: unknown): v is string {
   return typeof v === 'string' && v.startsWith(PREFIX);

@@ -2000,3 +2000,86 @@
     margin-top: 4px;
   }
 }
+
+/* ───────────── Servify backup ───────────── */
+.sb-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sb-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.sb-step-n {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 650;
+  background: var(--bg-3);
+  color: var(--text-2);
+}
+.sb-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+.sb-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent);
+}
+.sb-runs {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.sb-run {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+.sb-run + .sb-run {
+  border-top: 1px solid var(--line);
+}
+.sb-run-when {
+  flex: none;
+  min-width: 120px;
+}
+.sb-cmd {
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-inset, var(--bg-1));
+  border: 1px solid var(--line);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre;
+}
+.sb-key {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-inset, var(--bg-1));
+  border: 1px solid var(--line);
+  font-size: 12px;
+  word-break: break-all;
+}

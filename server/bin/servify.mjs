@@ -14,6 +14,12 @@
  *                              locked out? On the Servify machine (needs the data folder): set a new owner password,
  *                              allow password sign-in everywhere again and end every dashboard session
  *   servify auth status        the password policy, passkeys, sessions and signed-in phones (local)
+ *   servify recover <file.svfbak> --key <recovery key file or line> [--force]   bring this Servify back from its own
+ *                              backup on a new (or wiped) machine, into SERVIFY_DATA_DIR (default ~/.servify). From a
+ *                              bucket instead of a file: --bucket b --endpoint url [--region r] [--prefix p]
+ *                              --access-key-id id --secret-access-key-file f [--path-style] [--name <file>] (newest
+ *                              by default; --list shows them). Services that ran here come back stopped and are
+ *                              brought back from the dashboard (Settings → Servify backup → Recovery)
  *   servify reclaim [--dry-run] [--yes] [--skip-safety-backup]   on the Servify machine: list what Servify left behind
  *                              here that nothing uses (volumes of deleted services, their images, stopped containers,
  *                              networks of deleted projects) and delete it after a confirmation; --dry-run only lists
@@ -157,6 +163,8 @@ if (CLIENT.includes(cmd) || (cmd === 'help' && CLIENT.includes(rest[0]))) {
   await authCommand(rest);
 } else if (cmd === 'reclaim') {
   await reclaimCommand(rest);
+} else if (cmd === 'recover') {
+  await recoverCommand(rest);
 } else if (cmd === 'agent') {
   await import(pathToFileURL(join(here, 'agent.mjs')).href);
 } else if (cmd === 'service') {
@@ -165,6 +173,123 @@ if (CLIENT.includes(cmd) || (cmd === 'help' && CLIENT.includes(rest[0]))) {
 } else {
   console.log('usage: servify <command> — run `servify help` for the list');
   process.exit(cmd === 'help' || cmd === '--help' ? 0 : 1);
+}
+
+/**
+ * `servify recover`: restore this Servify (its database, master key and upload sources) from a backup made under
+ * Settings → Servify backup. Runs without Servify running; writes into the data folder (SERVIFY_DATA_DIR or
+ * ~/.servify). Nothing from the folder Servify had before is deleted: with --force it is moved aside first.
+ */
+async function recoverCommand(args) {
+  const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, chmodSync, cpSync, readdirSync } = await import('node:fs');
+  const opt = (name) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+  const flag = (name) => args.includes(name);
+  const fail = (msg) => {
+    console.error(`servify recover: ${msg}`);
+    process.exit(1);
+  };
+  const { config } = await import(pathToFileURL(join(here, '../src/config.ts')).href);
+  const file = await import(pathToFileURL(join(here, '../src/selfbackupfile.ts')).href);
+
+  // From a bucket: the destination comes from the command line (the settings that held it are inside the backup).
+  let dest = null;
+  if (opt('--bucket')) {
+    const secretFile = opt('--secret-access-key-file');
+    const secret = secretFile ? readFileSync(secretFile, 'utf8').trim() : process.env.SERVIFY_RECOVER_S3_SECRET;
+    if (!opt('--access-key-id') || !secret) fail('a bucket needs --access-key-id and --secret-access-key-file (or SERVIFY_RECOVER_S3_SECRET)');
+    dest = { id: 'recover', name: 'recover', type: 's3', endpoint: opt('--endpoint'), region: opt('--region'), bucket: opt('--bucket'), prefix: opt('--prefix'), accessKeyId: opt('--access-key-id'), secretAccessKey: secret, forcePathStyle: flag('--path-style') || undefined };
+    if (flag('--list')) {
+      const list = await file.listBucketBackups(dest);
+      if (!list.length) console.log('No Servify backups there.');
+      for (const o of list) console.log(`  ${o.key.split('/').pop().padEnd(60)} ${(o.size / 1024 / 1024).toFixed(1).padStart(8)} MB  ${new Date(o.modified).toISOString().replace('T', ' ').slice(0, 16)}`);
+      process.exit(0);
+    }
+  }
+  const keyArg = opt('--key');
+  if (!keyArg) fail('--key is required: the recovery key file you downloaded, or its line (svfrk1.…)');
+  let recovery;
+  try {
+    recovery = file.parseRecoveryKey(existsSync(keyArg) ? readFileSync(keyArg, 'utf8') : keyArg);
+  } catch (e) {
+    fail(e.message);
+  }
+
+  // Not while a Servify runs on this data folder.
+  const pidFile = join(config.dataDir, 'servify.pid');
+  if (existsSync(pidFile)) {
+    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    let alive = false;
+    try {
+      process.kill(pid, 0);
+      alive = pid > 0;
+    } catch {}
+    if (alive) fail(`Servify is running on ${config.dataDir} (pid ${pid}): stop it first (systemctl --user stop servify, or Ctrl-C)`);
+  }
+  const db = join(config.dataDir, 'servify.db');
+  if (existsSync(db) && !flag('--force')) fail(`${config.dataDir} already holds a Servify. Use --force to move it aside (nothing is deleted), or point SERVIFY_DATA_DIR at an empty folder.`);
+
+  const tmp = join(config.dataDir, 'tmp', `recover-${Date.now()}`);
+  mkdirSync(tmp, { recursive: true });
+  const WITH_VALUE = ['--key', '--bucket', '--endpoint', '--region', '--prefix', '--access-key-id', '--secret-access-key-file', '--name'];
+  let backupFile = args.find((a, i) => !a.startsWith('--') && !(i > 0 && WITH_VALUE.includes(args[i - 1])));
+  try {
+    if (dest) {
+      const list = await file.listBucketBackups(dest);
+      const pick = opt('--name') ? list.find((o) => o.key.endsWith(`/${opt('--name')}`) || o.key === opt('--name')) : list[0];
+      if (!pick) fail(opt('--name') ? `no backup called ${opt('--name')} there (--list shows them)` : 'no Servify backups in that bucket and prefix');
+      backupFile = join(tmp, 'backup.svfbak');
+      console.log(`downloading ${pick.key} (${(pick.size / 1024 / 1024).toFixed(1)} MB)…`);
+      await file.downloadBackup(dest, pick.key, backupFile);
+    }
+    if (!backupFile || !existsSync(backupFile)) fail('give the backup file (servify-….svfbak), or --bucket … to fetch it');
+    const { header } = file.readHeader(backupFile);
+    console.log(`backup of ${header.host}, made ${header.created.replace('T', ' ').slice(0, 16)} UTC with Servify ${header.version}${header.services != null ? ` (${header.projects} projects, ${header.services} services)` : ''}`);
+    const out = join(tmp, 'unpacked');
+    await file.unpackBackup(backupFile, recovery, out);
+    console.log('decrypted and checked');
+
+    if (existsSync(db)) {
+      const aside = join(config.dataDir, `before-recover-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+      mkdirSync(aside, { recursive: true });
+      for (const f of ['servify.db', 'servify.db-wal', 'servify.db-shm', 'master.key']) if (existsSync(join(config.dataDir, f))) renameSync(join(config.dataDir, f), join(aside, f));
+      console.log(`the Servify that was here is in ${aside}`);
+    }
+    renameSync(join(out, 'servify.db'), db);
+    renameSync(join(out, 'master.key'), join(config.dataDir, 'master.key'));
+    chmodSync(join(config.dataDir, 'master.key'), 0o600);
+    chmodSync(db, 0o600);
+    if (existsSync(join(out, 'uploads'))) cpSync(join(out, 'uploads'), join(config.dataDir, 'uploads'), { recursive: true });
+
+    // Services that ran on this machine come back stopped: their images and data were on the old one. The dashboard
+    // brings them back (redeploy + restore of their latest off-site backups). Services on added servers are untouched:
+    // they kept running there, and Servify takes them over again when their agents reconnect.
+    const { DatabaseSync } = await import('node:sqlite');
+    const sql = new DatabaseSync(db);
+    const items = [];
+    for (const row of sql.prepare('SELECT id, data FROM services').all()) {
+      const s = JSON.parse(row.data);
+      const local = !s.nodeId || s.nodeId === 'local';
+      const route = s.source?.type === 'external' || s.source?.type === 'redirect';
+      if (!local || route || !s.activeDeploymentId) continue;
+      if (!s.stopped) {
+        s.stopped = true;
+        sql.prepare('UPDATE services SET data = ? WHERE id = ?').run(JSON.stringify(s), row.id);
+        items.push({ serviceId: row.id, state: 'waiting' });
+      }
+    }
+    sql.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('recovery.pending', JSON.stringify({ restoredAt: Date.now(), from: { created: header.created, host: header.host, version: header.version }, items }));
+    sql.close();
+    if (process.env.SERVIFY_MASTER_KEY) console.log('note: SERVIFY_MASTER_KEY is set here; it must be the same value as on the old machine (or unset it: the master key from the backup is in master.key)');
+    console.log(`\nServify is restored into ${config.dataDir}.`);
+    console.log(`  ${items.length} service${items.length === 1 ? '' : 's'} that ran on the old machine wait${items.length === 1 ? 's' : ''} stopped. Start Servify (servify start, or servify service install),`);
+    console.log('  then open Settings → Servify backup → Recovery: it redeploys them and restores their volumes from their latest off-site backups.');
+    console.log('  Added servers reconnect by themselves if this machine answers on the same agent address (SERVIFY_AGENT_PUBLIC_HOST / DNS).');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 /**
