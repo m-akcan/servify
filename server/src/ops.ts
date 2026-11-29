@@ -40,6 +40,8 @@ import { validateCron, nextRun, validTimeZone } from './cron.ts';
 import { runJob, listRuns, isJobRunning, killJobs } from './cronjobs.ts';
 import { startDataMove, isCopyingData } from './relocate.ts';
 import { scheduleInfo } from './schedstate.ts';
+import { normalizeHardening, hardeningKey, extraCaps, tmpfsClash, hardeningOf, HARDENING_KEYS } from './hardening.ts';
+import { hasServiceFiles, listFileMeta, mountClash } from './files.ts';
 
 const PROJECT_COLORS = ['#d4f25a', '#7ce0c3', '#f2a65a', '#9fb4ff', '#f27a9b', '#c9a7ff', '#5ad1f2'];
 
@@ -128,6 +130,7 @@ export function pendingChanges(s: Service): string[] {
   if (!deployedSchedule(s, d) && filesPending(s.id)) out.push('config files');
   if (JSON.stringify(c.ports ?? []) !== JSON.stringify(s.ports ?? [])) out.push('published ports');
   if (JSON.stringify(c.resources) !== JSON.stringify(s.resources)) out.push('resources');
+  if (hardeningKey(c) !== hardeningKey(s)) out.push('security');
   if (c.protocol !== s.protocol) out.push('networking');
   const a = { ...c.source, token: undefined } as any;
   const b = { ...s.source, token: undefined } as any;
@@ -574,6 +577,16 @@ export const updateServiceInput = z.object({
   entrypoint: z.array(z.string()).nullable().optional().describe('Override only the image ENTRYPOINT (argv array).'),
   user: z.string().max(100).nullable().optional().describe('Run as this user (uid[:gid] or name), like docker run --user. null = the image\'s.'),
   workdir: z.string().max(500).nullable().optional().describe('Working directory inside the container, like docker run --workdir. null = the image\'s.'),
+  capAdd: z.array(z.string().max(40)).max(41).nullable().optional().describe('Linux capabilities to add (e.g. ["NET_BIND_SERVICE"]), like docker run --cap-add. Ones beyond Docker\'s default set need the owner. null = none. Applies on the next deploy'),
+  capDrop: z.array(z.string().max(40)).max(42).nullable().optional().describe('Linux capabilities to drop; ["ALL"] drops every one (add back what the app needs with capAdd). null = none. Applies on the next deploy'),
+  noNewPrivileges: z.boolean().nullable().optional().describe('no-new-privileges: processes can never gain privileges (setuid binaries, file capabilities). Applies on the next deploy'),
+  readOnlyRootfs: z.boolean().nullable().optional().describe('Read-only root filesystem: the app can only write to volumes and tmpfs mounts (give it tmpfs for /tmp etc.). Not together with config files. Applies on the next deploy'),
+  tmpfs: z
+    .array(z.object({ path: z.string().max(500), sizeMb: z.number().int().min(1).max(16384).nullable().optional(), mode: z.union([z.string().max(6), z.number().int()]).nullable().optional() }))
+    .max(16)
+    .nullable()
+    .optional()
+    .describe('RAM-backed folders, empty on every start (e.g. [{"path": "/tmp", "sizeMb": 64}]); mode in octal like "1777". Not at, inside or around a volume. null = none. Applies on the next deploy'),
   buildCommand: z.string().nullable().optional(),
   buildArgs: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'build arg names are letters, digits and _'), z.string()).nullable().optional().describe('Docker build arguments; values may use ${VAR} from the service variables'),
   buildTarget: z.string().max(64).nullable().optional().describe('Multi-stage build target'),
@@ -795,6 +808,17 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
   if (patch.entrypoint !== undefined) set('entrypoint', patch.entrypoint?.length ? patch.entrypoint : null, 'entrypoint');
   if (patch.user !== undefined) set('user', patch.user?.trim() || null, 'user');
   if (patch.workdir !== undefined) set('workdir', patch.workdir?.trim() || null, 'working directory');
+  if (HARDENING_KEYS.some((k) => patch[k] !== undefined)) {
+    if (isRoute(svc)) throw new HttpError(400, `${svc.name} runs nothing here — no container to harden`);
+    const { value } = normalizeHardening(patch as Record<string, unknown>, { strict: true });
+    // Capabilities beyond Docker's default set widen what the container may do on the machine: the owner decides.
+    if ('capAdd' in value) {
+      const fresh = extraCaps(value.capAdd).filter((c) => !(svc.capAdd ?? []).includes(c));
+      if (fresh.length) requireOwner(actor, `Extra Linux capabilities (${fresh.join(', ')})`);
+    }
+    const labels: Record<string, string> = { capAdd: 'added capabilities', capDrop: 'dropped capabilities', noNewPrivileges: 'no-new-privileges', readOnlyRootfs: 'read-only root filesystem', tmpfs: 'tmpfs' };
+    for (const k of HARDENING_KEYS) if (k in value) set(k, value[k], labels[k]);
+  }
   if (patch.buildCommand !== undefined) set('buildCommand', patch.buildCommand?.trim() || null, 'build command');
   if (patch.buildArgs !== undefined) set('buildArgs', patch.buildArgs && Object.keys(patch.buildArgs).length ? patch.buildArgs : null, 'build arguments');
   if (patch.buildTarget !== undefined) set('buildTarget', patch.buildTarget?.trim() || null, 'build target');
@@ -882,6 +906,7 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
   if (patch.y !== undefined) svc.y = Math.round(patch.y);
   if (!changes.length && !moved) return serializeService(svc);
   if (moved) touched.add('x').add('y');
+  if (touched.has('volumes') || HARDENING_KEYS.some((k) => touched.has(k))) checkHardeningFits(svc);
   // The port checks above waited on the network. Whatever changed on the record meanwhile (a deploy going live, a
   // cluster failover moving the primary, the service falling asleep) must stay: only this update's fields are written.
   const cur = servicesTable.get(svc.id);
@@ -900,6 +925,21 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
   }
   if (changes.includes('replicas') || changes.includes('schedule')) requestReconcile();
   return serializeService(svc);
+}
+
+/** Hardening against the service's mounts and config files (400 with what to change). */
+function checkHardeningFits(svc: Service) {
+  if (svc.readOnlyRootfs && hasServiceFiles(svc.id)) {
+    throw new HttpError(400, `${svc.name} has config files, and Docker can't place them into a read-only root filesystem — remove its config files first (or keep the file in a volume), then turn the read-only root filesystem on`);
+  }
+  const clash = tmpfsClash(svc.tmpfs, svc.volumes);
+  if (clash) throw new HttpError(400, clash);
+  for (const t of svc.tmpfs ?? []) {
+    for (const f of listFileMeta(svc.id)) {
+      const why = mountClash(f.path, [{ mountPath: t.path, tmpfs: true }]);
+      if (why) throw new HttpError(400, `the config file ${f.path} can't stay with tmpfs ${t.path}: ${why}`);
+    }
+  }
 }
 
 function notExternal(svc: Service, what: string) {
@@ -1625,6 +1665,12 @@ export async function duplicateService(actor: Actor, serviceId: string) {
     svc.icon = src.icon;
     servicesTable.put(svc);
   }
+  // Hardening comes along as it is (a copy of what this service already runs with; extra capabilities were the owner's).
+  const h = hardeningOf(src);
+  if (Object.keys(h).length) {
+    for (const k of HARDENING_KEYS) (svc as any)[k] = h[k];
+    servicesTable.put(svc);
+  }
   // A copy of a protected service is protected the same way (same password).
   if (src.access && svc.protocol === src.protocol) {
     svc.access = structuredClone(src.access);
@@ -1647,8 +1693,35 @@ export type ProjectSpec = {
 
 const SPEC_KEYS = [
   'name', 'icon', 'templateId', 'source', 'protocol', 'port', 'replicas', 'strategy', 'healthcheck', 'autoscale',
-  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'cluster', 'x', 'y',
+  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'capAdd', 'capDrop', 'noNewPrivileges', 'readOnlyRootfs', 'tmpfs', 'cluster', 'x', 'y',
 ] as const;
+
+/**
+ * A spec's hardening (servify.json, Compose, environments), checked like a PATCH but lenient: what doesn't fit is left
+ * out and noted in `dropped`. Extra capabilities need the owner (or a trusted copy of what already runs here).
+ */
+function importedHardening(actor: Actor, raw: Record<string, unknown>, volumes: Service['volumes'], name: string, trusted: boolean, dropped: string[]) {
+  const { value, problems } = normalizeHardening(Object.fromEntries(HARDENING_KEYS.map((k) => [k, raw[k] ?? undefined])), { strict: false });
+  for (const p of problems) dropped.push(`${name}: ${p}`);
+  const h = hardeningOf(value);
+  if (h.capAdd?.length && actor.type !== 'user' && !trusted) {
+    const extra = extraCaps(h.capAdd);
+    if (extra.length) {
+      dropped.push(`${name}: extra Linux capabilities ${extra.join(', ')} (owner only)`);
+      h.capAdd = h.capAdd.filter((c) => !extra.includes(c));
+      if (!h.capAdd.length) delete h.capAdd;
+    }
+  }
+  if (h.tmpfs?.length) {
+    h.tmpfs = h.tmpfs.filter((t) => {
+      const why = tmpfsClash([t], volumes);
+      if (why) dropped.push(`${name}: ${why}`);
+      return !why;
+    });
+    if (!h.tmpfs.length) delete h.tmpfs;
+  }
+  return { capAdd: h.capAdd ?? null, capDrop: h.capDrop ?? null, noNewPrivileges: h.noNewPrivileges ?? null, readOnlyRootfs: h.readOnlyRootfs ?? null, tmpfs: h.tmpfs ?? null };
+}
 
 export function exportProject(projectId: string, opts: { secrets?: boolean } = {}): ProjectSpec {
   const p = getProjectOrThrow(projectId);
@@ -1757,6 +1830,7 @@ export async function importProject(actor: Actor, spec: ProjectSpec, opts: { dep
       // A copy starts a fresh cluster: replica 0 initialises as the primary.
       cluster: raw.cluster ? { ...raw.cluster, primary: 0 } : svc.cluster ?? null,
     } satisfies Partial<Service>);
+    if (!isRoute(svc)) Object.assign(svc, importedHardening(actor, raw as Record<string, unknown>, svc.volumes, svc.name, !!opts.trustedPaths, droppedMounts));
     if (svc.protocol === 'tcp' && !svc.publicTcpPort) svc.publicTcpPort = await allocateTcpPort();
     const access = importAccess(svc, (raw as any).access);
     if (access) svc.access = access;

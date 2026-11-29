@@ -18,6 +18,7 @@ import { mountsFor, hasSharedVolume, hostMountsFor } from './volumes.ts';
 import { externalUpstreams } from './external.ts';
 import { LOCAL, nodeOf, isOnline, onlineNodes, dockerFor, dockerForContainer, setContainerNode, forgetContainer, containerNodeOf, forwardPort, pruneForwards, onNodeChange } from './nodes.ts';
 import { placeServiceFiles, hasServiceFiles } from './files.ts';
+import { hardeningHostConfig } from './hardening.ts';
 
 /** Every Servify instance (data dir) gets its own id so instances never touch each other's containers. */
 export const INSTANCE_ID = (() => {
@@ -321,6 +322,8 @@ export async function createReplica(svc: Service, dep: Deployment, index: number
       Memory: dep.config.resources.memoryMb ? dep.config.resources.memoryMb * 1024 * 1024 : undefined,
       LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
       Init: true,
+      // Capabilities, no-new-privileges, read-only root, tmpfs: the deployment's own (a rollback brings its back).
+      ...hardeningHostConfig(dep.config, dep.config.volumes),
     },
     NetworkingConfig: {
       EndpointsConfig: { [network]: { Aliases: replicaAliases(svc, index) } },
@@ -342,7 +345,7 @@ export async function createReplica(svc: Service, dep: Deployment, index: number
   setContainerNode(cid, node);
   try {
     // Config files go in before the start (files.ts); a container left "created" without them must never be started.
-    await placeServiceFiles(d, cid, svc.id, dep.config.volumes);
+    await placeServiceFiles(d, cid, svc.id, dep.config.volumes, dep.config);
   } catch (e) {
     await d.removeContainer(cid, true).catch(() => {});
     throw e;

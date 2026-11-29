@@ -13,6 +13,7 @@ import { minuteOf } from './cron.ts';
 import { mountsFor, hostMountsFor, sharedWriteOwners } from './volumes.ts';
 import { anyPending, dropPending, pruneSchedState, readBeat, reportOutcome, stepSchedule, writeBeat, type CatchUpInfo } from './schedstate.ts';
 import { placeServiceFiles } from './files.ts';
+import { hardeningHostConfig } from './hardening.ts';
 
 const running = new Set<string>();
 const SCHEDULER: Actor = { type: 'system', name: 'scheduler' };
@@ -119,6 +120,7 @@ export async function runJob(svc: Service, trigger: JobRun['trigger'], actor: Ac
         NanoCpus: dep.config.resources.cpus ? Math.round(dep.config.resources.cpus * 1e9) : undefined,
         Memory: dep.config.resources.memoryMb ? dep.config.resources.memoryMb * 1024 * 1024 : undefined,
         Init: true,
+        ...hardeningHostConfig(dep.config, dep.config.volumes),
       },
       NetworkingConfig: { EndpointsConfig: { [network]: {} } },
     };
@@ -132,7 +134,7 @@ export async function runJob(svc: Service, trigger: JobRun['trigger'], actor: Ac
     if (dep.config.user) spec.User = dep.config.user;
     if (dep.config.workdir) spec.WorkingDir = dep.config.workdir;
     cid = await docker.createContainer(`svf-job-${svc.slug}-${run.id.slice(-6)}`, spec);
-    await placeServiceFiles(docker, cid, svc.id, dep.config.volumes); // config files (files.ts), before the start
+    await placeServiceFiles(docker, cid, svc.id, dep.config.volumes, dep.config); // config files (files.ts), before the start
     await docker.startContainer(cid);
     const startedCid = cid;
     let timedOut = false;

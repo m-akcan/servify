@@ -1,5 +1,8 @@
 /** Shared domain types. Imported (type-only) by the web app too. */
 
+/** A tmpfs mount of a service (hardening.ts): RAM-backed, empty on every start. Unset size/mode = Docker's defaults. */
+export type TmpfsMount = { path: string; sizeMb?: number | null; mode?: string | null };
+
 export type SourceImage = { type: 'image'; image: string };
 /** `user`: the name sent with the token (default x-access-token); '' = the token is sent as the user name. */
 export type SourceGit = { type: 'git'; repo: string; branch?: string; rootDir?: string; dockerfile?: string; token?: string; user?: string };
@@ -231,6 +234,13 @@ export interface Service {
   /** Docker-style overrides (e.g. brought in from an existing container): run as this user / in this folder. Unset = the image's. */
   user?: string | null;
   workdir?: string | null;
+  /** Hardening (hardening.ts): Linux capabilities added / dropped ("ALL" in capDrop), no-new-privileges, a read-only
+   * root filesystem and tmpfs mounts. Unset = Docker's defaults. Take effect on the next deploy. */
+  capAdd?: string[] | null;
+  capDrop?: string[] | null;
+  noNewPrivileges?: boolean | null;
+  readOnlyRootfs?: boolean | null;
+  tmpfs?: TmpfsMount[] | null;
   buildCommand: string | null;
   resources: { cpus: number | null; memoryMb: number | null };
   autoDeploy: boolean;
@@ -279,6 +289,12 @@ export interface DeploymentConfig {
   entrypoint?: string[] | null;
   user?: string | null;
   workdir?: string | null;
+  /** Hardening at deploy time (only set fields; a rollback runs with these). */
+  capAdd?: string[] | null;
+  capDrop?: string[] | null;
+  noNewPrivileges?: boolean | null;
+  readOnlyRootfs?: boolean | null;
+  tmpfs?: TmpfsMount[] | null;
   volumes: Volume[];
   /** Ports published straight on the server (today's, like volumes, also for rollbacks). */
   ports?: PublishedPort[];
