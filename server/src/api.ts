@@ -45,7 +45,7 @@ import { HttpError } from './util.ts';
 import { config } from './config.ts';
 import { docker, dockerTarget } from './docker.ts';
 import { autostartStatus, enableAutostart, disableAutostart } from './autostart.ts';
-import { dockerForContainer, listServers, addServer, renameServer, rotateServerToken, upgradeAgent, removeServer } from './nodes.ts';
+import { dockerForContainer, listServers, addServer, renameServer, setAllowedFolders, rotateServerToken, upgradeAgent, removeServer } from './nodes.ts';
 import { readDeploymentLog } from './deployer.ts';
 import type { BackupRecord, ServerEvent } from './types.ts';
 import { Readable } from 'node:stream';
@@ -890,6 +890,11 @@ api.patch('/servers/:id', async (c) => {
   serverOwner(c);
   const { name } = await jsonBody<{ name: string }>(c);
   return c.json(renameServer(actor(c), c.req.param('id'), name ?? ''));
+});
+api.put('/servers/:id/folders', async (c) => {
+  serverOwner(c);
+  const body = await c.req.json().catch(() => ({}));
+  return c.json(setAllowedFolders(actor(c), c.req.param('id'), body?.folders));
 });
 api.post('/servers/:id/token', async (c) => {
   serverOwner(c);

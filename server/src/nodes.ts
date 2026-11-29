@@ -516,7 +516,39 @@ export function publicServer(n: ServerNode | null): PublicServer {
     // Remote figures older than a minute are stale (an old agent, or a dropped connection).
     stats: !n ? localHostStats() : c?.ready && c.stats && Date.now() - c.stats.at < 60_000 ? c.stats : null,
     agentOutdated: !!n && !!n.info?.agentVersion && n.info.agentVersion !== AGENT_VERSION,
+    allowedFolders: n ? (n.allowedFolders ?? []) : config.hostMounts,
   };
+}
+
+/** Folders that may never be allowed as host folders (the root and system folders). */
+const NEVER = ['/etc', '/proc', '/sys', '/dev', '/boot', '/root', '/run', '/var/run', '/var/lib/docker', '/usr', '/bin', '/sbin', '/lib', '/lib64'];
+
+/**
+ * The host folders services on an added server may mount, like SERVIFY_HOST_MOUNTS on this machine. Each one is checked
+ * on that server when a service mounts something under it (it must exist, and symlinks may not lead outside it).
+ */
+export function setAllowedFolders(actor: Actor, nodeId: string, folders: unknown) {
+  const node = nodesTable.get(nodeId);
+  assert(node, 404, nodeId === LOCAL ? "this machine's host folders come from SERVIFY_HOST_MOUNTS (set it where Servify starts, then restart)" : 'server not found');
+  assert(Array.isArray(folders) && folders.length <= 20, 400, 'expected a list of up to 20 absolute folders');
+  const clean: string[] = [];
+  for (const raw of folders as unknown[]) {
+    const p = String(raw ?? '').trim().replace(/\/+$/, '');
+    if (!p) continue;
+    assert(p.startsWith('/') && !p.split('/').includes('..'), 400, `${p}: give an absolute folder without ".."`);
+    assert(p !== '/' && !NEVER.some((d) => p === d || p.startsWith(`${d}/`)) && !/docker\.sock/.test(p), 403, `${p} can't be allowed: the root, system folders and the Docker socket are off limits`);
+    if (!clean.includes(p)) clean.push(p);
+  }
+  node.allowedFolders = clean;
+  nodesTable.put(node);
+  recordActivity(actor, 'server.folders', clean.length ? `Host folders allowed on ${node.name}: ${clean.join(', ')}` : `No host folders allowed on ${node.name} any more`);
+  return publicServer(node);
+}
+
+/** The allowed host folders of a server (SERVIFY_HOST_MOUNTS for this machine). */
+export function allowedFoldersOf(nodeId?: string | null): string[] {
+  const n = nodeId ?? LOCAL;
+  return n === LOCAL ? config.hostMounts : (nodesTable.get(n)?.allowedFolders ?? []);
 }
 
 export function listServers(): PublicServer[] {

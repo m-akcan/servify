@@ -3615,10 +3615,10 @@ networks:
     check('plan: for the server, port kept, volumes taken over, cache first', plan.server?.id === serverId && !plan.blocked && plan.services[0].slug === 'cache' && !!web?.ports.some((p) => p.host === port) && web.mounts.some((m) => m.kind === 'volume' && m.dockerName === `${MPFX}-remote_html`), JSON.stringify(plan.warnings));
     check('plan: says where the volumes are backed up from', plan.backups.from === online.name && plan.steps.some((s) => s.includes(online.name)), JSON.stringify(plan.backups));
     const bind = await api('POST', '/migrate/plan', { containers: [`${MPFX}-bind`], server: serverId, folders: { [`${MPFX}-bind:/data`]: 'keep' } });
-    check('plan: keeping a host folder in place on an added server is refused, with the reason', bind.blocked && bind.warnings.some((w) => w.level === 'block' && /added server/.test(w.message) && !/SERVIFY_HOST_MOUNTS=/.test(w.message)), JSON.stringify(bind.warnings));
+    check('plan: keeping a host folder in place on an added server without allowed folders is refused, with the fix', bind.blocked && bind.warnings.some((w) => w.level === 'block' && /Host folders/.test(w.message) && !/SERVIFY_HOST_MOUNTS=/.test(w.message)), JSON.stringify(bind.warnings));
     const bindDefault = await api('POST', '/migrate/plan', { containers: [`${MPFX}-bind`], server: serverId });
     const bf = bindDefault.folders?.[0];
-    check('plan: on an added server a host folder defaults to "copy into a volume", measured there', bf?.choice === 'copy' && bf.keep.allowed === false && /added server/.test(bf.keep.reason ?? '') && bf.freeBytes > 0 && typeof bf.sizeBytes === 'number', JSON.stringify(bf));
+    check('plan: on an added server a host folder defaults to "copy into a volume", measured there', bf?.choice === 'copy' && bf.keep.allowed === false && /Host folders/.test(bf.keep.reason ?? '') && bf.freeBytes > 0 && typeof bf.sizeBytes === 'number', JSON.stringify(bf));
     const wrongPlace = await api('POST', '/migrate/plan', { group: `compose:${MPFX}-remote` }).catch((e) => e.message);
     check('plan: the same group is not found on this machine', typeof wrongPlace === 'string' && /404/.test(wrongPlace), String(wrongPlace));
 
@@ -3665,7 +3665,7 @@ networks:
     await waitFor(async () => page(port + 3).trim() === 'conf-remote', 30_000, 'nginx with the config on the server');
     const cplan = await api('POST', '/migrate/plan', { containers: [`${MPFX}-rfile`], server: serverId });
     const rf = cplan.folders?.[0];
-    check('plan on the server: the single file defaults to a copy (keep is greyed out there), mode read there', !cplan.blocked && rf?.kind === 'file' && rf.choice === 'copy' && rf.keep.allowed === false && /added server/.test(rf.keep.reason ?? '') && rf.mode === '0640', JSON.stringify({ rf, w: cplan.warnings }));
+    check('plan on the server: the single file defaults to a copy (keep is greyed out there), mode read there', !cplan.blocked && rf?.kind === 'file' && rf.choice === 'copy' && rf.keep.allowed === false && /Host folders/.test(rf.keep.reason ?? '') && rf.mode === '0640', JSON.stringify({ rf, w: cplan.warnings }));
     const crun = await api('POST', '/migrate', { containers: [`${MPFX}-rfile`], server: serverId });
     const cdone = await waitRun(crun.id);
     if (cdone?.projectId) projectsToDelete.push(cdone.projectId);
@@ -3674,6 +3674,48 @@ networks:
     check('the file was copied from the server and the service serves with it there', cdone?.status === 'done' && cdone.fileCopies?.[0]?.status === 'done' && page(port + 3).trim() === 'conf-remote' && cfiles[0]?.mode === '0640' && cfiles[0].readOnly === true, JSON.stringify({ e: cdone?.error, fc: cdone?.fileCopies, cfiles }));
     check('…the file on the server untouched', onNode(`sha256sum ${CONF}`) === confSum);
     await api('POST', `/migrate/runs/${crun.id}/remove-old`).catch(() => {});
+
+    // ── allowed host folders on the server: keep a folder in place there; links out of it and system folders refused
+    const KEEP = `/srv/${MPFX}-keep`;
+    onNode(`sh -c 'mkdir -p ${KEEP}/app && echo keep-remote > ${KEEP}/app/index.html && ln -s /etc ${KEEP}/out'`);
+    const sys = await api('PUT', `/servers/${serverId}/folders`, { folders: ['/etc'] }).catch((e) => e.message);
+    check('allowed folders: a system folder is refused', typeof sys === 'string' && /403/.test(sys), String(sys));
+    const setF = await api('PUT', `/servers/${serverId}/folders`, { folders: [`${KEEP}/`] });
+    check('allowed folders: saved on the server (trailing slash trimmed)', JSON.stringify(setF.allowedFolders) === JSON.stringify([KEEP]), JSON.stringify(setF.allowedFolders));
+    onNode(`docker run -d --name ${MPFX}-kept --restart unless-stopped -p ${port + 4}:80 -v ${KEEP}/app:/usr/share/nginx/html nginx:alpine`);
+    onNode(`docker run -d --name ${MPFX}-escape -v ${KEEP}/out:/data alpine:3.20 sleep 1d`);
+    await waitFor(async () => page(port + 4).trim() === 'keep-remote', 30_000, 'nginx serving the kept folder');
+    const kplan = await api('POST', '/migrate/plan', { containers: [`${MPFX}-kept`], server: serverId });
+    check('plan on the server: a folder under its allowed folders defaults to keep in place', !kplan.blocked && kplan.folders?.[0]?.choice === 'keep' && kplan.folders[0].keep.allowed, JSON.stringify({ f: kplan.folders, w: kplan.warnings }));
+    const eplan = await api('POST', '/migrate/plan', { containers: [`${MPFX}-escape`], server: serverId, folders: { [`${MPFX}-escape:/data`]: 'keep' } });
+    check('plan on the server: a link leading out of the allowed folder can\'t be kept', eplan.blocked && /outside/.test(eplan.folders?.[0]?.keep.reason ?? ''), JSON.stringify(eplan.folders?.[0]));
+    const krun = await api('POST', '/migrate', { containers: [`${MPFX}-kept`], server: serverId });
+    const kdone = await waitRun(krun.id);
+    if (kdone?.projectId) projectsToDelete.push(kdone.projectId);
+    onNode(`sh -c 'echo changed-live > ${KEEP}/app/index.html'`);
+    check('kept in place: the service on the server serves the live folder', kdone?.status === 'done' && !!(await waitFor(async () => page(port + 4).trim() === 'changed-live', 15_000, 'live change')), JSON.stringify(kdone?.error ?? kdone?.steps));
+    await api('POST', `/migrate/runs/${krun.id}/remove-old`).catch(() => {});
+    onNode(`docker rm -f ${MPFX}-escape`);
+
+    // ── a file inside a volume of the same container: copied into that volume
+    const SET = `/srv/${MPFX}-set/settings.yml`;
+    onNode(`sh -c 'mkdir -p /srv/${MPFX}-set && echo "answer: from-host" > ${SET} && chmod 644 ${SET}'`);
+    onNode(`docker volume create ${MPFX}-etc`);
+    onNode(`docker run --rm -v ${MPFX}-etc:/etc/app alpine:3.20 sh -c 'echo old > /etc/app/settings.yml; echo other > /etc/app/other.txt'`);
+    onNode(`docker run -d --name ${MPFX}-invol -v ${MPFX}-etc:/etc/app -v ${SET}:/etc/app/settings.yml alpine:3.20 sleep 1d`);
+    const vplan = await api('POST', '/migrate/plan', { containers: [`${MPFX}-invol`], server: serverId });
+    const vf = vplan.folders?.find((f) => f.kind === 'file');
+    check('plan: a file inside a volume offers "copy into the volume" and defaults to it', !vplan.blocked && vf?.choice === 'volume' && vf.volume?.dockerName === `${MPFX}-etc` && vf.volume.relPath === 'settings.yml' && vf.copy.allowed === false, JSON.stringify({ vf, w: vplan.warnings }));
+    const vrun = await api('POST', '/migrate', { containers: [`${MPFX}-invol`], server: serverId });
+    const vdone = await waitRun(vrun.id);
+    if (vdone?.projectId) projectsToDelete.push(vdone.projectId);
+    const inVol = onNode(`docker run --rm -v ${MPFX}-etc:/v alpine:3.20 sh -c 'cat /v/settings.yml; cat /v/settings.yml.before-servify; cat /v/other.txt'`);
+    check('copied into the volume: the new file in place, the old one kept next to it, the rest untouched', vdone?.status === 'done' && inVol.trim() === 'answer: from-host\nold\nother', JSON.stringify({ e: vdone?.error, inVol }));
+    const vsvc = vdone?.projectId ? (await api('GET', `/projects/${vdone.projectId}`)).services[0] : null;
+    const seen = vsvc ? (await exec(vsvc.id, 'cat /etc/app/settings.yml').catch(() => ({ output: '' }))).output.trim() : '';
+    check('…the service sees it at the same path', seen === 'answer: from-host', seen);
+    await api('POST', `/migrate/runs/${vrun.id}/remove-old`).catch(() => {});
+    await api('PUT', `/servers/${serverId}/folders`, { folders: [] });
 
     // ── port clashes are per server: the same host port on this machine plans without a port block
     sh(`docker run -d --name ${MPFX}-localport -p 127.0.0.1:${port}:80 nginx:alpine`);

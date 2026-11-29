@@ -47,7 +47,7 @@ import { bus, recordActivity, type Actor } from './events.ts';
 import { HttpError, id, sleep, slugify } from './util.ts';
 import { config } from './config.ts';
 import { TCP_PORTS } from './compose.ts';
-import { checkHostPath, adoptVolume, shareVolume, deleteVolume, createVolume, systemPathReason } from './volumes.ts';
+import { checkHostPath, checkRemoteHostPath, adoptVolume, shareVolume, deleteVolume, createVolume, systemPathReason } from './volumes.ts';
 import { iconForImage } from './icons.ts';
 import { ensureSafetyBackup, HELPER_IMAGE } from './backups.ts';
 import { destinationById } from './settings.ts';
@@ -242,6 +242,8 @@ export type PlannedMount =
   | { kind: 'host'; hostPath: string; mountPath: string; readOnly: boolean }
   /** A host folder copied into a new Servify volume `name` (`sharedFrom`: the service whose copy of the same folder this one shares). */
   | { kind: 'copy'; hostPath: string; mountPath: string; readOnly: boolean; name: string; sizeBytes: number | null; files: number | null; sharedFrom: string | null }
+  /** A host file written into a volume the container already uses (it sat inside that volume's mount): no mount of its own. */
+  | { kind: 'intoVolume'; hostPath: string; mountPath: string; dockerName: string; relPath: string; volumePath: string; sizeBytes: number | null; mode: string | null; uid: number | null; gid: number | null }
   /** A host file copied into the service's config files (files.ts). */
   | { kind: 'file'; hostPath: string; mountPath: string; readOnly: boolean; sizeBytes: number | null; mode: string | null; uid: number | null; gid: number | null }
   | { kind: 'dropped'; what: string; mountPath: string };
@@ -275,7 +277,9 @@ export type PlannedService = {
   backup: boolean;
 };
 /** What happens to a bind-mounted host folder: it stays where it is (a host folder in Servify) or is copied into a new volume. */
-export type FolderChoice = 'keep' | 'copy';
+export type FolderChoice = 'keep' | 'copy' | 'volume';
+/** A host file written into a Docker volume of the same container (it sits inside that volume's mount). */
+const VOLUME_FILE_MAX = 64 * 1024 * 1024;
 export type PlannedFolder = {
   /** "<container>:<path in the container>": the key of `folders` in the plan and migrate bodies (files too). */
   key: string;
@@ -294,6 +298,8 @@ export type PlannedFolder = {
   choice: FolderChoice | null;
   keep: { allowed: boolean; reason: string | null };
   copy: { allowed: boolean; reason: string | null };
+  /** Files inside a volume of the same container: write them into that volume instead. */
+  volume?: { allowed: boolean; reason: string | null; dockerName: string | null; relPath: string | null; volumePath: string | null };
   /** For a copy: the new volume's name, or the service whose copy of the same folder it shares. */
   volumeName: string | null;
   sharedFrom: string | null;
@@ -432,6 +438,13 @@ async function withHelper<T>(d: DockerClient, name: string, mounts: unknown[], l
 
 const bindRo = (src: string, target = '/from') => ({ Type: 'bind', Source: src, Target: target, ReadOnly: true });
 
+/** Why something can't stay in place, with what to change so it can (the server's allowed folders). */
+function keepFix(why: string, nodeId: string, folder: string): string {
+  if (!/SERVIFY_HOST_MOUNTS|host folders are off|allowed host folders/.test(why)) return why;
+  if (nodeId === LOCAL) return `${why} (to keep it in place, add ${folder} or a folder above it to SERVIFY_HOST_MOUNTS, e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, folder].join(',')}, and restart Servify)`;
+  return `${why} (to keep it in place, allow ${folder} or a folder above it under Servers → ${nodeName(nodeId)} → Host folders)`;
+}
+
 // ───────────────────────────── host files copied into config files ─────────────────────────────
 
 /** Bind sources (or targets) that are never brought in, with what to do instead. */
@@ -531,7 +544,7 @@ function askedChoice(folders: PlanInput['folders'], keys: string[]): FolderChoic
   for (const k of keys) {
     const v = folders[k];
     if (v === undefined || v === null) continue;
-    if (v !== 'keep' && v !== 'copy') throw new HttpError(400, `folders["${k}"] must be "keep" or "copy"`);
+    if (v !== 'keep' && v !== 'copy' && v !== 'volume') throw new HttpError(400, `folders["${k}"] must be "keep", "copy" or "volume" (a file inside a volume of its container)`);
     return v;
   }
   return null;
@@ -815,16 +828,13 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
           // ── a single file: keep it in place (this machine, under SERVIFY_HOST_MOUNTS) or copy it into a config file
           const file: PlannedFolder = { key: `${cname}:${dest}`, kind: 'file', container: cname, service: slug, hostPath: src, mountPath: dest, readOnly, choice: null, keep: { allowed: false, reason: null }, copy: { allowed: true, reason: null }, volumeName: null, sharedFrom: null, sizeBytes: kind.size, files: null, freeBytes: null, mode: kind.mode === null ? null : (kind.mode & 0o777).toString(8).padStart(4, '0'), uid: kind.uid, gid: kind.gid };
           let hostPath: string | null = null;
-          if (nodeId !== LOCAL) file.keep.reason = `host files on an added server can't stay in place — SERVIFY_HOST_MOUNTS only covers the machine Servify runs on, and Servify can't check files on ${nodeName(nodeId)}`;
-          else {
-            try {
-              hostPath = checkHostPath(src, true);
-              file.keep.allowed = true;
-            } catch (e) {
-              const why = (e as Error).message;
-              const fix = /SERVIFY_HOST_MOUNTS|host folders are off/.test(why) ? ` (to keep it in place, add its folder or one above it to SERVIFY_HOST_MOUNTS, e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, posix.dirname(src)].join(',')}, and restart Servify)` : '';
-              file.keep.reason = `${why}${fix}`;
-            }
+          try {
+            hostPath = checkHostPath(src, nodeId);
+            if (nodeId !== LOCAL) await checkRemoteHostPath(d, hostPath, nodeId);
+            file.keep.allowed = true;
+          } catch (e) {
+            if (unreachable(e)) throw e;
+            file.keep.reason = keepFix((e as Error).message, nodeId, posix.dirname(src));
           }
           const others = ((info.Mounts ?? []) as any[]).filter((o) => o.Destination !== dest).map((o) => ({ mountPath: String(o.Destination), hostPath: o.Type === 'bind' ? String(o.Source) : null }));
           let pathProblem: string | null = null;
@@ -834,15 +844,25 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
             pathProblem = (e as Error).message;
           }
           const clash = mountClash(dest, others);
+          // Inside a Docker volume this container uses (taken over by the move): the file can be written into that volume.
+          const inVol = ((info.Mounts ?? []) as any[]).find((o) => o.Type === 'volume' && o.Name && normPath(String(o.Destination)) !== normPath(dest) && underDir(normPath(dest), normPath(String(o.Destination))));
+          file.volume = inVol
+            ? { allowed: kind.size === null || kind.size <= VOLUME_FILE_MAX, reason: kind.size !== null && kind.size > VOLUME_FILE_MAX ? `${src} is ${fmtBytes(kind.size)} — over ${fmtBytes(VOLUME_FILE_MAX)}` : null, dockerName: String(inVol.Name), relPath: posix.relative(normPath(String(inVol.Destination)), normPath(dest)), volumePath: normPath(String(inVol.Destination)) }
+            : { allowed: false, reason: 'it is not inside a volume of this container', dockerName: null, relPath: null, volumePath: null };
           if (nodeId === LOCAL && underDir(normPath(src), config.dataDir)) file.copy = { allowed: false, reason: `${src} is Servify's own data — that is never copied` };
           else if (pathProblem) file.copy = { allowed: false, reason: pathProblem };
           else if (clash) file.copy = { allowed: false, reason: `a config file there can't work: ${clash}` };
           else if (kind.size !== null && kind.size > FILE_MAX_BYTES) file.copy = { allowed: false, reason: `${src} is ${fmtBytes(kind.size)} — a config file can be at most ${fmtBytes(FILE_MAX_BYTES)}; put it in a volume instead` };
           const asked = askedChoice(input.folders, [file.key, `${svcName}:${dest}`, `${slug}:${dest}`]);
-          file.choice = asked ?? (file.keep.allowed ? 'keep' : file.copy.allowed ? 'copy' : null);
+          file.choice = asked ?? (file.keep.allowed ? 'keep' : file.copy.allowed ? 'copy' : file.volume.allowed ? 'volume' : null);
           folders.push(file);
           const what = `host file ${src} → ${dest}`;
           if (!file.choice) w('block', 'volumes', `${what}: it can't stay in place (${file.keep.reason}) and can't be copied into Servify (${file.copy.reason}).`);
+          else if (file.choice === 'volume' && !file.volume.allowed) w('block', 'volumes', `${what}: it can't be copied into a volume: ${file.volume.reason}.`);
+          else if (file.choice === 'volume') {
+            mounts.push({ kind: 'intoVolume', hostPath: normPath(src), mountPath: dest, dockerName: file.volume.dockerName!, relPath: file.volume.relPath!, volumePath: file.volume.volumePath!, sizeBytes: kind.size, mode: file.mode ?? null, uid: kind.uid, gid: kind.gid });
+            warnings.push({ container: cname, service: slug, level: 'warn', setting: 'files', message: `host file ${src} is copied into the volume at ${file.volume.volumePath} (as ${file.volume.relPath}${file.mode ? `, mode ${file.mode}` : ''}) while the container is stopped, so ${slug} finds it at ${dest} as before. From then on it lives in that volume: change it there (inside the container), not on ${where}. A file of that name already in the volume is kept next to it as ${file.volume.relPath}.before-servify. The original on ${where} is left untouched.` });
+          }
           else if (file.choice === 'keep' && !file.keep.allowed) w('block', 'volumes', `${what}: it can't stay in place: ${file.keep.reason}.${file.copy.allowed ? ' Choose "Copy into Servify" instead.' : ''}`);
           else if (file.choice === 'copy' && !file.copy.allowed) w('block', 'volumes', `${what}: it can't be copied into Servify: ${file.copy.reason}.${file.keep.allowed ? ' Keep it in place instead.' : ''}`);
           else if (file.choice === 'keep') mounts.push({ kind: 'host', hostPath: hostPath!, mountPath: dest, readOnly });
@@ -855,19 +875,14 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
         const folder: PlannedFolder = { key: `${cname}:${dest}`, kind: 'folder', container: cname, service: slug, hostPath: src, mountPath: dest, readOnly, choice: null, keep: { allowed: false, reason: null }, copy: { allowed: true, reason: null }, volumeName: null, sharedFrom: null, sizeBytes: null, files: null, freeBytes: null };
         // ── keep in place: a host folder in Servify (this machine only, under SERVIFY_HOST_MOUNTS)
         let hostPath: string | null = null;
-        if (nodeId !== LOCAL) {
-          // SERVIFY_HOST_MOUNTS lists this machine's folders; on another server Servify can't check that a folder exists
-          // or where its symlinks lead, so it doesn't keep host folders in place there.
-          folder.keep.reason = `host folders on an added server can't stay in place — SERVIFY_HOST_MOUNTS only covers folders of the machine Servify runs on, and Servify can't check folders on ${nodeName(nodeId)}`;
-        } else {
-          try {
-            hostPath = checkHostPath(src, true);
-            folder.keep.allowed = true;
-          } catch (e) {
-            const why = (e as Error).message;
-            const fix = /SERVIFY_HOST_MOUNTS|host folders are off/.test(why) ? ` (to keep it in place, add it or a folder above it to SERVIFY_HOST_MOUNTS, e.g. SERVIFY_HOST_MOUNTS=${[...config.hostMounts, src].join(',')}, and restart Servify)` : '';
-            folder.keep.reason = `${why}${fix}`;
-          }
+        // On an added server: under the folders allowed for it under Servers, checked there (exists, no link outside).
+        try {
+          hostPath = checkHostPath(src, nodeId);
+          if (nodeId !== LOCAL) await checkRemoteHostPath(d, hostPath, nodeId);
+          folder.keep.allowed = true;
+        } catch (e) {
+          if (unreachable(e)) throw e;
+          folder.keep.reason = keepFix((e as Error).message, nodeId, src);
         }
         // ── copy into a new volume: anywhere, but only real folders and never system paths
         const system = systemPathReason(src) ?? (nodeId === LOCAL && underDir(normPath(src), config.dataDir) ? "Servify's own data" : null);
@@ -914,7 +929,7 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
     for (const p of hp) w('warn', 'hardening', `${p} — left out.`);
     const hardening = hardeningOf(hv);
     if (hardening.tmpfs?.length) {
-      const planned = mounts.filter((x) => x.kind !== 'dropped').map((x) => ({ mountPath: x.mountPath, hostPath: x.kind === 'host' ? x.hostPath : null }));
+      const planned = mounts.filter((x) => x.kind !== 'dropped' && x.kind !== 'intoVolume').map((x) => ({ mountPath: x.mountPath, hostPath: x.kind === 'host' ? x.hostPath : null }));
       hardening.tmpfs = hardening.tmpfs.filter((t) => {
         const why = tmpfsClash([t], planned) ?? mounts.filter((x) => x.kind === 'file').map((x) => mountClash(x.mountPath, [{ mountPath: t.path, tmpfs: true }])).find(Boolean) ?? null;
         if (why) w('warn', 'tmpfs', `${why} — the tmpfs at ${t.path} isn't kept.`);
@@ -1030,8 +1045,9 @@ async function buildPlan(input: PlanInput, opts: { exceptMigration?: string } = 
   for (const s of services) {
     const fs = s.mounts.filter((m): m is Extract<PlannedMount, { kind: 'file' }> => m.kind === 'file');
     const total = fs.reduce((n, m) => n + (m.sizeBytes ?? 0), 0);
-    fileCount += fs.length;
-    fileBytes += total;
+    const intoVol = s.mounts.filter((m): m is Extract<PlannedMount, { kind: 'intoVolume' }> => m.kind === 'intoVolume');
+    fileCount += fs.length + intoVol.length;
+    fileBytes += total + intoVol.reduce((n, m) => n + (m.sizeBytes ?? 0), 0);
     if (total > FILES_TOTAL_MAX) warnings.push({ container: s.container, service: s.slug, level: 'block', setting: 'files', message: `the host files copied for ${s.slug} add up to ${fmtBytes(total)} — a service's config files can be at most ${fmtBytes(FILES_TOTAL_MAX)} together. Keep some in place.` });
   }
 
@@ -1566,10 +1582,32 @@ async function copyFolders(rec: MigrationRecord, plan: MigrationPlan, projectId:
 }
 
 /**
+ * Host files written into a volume of their own container (they sat inside that volume's mount, which the move took
+ * over): a helper on the run's server with the file read-only and the volume mounted copies it to the same place, with
+ * its mode and owner. A file already there is kept next to it as <name>.before-servify. The original is untouched.
+ */
+async function copyIntoVolumes(rec: MigrationRecord, plan: MigrationPlan) {
+  const items = plan.services.flatMap((s) => s.mounts.flatMap((m) => (m.kind === 'intoVolume' ? [{ s, m }] : [])));
+  for (const [i, { s, m }] of items.entries()) {
+    setStep(rec, 'copy', 'running', `Writing ${m.hostPath} into the volume at ${m.volumePath}`);
+    const script = 'set -e; f="/vol/$1"; mkdir -p "$(dirname "$f")"; if [ -e "$f" ] && [ ! -e "$f.before-servify" ]; then cp -a "$f" "$f.before-servify"; fi; cp -p /from "$f"; [ -z "$2" ] || chown "$2" "$f"; [ -z "$3" ] || chmod "$3" "$f"; stat -c "%s %a %u:%g" "$f"';
+    const out = await onServer(rec, `writing ${m.hostPath} into ${m.volumePath}`, (d) =>
+      withHelper(d, `svf-migvol-${rec.id.slice(-6)}-${i}`, [bindRo(m.hostPath), { Type: 'volume', Source: m.dockerName, Target: '/vol' }], { [COPY_LABEL]: rec.id }, async (cid) => {
+        const r = await d.execCapture(cid, ['sh', '-c', script, 'write', m.relPath, m.uid !== null && m.gid !== null ? `${m.uid}:${m.gid}` : '', m.mode ?? ''], { timeoutMs: 120_000 });
+        if (r.exitCode !== 0) throw new Error(`could not write ${m.relPath} into the volume: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
+        return r.stdout.trim();
+      }),
+    );
+    logLine(rec, `Wrote ${m.hostPath} into the volume at ${m.volumePath} as ${m.relPath} (${out}) — ${s.slug} finds it at ${m.mountPath}; the original is untouched`);
+  }
+}
+
+/**
  * Every host file chosen for copying: read on the run's server now that nothing runs (helper, file mounted read-only)
  * and stored as a config file of its new service at the same path, with its mode, owner and read-only flag.
  */
 async function copyFiles(rec: MigrationRecord, plan: MigrationPlan) {
+  await copyIntoVolumes(rec, plan);
   const items = plan.services.flatMap((s) => s.mounts.flatMap((m) => (m.kind === 'file' ? [{ s, m }] : [])));
   if (!items.length) return;
   const where = serverLabel(recNode(rec));

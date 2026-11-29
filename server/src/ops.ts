@@ -966,7 +966,7 @@ function checkMounts(actor: Actor, svc: Service, mounts: NonNullable<UpdateServi
       const had = svc.volumes.find((x) => x.hostPath === m.hostPath && x.mountPath === m.mountPath && (x.selinux ?? null) === (m.selinux ?? null) && !!x.readOnly === !!m.readOnly);
       if (!had) requireOwner(actor, 'Host folders');
       if (m.perReplica || m.volumeId || m.borrowed) throw new HttpError(400, 'a host folder is just a path: no volume, per-replica or share options');
-      const hostPath = checkHostPath(m.hostPath, nodeOf(svc) === LOCAL);
+      const hostPath = checkHostPath(m.hostPath, nodeOf(svc));
       return { name: m.name, mountPath: m.mountPath, hostPath, ...(m.selinux ? { selinux: m.selinux } : {}), ...(m.readOnly ? { readOnly: true } : {}) };
     }
     if (m.borrowed) {
@@ -1040,7 +1040,7 @@ function portableMounts(actor: Actor, nodeId: string | null | undefined, mounts:
     if (!m.hostPath) return true;
     try {
       requireOwner(actor, 'Host folders');
-      m.hostPath = checkHostPath(m.hostPath, !nodeId || nodeId === LOCAL);
+      m.hostPath = checkHostPath(m.hostPath, nodeId || LOCAL);
       return true;
     } catch (e) {
       dropped.push(`host folder ${m.hostPath} (${(e as Error).message})`);

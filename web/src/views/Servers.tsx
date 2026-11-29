@@ -31,6 +31,9 @@ export function ServersView() {
   const [how, setHow] = useState<'docker' | 'node'>('docker');
   const [renaming, setRenaming] = useState<PublicServer | null>(null);
   const [newName, setNewName] = useState('');
+  const [foldersOf, setFoldersOf] = useState<PublicServer | null>(null);
+  const [folderText, setFolderText] = useState('');
+  const [savingFolders, setSavingFolders] = useState(false);
   const busyRef = useRef(false);
 
   const load = () =>
@@ -88,6 +91,22 @@ export function ServersView() {
       void load();
     } catch (err) {
       toastError(err);
+    }
+  };
+  const saveFolders = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!foldersOf) return;
+    setSavingFolders(true);
+    try {
+      const folders = folderText.split('\n').map((l) => l.trim()).filter(Boolean);
+      await api.put(`/servers/${foldersOf.id}/folders`, { folders });
+      toast({ title: folders.length ? `Host folders saved for ${foldersOf.name}` : `No host folders allowed on ${foldersOf.name}`, tone: 'ok' });
+      setFoldersOf(null);
+      void load();
+    } catch (err) {
+      toastError(err, 'Could not save the folders');
+    } finally {
+      setSavingFolders(false);
     }
   };
   const remove = async (s: PublicServer) => {
@@ -149,6 +168,11 @@ export function ServersView() {
                   {!s.local && s.status === 'offline' && s.lastSeenAt ? `  ·  last seen ${timeAgo(s.lastSeenAt)}` : ''}
                   {!s.local && s.status === 'online' && s.connectedAt ? `  ·  connected ${timeAgo(s.connectedAt)}` : ''}
                 </div>
+                {s.allowedFolders?.length > 0 && (
+                  <div className="faint mono server-meta" title="Services on this server may mount these host folders">
+                    host folders: {s.allowedFolders.join(', ')}
+                  </div>
+                )}
               </div>
               <div className="server-counts">
                 <span>
@@ -172,6 +196,7 @@ export function ServersView() {
                       e.currentTarget,
                       [
                         { label: 'Rename', icon: 'edit', onSelect: () => (setNewName(s.name), setRenaming(s)) },
+                        { label: 'Host folders…', icon: 'folder', onSelect: () => (setFolderText((s.allowedFolders ?? []).join('\n')), setFoldersOf(s)) },
                         ...(s.agentOutdated && s.status === 'online' ? [{ label: 'Update agent', icon: 'refresh', onSelect: () => void upgrade(s) }] : []),
                         { label: 'New token & join command', icon: 'key', onSelect: () => void rotate(s) },
                         { type: 'sep' },
@@ -233,6 +258,25 @@ export function ServersView() {
             </Button>
             <Button type="submit" variant="primary" disabled={!newName.trim()}>
               Rename
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={!!foldersOf} onClose={() => setFoldersOf(null)} width={520}>
+        <form onSubmit={saveFolders} style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <h2 className="h2">Host folders on {foldersOf?.name}</h2>
+          <p className="muted" style={{ margin: 0, lineHeight: 1.5 }}>
+            Folders on that machine that services there may mount directly (a host mount), and that “Bring in” may keep in place. One absolute folder per line, for example <code className="inline-code">/srv/media</code>. The root, system folders and the Docker socket can’t be allowed.
+          </p>
+          <textarea className="input mono" rows={5} autoFocus value={folderText} onChange={(e) => setFolderText(e.target.value)} placeholder={'/srv/media\n/home/me/projects/app'} spellCheck={false} />
+          <span className="field-hint">Anything a service mounts from here it can read, and write unless the mount is read-only. Allow only what those services need.</span>
+          <div className="row" style={{ justifyContent: 'flex-end' }}>
+            <Button type="button" variant="ghost" onClick={() => setFoldersOf(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={savingFolders}>
+              Save
             </Button>
           </div>
         </form>

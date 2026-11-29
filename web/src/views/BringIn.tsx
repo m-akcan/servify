@@ -32,7 +32,7 @@ type PlannedMount =
   | { kind: 'copy'; hostPath: string; mountPath: string; readOnly: boolean; name: string; sizeBytes: number | null; files: number | null; sharedFrom: string | null }
   | { kind: 'file'; hostPath: string; mountPath: string; readOnly: boolean; sizeBytes: number | null; mode: string | null; uid: number | null; gid: number | null }
   | { kind: 'dropped'; what: string; mountPath: string };
-type FolderChoice = 'keep' | 'copy';
+type FolderChoice = 'keep' | 'copy' | 'volume';
 type Folder = {
   key: string;
   /** A host folder, or a single file (copied into the service's config files instead of a volume). */
@@ -48,6 +48,8 @@ type Folder = {
   choice: FolderChoice | null;
   keep: { allowed: boolean; reason: string | null };
   copy: { allowed: boolean; reason: string | null };
+  /** A file inside a volume of the same container: written into that volume instead. */
+  volume?: { allowed: boolean; reason: string | null; dockerName: string | null; relPath: string | null; volumePath: string | null };
   volumeName: string | null;
   sharedFrom: string | null;
   sizeBytes: number | null;
@@ -198,6 +200,9 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
 
   const all = useMemo(() => (groups ?? []).flatMap((g) => g.containers), [groups]);
   const pickedList = all.filter((c) => picked.has(c.id));
+  // Containers the plan can't bring in (anything marked "block"): the button leaves them out and plans the rest.
+  const blockedNames = [...new Set((plan?.warnings ?? []).filter((w) => w.level === 'block').map((w) => w.container))];
+  const blockedIds = pickedList.filter((c) => blockedNames.includes(c.name)).map((c) => c.id);
   const firstGroup = groups?.find((g) => g.containers.some((c) => picked.has(c.id)));
   const suggested = firstGroup?.kind === 'compose' ? firstGroup.name : (pickedList[0]?.name ?? '');
   const q = query.trim().toLowerCase();
@@ -209,10 +214,10 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
       return next;
     });
 
-  const review = async (choices: Record<string, FolderChoice> = {}) => {
+  const review = async (choices: Record<string, FolderChoice> = {}, only?: Set<string>) => {
     setBusy(true);
     try {
-      const p = await api.post<Plan>('/migrate/plan', { containers: [...picked], ...onServer, ...(target === 'new' ? { name: name.trim() || suggested } : { project: target }), skipBackup: !backup, folders: choices });
+      const p = await api.post<Plan>('/migrate/plan', { containers: [...(only ?? picked)], ...onServer, ...(target === 'new' ? { name: name.trim() || suggested } : { project: target }), skipBackup: !backup, folders: choices });
       setPlan(p);
       setFolders(choices);
       setStage('plan');
@@ -367,6 +372,21 @@ export function BringInModal({ open, onClose, initialRun }: { open: boolean; onC
             <Button variant="ghost" icon="chevronLeft" onClick={() => setStage('list')}>
               Back
             </Button>
+            {plan.blocked && blockedIds.length > 0 && blockedIds.length < picked.size && (
+              <Button
+                variant="ghost"
+                icon="x"
+                loading={busy}
+                onClick={() => {
+                  const next = new Set([...picked].filter((x) => !blockedIds.includes(x)));
+                  setPicked(next);
+                  void review(folders, next);
+                }}
+                title={`Leave out ${blockedNames.join(', ')} and review the rest`}
+              >
+                Leave out {blockedIds.length === 1 ? blockedNames[0] : `${blockedIds.length} blocked containers`}
+              </Button>
+            )}
             <Button variant="primary" icon="download" loading={busy} disabled={plan.blocked} onClick={() => void migrate()} title={plan.blocked ? 'Fix the items marked “can’t bring in” first' : undefined}>
               Bring them in
             </Button>
@@ -614,6 +634,17 @@ function FileChoice({ f, where, busy, onChoose }: { f: Folder; where: string; bu
             <div className="faint">{!f.copy.allowed ? `not possible: ${f.copy.reason}` : `a config file of ${f.service} at ${f.mountPath} (${facts}); the original stays untouched`}</div>
           </div>
         </button>
+        {f.volume?.dockerName && (
+          <button type="button" className={`vol-choice ${f.choice === 'volume' ? 'on' : ''}`} disabled={busy || (!f.volume.allowed && f.choice !== 'volume')} aria-pressed={f.choice === 'volume'} onClick={() => f.choice !== 'volume' && onChoose(f.key, 'volume')}>
+            <Icon name="database" size={13} />
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div>Copy into the volume</div>
+              <div className="faint">
+                {!f.volume.allowed ? `not possible: ${f.volume.reason}` : `written into the volume at ${f.volume.volumePath} (as ${f.volume.relPath}, ${facts}), so ${f.service} finds it where it was; from then on it lives in the volume. The original stays untouched`}
+              </div>
+            </div>
+          </button>
+        )}
       </div>
     </div>
   );

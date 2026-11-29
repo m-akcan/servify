@@ -233,6 +233,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   // Owner only.
   'POST /servers': { level: 'owner', ownerMessage: SERVERS },
   'PATCH /servers/:id': { level: 'owner', ownerMessage: SERVERS },
+  'PUT /servers/:id/folders': { level: 'owner', ownerMessage: SERVERS },
   'POST /servers/:id/token': { level: 'owner', ownerMessage: SERVERS },
   'POST /servers/:id/agent/upgrade': { level: 'owner', ownerMessage: SERVERS },
   'DELETE /servers/:id': { level: 'owner', ownerMessage: SERVERS },

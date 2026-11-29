@@ -9,7 +9,7 @@
 import { volumesTable, services as servicesTable, projects as projectsTable, kv } from './db.ts';
 import type { Service, Volume, VolumeRecord } from './types.ts';
 import type { SafetyOutcome } from './backups.ts';
-import { dockerFor, nodeOf, nodeName, onlineNodes } from './nodes.ts';
+import { dockerFor, nodeOf, nodeName, onlineNodes, allowedFoldersOf, LOCAL } from './nodes.ts';
 import { bus, recordActivity, type Actor } from './events.ts';
 import { HttpError, id, slugify } from './util.ts';
 import { config } from './config.ts';
@@ -44,15 +44,23 @@ export function systemPathReason(raw: string): string | null {
 }
 
 /**
- * Validate a host folder (or a single regular file): absolute, under SERVIFY_HOST_MOUNTS, never system folders, the Docker socket or Servify's
- * own data. On this machine it must exist and its real path (symlinks resolved) must still be allowed.
+ * Validate a host folder (or a single regular file): absolute, under the server's allowed folders (SERVIFY_HOST_MOUNTS on
+ * this machine, the list set under Servers for an added server), never system folders, the Docker socket or Servify's own
+ * data. On this machine it must exist and its real path (symlinks resolved) must still be allowed; on an added server that
+ * is checked there by checkRemoteHostPath. `node`: the server (true = this machine, as before).
  */
-export function checkHostPath(raw: string, local = true): string {
-  if (!config.hostMounts.length) throw new HttpError(403, 'host folders are off — start Servify with SERVIFY_HOST_MOUNTS=/folder/one,/folder/two to allow folders under those paths');
+export function checkHostPath(raw: string, node: string | boolean = LOCAL): string {
+  const nodeId = node === true ? LOCAL : node === false ? null : node;
+  const local = nodeId === LOCAL;
+  const allowed = nodeId ? allowedFoldersOf(nodeId) : config.hostMounts;
+  const listName = local || !nodeId ? 'SERVIFY_HOST_MOUNTS' : `the allowed host folders of ${nodeName(nodeId)}`;
+  if (!allowed.length) {
+    throw new HttpError(403, local || !nodeId ? 'host folders are off — start Servify with SERVIFY_HOST_MOUNTS=/folder/one,/folder/two to allow folders under those paths' : `host folders are off on ${nodeName(nodeId)} — allow the folders its services may use under Servers → ${nodeName(nodeId)} → Host folders`);
+  }
   if (!raw?.trim().startsWith('/') || raw.split('/').includes('..')) throw new HttpError(400, 'a host folder must be an absolute path without ".."');
   const check = (p: string) => {
-    if (p === '/' || DENY.some((d) => under(p, d)) || /docker\.sock/.test(p) || under(p, config.dataDir)) throw new HttpError(403, `${p} can't be mounted (system folders, the Docker socket and Servify's data are off limits)`);
-    if (!config.hostMounts.some((a) => under(p, a))) throw new HttpError(403, `${p} is not under SERVIFY_HOST_MOUNTS (${config.hostMounts.join(', ')})`);
+    if (p === '/' || DENY.some((d) => under(p, d)) || /docker\.sock/.test(p) || (local && under(p, config.dataDir))) throw new HttpError(403, `${p} can't be mounted (system folders, the Docker socket and Servify's data are off limits)`);
+    if (!allowed.some((a) => under(p, a))) throw new HttpError(403, `${p} is not under ${listName} (${allowed.join(', ')})`);
   };
   const p = posix.normalize(raw.trim()).replace(/(.)\/+$/, '$1');
   check(p);
@@ -69,35 +77,64 @@ export function checkHostPath(raw: string, local = true): string {
 }
 
 /**
+ * The same checks on an added server, where Servify can't look itself: a throwaway container with the allowed folder
+ * mounted read-only resolves the path there. It must exist, be a folder or a regular file, and its real path (symlinks
+ * followed) must stay inside the allowed folder. Returns what it is.
+ */
+const remoteChecked = new Map<string, { what: 'dir' | 'file'; at: number }>();
+export async function checkRemoteHostPath(d: DockerClient, p: string, nodeId: string): Promise<'dir' | 'file'> {
+  // A good answer holds for a few minutes (deploys and restarts create containers in bursts); a bad one is asked again.
+  const key = `${nodeId}|${p}|${allowedFoldersOf(nodeId).join(',')}`;
+  const hit = remoteChecked.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.what;
+  const what = await checkRemoteHostPathNow(d, p, nodeId);
+  remoteChecked.set(key, { what, at: Date.now() });
+  return what;
+}
+async function checkRemoteHostPathNow(d: DockerClient, p: string, nodeId: string): Promise<'dir' | 'file'> {
+  const root = allowedFoldersOf(nodeId)
+    .filter((a) => under(p, a))
+    .sort((x, y) => y.length - x.length)[0];
+  if (!root) throw new HttpError(403, `${p} is not under the allowed host folders of ${nodeName(nodeId)}`);
+  const rel = posix.relative(root, p);
+  const image = 'alpine:3.20';
+  if (!(await d.inspectImage(image).catch(() => null))) await d.pullImage(image);
+  let cid: string | null = null;
+  try {
+    try {
+      cid = await d.createContainer(`svf-pathcheck-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, { Image: image, Cmd: ['sleep', '60'], Labels: { 'servify.helper': 'pathcheck' }, HostConfig: { Mounts: [{ Type: 'bind', Source: root, Target: '/r', ReadOnly: true }], NetworkMode: 'none' } });
+      await d.startContainer(cid);
+    } catch (e) {
+      throw new HttpError(400, `${root} doesn't exist on ${nodeName(nodeId)} (${(e as Error).message})`);
+    }
+    const target = rel ? `/r/${rel}` : '/r';
+    const script = 'p="$1"; [ -e "$p" ] || { echo missing; exit 0; }; real=$(realpath "$p"); case "$real" in /r|/r/*) ;; *) echo outside; exit 0;; esac; if [ -d "$real" ]; then echo dir; elif [ -f "$real" ]; then echo file; else echo other; fi';
+    const r = await d.execCapture(cid, ['sh', '-c', script, 'check', target], { timeoutMs: 15_000 });
+    const what = r.stdout.trim();
+    if (what === 'dir' || what === 'file') return what;
+    if (what === 'missing') throw new HttpError(400, `${p} doesn't exist on ${nodeName(nodeId)}`);
+    if (what === 'outside') throw new HttpError(403, `${p} on ${nodeName(nodeId)} is a link that leads outside ${root} — that isn't allowed`);
+    throw new HttpError(403, `${p} on ${nodeName(nodeId)} is neither a folder nor a regular file`);
+  } finally {
+    if (cid) await d.removeContainer(cid, true, true).catch(() => {});
+  }
+}
+
+/**
  * Host folders of a container, re-validated at create time (rollbacks reuse old settings). Plain ones use Docker's
  * `bind` mounts, which fail on a missing source; SELinux-relabelled ones need the legacy `Binds` syntax.
  */
 export async function hostMountsFor(svc: Service, mounts: Volume[], d: DockerClient): Promise<{ mounts: { Type: 'bind'; Source: string; Target: string; ReadOnly: boolean }[]; binds: string[] }> {
   const out = { mounts: [] as { Type: 'bind'; Source: string; Target: string; ReadOnly: boolean }[], binds: [] as string[] };
-  const local = nodeOf(svc) === 'local';
+  const node = nodeOf(svc);
   for (const m of mounts) {
     if (!m.hostPath) continue;
-    const src = checkHostPath(m.hostPath, local);
-    if (m.selinux === 'z' || m.selinux === 'Z') {
-      if (!local) await assertRemotePath(d, src);
-      out.binds.push(`${src}:${m.mountPath}:${m.readOnly ? 'ro,' : ''}${m.selinux}`);
-    } else out.mounts.push({ Type: 'bind', Source: src, Target: m.mountPath, ReadOnly: !!m.readOnly });
+    const src = checkHostPath(m.hostPath, node);
+    if (node !== LOCAL) await checkRemoteHostPath(d, src, node);
+    if (m.selinux === 'z' || m.selinux === 'Z') out.binds.push(`${src}:${m.mountPath}:${m.readOnly ? 'ro,' : ''}${m.selinux}`);
+    else out.mounts.push({ Type: 'bind', Source: src, Target: m.mountPath, ReadOnly: !!m.readOnly });
   }
   return out;
-}
-
-/** On another server we can't stat the folder: a throwaway container with a `bind` mount fails if it's missing. */
-async function assertRemotePath(d: DockerClient, src: string) {
-  const image = 'alpine:3.20';
-  if (!(await d.inspectImage(image))) await d.pullImage(image);
-  let cid: string | null = null;
-  try {
-    cid = await d.createContainer(`svf-pathcheck-${Date.now().toString(36)}`, { Image: image, Cmd: ['true'], HostConfig: { Mounts: [{ Type: 'bind', Source: src, Target: '/check', ReadOnly: true }], NetworkMode: 'none' } });
-  } catch (e) {
-    throw new HttpError(400, `${src} doesn't exist on that server (${(e as Error).message})`);
-  } finally {
-    if (cid) await d.removeContainer(cid, true, true).catch(() => {});
-  }
 }
 
 /** Docker volume name used before volumes were first-class (kept for migrated volumes). */

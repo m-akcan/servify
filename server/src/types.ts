@@ -639,6 +639,8 @@ export interface ServerNode {
   createdAt: number;
   lastSeenAt: number | null;
   info: ServerInfo | null;
+  /** Host folders services on this server may mount (its own SERVIFY_HOST_MOUNTS, set by the owner under Servers). */
+  allowedFolders?: string[];
 }
 
 export interface ServerInfo {
@@ -666,6 +668,8 @@ export interface PublicServer {
   stats?: HostStats | null;
   /** Its agent is older than the one this Servify ships (it can be updated in place). */
   agentOutdated?: boolean;
+  /** Host folders services on it may mount: SERVIFY_HOST_MOUNTS for this machine, the owner's list for added servers. */
+  allowedFolders: string[];
 }
 
 /** Live usage of a machine. */
