@@ -3016,10 +3016,14 @@ networks:
     const appMounts = fp.services[0]?.mounts ?? [];
     check('folders: a copied folder shows its size, entries and the free disk space', !fp.blocked && h?.choice === 'copy' && h.sizeBytes === 200_000 + 14 + 6 + 5 && h.files === 8 && h.freeBytes > 0 && fp.copy?.folders === 2 && fp.copy.freeBytes > 0, JSON.stringify({ h, copy: fp.copy, w: fp.warnings }));
     check('folders: copies keep read-only, the note says the folder stays untouched, a copy step is planned', appMounts.some((m) => m.kind === 'copy' && m.mountPath === '/own' && m.readOnly) && fp.warnings.some((w) => w.setting === 'folders' && /left untouched/.test(w.message)) && fp.steps.some((s) => /^Copy /.test(s)), JSON.stringify(appMounts));
-    sh(`docker create --name ${MPFX}-file -v ${join(src, 'a.txt')}:/a.txt -v /etc/localtime:/etc/localtime:ro --mount type=bind,src=/etc,dst=/hostetc,readonly alpine:3.20 sleep 1`);
+    const bigFile = join(dir, `${MPFX}-big.bin`);
+    writeFileSync(bigFile, randomBytes(1_150_000));
+    sh(`docker create --name ${MPFX}-file -v ${join(src, 'a.txt')}:/a.txt -v ${bigFile}:/big.bin -v /etc/localtime:/etc/localtime:ro --mount type=bind,src=/etc,dst=/hostetc,readonly alpine:3.20 sleep 1`);
     const fileKey = `${MPFX}-file:/a.txt`;
     const bad2 = await api('POST', '/migrate/plan', { containers: [`${MPFX}-file`], folders: { [fileKey]: 'copy', [`${MPFX}-file:/hostetc`]: 'copy' } });
     const fe = bad2.folders?.find((f) => f.key === fileKey);
+    const big = bad2.folders?.find((f) => f.key === `${MPFX}-file:/big.bin`);
+    check('files: a file over 1 MB can\'t be copied, with both sizes', big?.kind === 'file' && big.copy.allowed === false && /1\.1 MB/.test(big.copy.reason ?? '') && /at most 1(\.0)? MB/.test(big.copy.reason ?? ''), JSON.stringify(big));
     check('folders: a single file can be copied (into config files); a system folder and /etc/localtime are refused (TZ suggested)', fe?.kind === 'file' && fe.choice === 'copy' && fe.copy.allowed && bad2.warnings.some((w) => w.level === 'block' && /system path/.test(w.message)) && bad2.warnings.some((w) => w.level === 'block' && /TZ variable/.test(w.message)) && !bad2.warnings.some((w) => w.level === 'block' && /a\.txt/.test(w.message)), JSON.stringify({ fe, w: bad2.warnings }));
     sh(`docker rm -f ${MPFX}-file`);
 
@@ -3263,6 +3267,30 @@ async function filesChecks() {
   const dup = await api('POST', `/services/${job.id}/duplicate`);
   const dupFiles = await api('GET', `/services/${dup.service.id}/files`);
   check('duplicate: the copy has the files', dupFiles.length === 1 && dupFiles[0].path === '/etc/job/settings.ini');
+  const HOSTDIR = process.env.FILES_HOST_DIR;
+  if (HOSTDIR) {
+    // A single file as a host mount (what "keep the file in place" uses): accepted when regular, a pipe refused.
+    const hf = join(HOSTDIR, `${PFX}-keep.conf`);
+    const fifo = join(HOSTDIR, `${PFX}-pipe`);
+    writeFileSync(hf, 'server { listen 80; location / { add_header X-Servify-File kept always; return 200 "kept\\n"; } }\n');
+    spawnSync('mkfifo', [fifo]);
+    try {
+      const keep = (await api('POST', `/projects/${P.id}/services`, { name: 'keep', image: 'nginx:alpine', port: 80, deploy: false })).service;
+      const pipe = await raw('PATCH', `/services/${keep.id}`, { volumes: [{ name: 'p', mountPath: '/p', hostPath: fifo }] });
+      check('host mounts: a pipe is refused', pipe.status === 403 && /pipe/.test(pipe.body?.error ?? ''), `${pipe.status} ${pipe.body?.error}`);
+      await api('PATCH', `/services/${keep.id}`, { volumes: [{ name: 'conf', mountPath: '/etc/nginx/conf.d/default.conf', hostPath: hf, readOnly: true }] });
+      await api('POST', `/services/${keep.id}/deploy`);
+      const kup = await running(P.id, 'keep');
+      const kh = kup?.url ? await hit(new URL(kup.url).host) : { headers: {} };
+      check('host mounts: a single regular file mounted in place serves', kh.headers['x-servify-file'] === 'kept', JSON.stringify(kh).slice(0, 160));
+      const clash = await raw('PUT', `/services/${keep.id}/files`, { path: '/etc/nginx/conf.d/default.conf', content: 'x' });
+      check('config files: refused over a host file mount', clash.status === 400 && /host folder mounted at/.test(clash.body?.error ?? ''), clash.body?.error);
+      await api('DELETE', `/services/${keep.id}`);
+    } finally {
+      rmSync(hf, { force: true });
+      rmSync(fifo, { force: true });
+    }
+  } else console.log('  – skipped the host-file mount (set FILES_HOST_DIR to a folder under SERVIFY_HOST_MOUNTS)');
   const del = await api('DELETE', `/services/${web.id}/files?path=${encodeURIComponent('/opt/app/blob.bin')}`);
   check('delete: the file is gone, a pending change', del.files.length === 2 && (await api('GET', `/services/${web.id}`)).pendingChanges.includes('config files'));
   const acts = await api('GET', '/activity?limit=200');

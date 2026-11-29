@@ -6,7 +6,7 @@ import { Button, Modal, Field, Switch, Segmented, toast, toastError, confirmDial
 import { Icon } from '../components/Icon.tsx';
 
 /** A config file as the API lists it (no content). */
-export type ServiceFile = { path: string; size: number; sha256: string; mode: string; uid: number | null; gid: number | null; readOnly: boolean; text: boolean; updatedAt: number };
+export type ServiceFile = { path: string; size: number; mode: string; uid: number | null; gid: number | null; readOnly: boolean; text: boolean; updatedAt: number };
 type FileContent = ServiceFile & { encoding: 'utf8' | 'base64' | null; content: string | null; masked?: boolean };
 
 const MAX = 1024 * 1024;

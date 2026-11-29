@@ -451,8 +451,8 @@ async function probeBind(d: DockerClient, nodeId: string, src: string): Promise<
       const st = statSync(src);
       const type = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : st.isCharacterDevice() || st.isBlockDevice() ? 'device' : st.isSocket() ? 'socket' : 'other';
       return { type, size: st.size, mode: st.mode & 0o7777, uid: st.uid, gid: st.gid };
-    } catch (e) {
-      return { ...none, type: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : null };
+    } catch {
+      // Not here: Docker's own filesystem may not be this machine's (a Docker VM) — the helper below can tell.
     }
   }
   try {

@@ -37,7 +37,8 @@ export type ServiceFileMeta = {
   serviceId: string;
   path: string;
   size: number;
-  sha256: string;
+  /** A fresh random id on every save (what "changed since placed" compares); never a content hash, which sits unsealed. */
+  rev: string;
   /** Permission bits (0o644 by default). */
   mode: number;
   /** Owner inside the container; null = root (0). */
@@ -50,7 +51,7 @@ export type ServiceFileMeta = {
   updatedAt: number;
 };
 
-export type PublicServiceFile = { path: string; size: number; sha256: string; mode: string; uid: number | null; gid: number | null; readOnly: boolean; text: boolean; updatedAt: number };
+export type PublicServiceFile = { path: string; size: number; mode: string; uid: number | null; gid: number | null; readOnly: boolean; text: boolean; updatedAt: number };
 
 export const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 export const octalMode = (m: number) => m.toString(8).padStart(4, '0');
@@ -125,7 +126,8 @@ function readContent(fileId: string): Buffer {
   return Buffer.from(open(r.content), 'base64');
 }
 
-export const publicFile = (m: ServiceFileMeta): PublicServiceFile => ({ path: m.path, size: m.size, sha256: m.sha256, mode: octalMode(m.mode), uid: m.uid, gid: m.gid, readOnly: m.readOnly, text: m.text, updatedAt: m.updatedAt });
+// No content hash: an unsalted hash of a short secret file would let a read token confirm guesses.
+export const publicFile = (m: ServiceFileMeta): PublicServiceFile => ({ path: m.path, size: m.size, mode: octalMode(m.mode), uid: m.uid, gid: m.gid, readOnly: m.readOnly, text: m.text, updatedAt: m.updatedAt });
 
 /** The service's files without contents. */
 export function listServiceFiles(svc: Service): PublicServiceFile[] {
@@ -134,8 +136,9 @@ export function listServiceFiles(svc: Service): PublicServiceFile[] {
 
 function findOrThrow(svc: Service, path: unknown): ServiceFileMeta {
   const p = typeof path === 'string' ? path.trim() : '';
-  const m = p ? getMeta(svc.id, p) : null;
-  if (!m) throw new HttpError(404, `${svc.name} has no config file ${p || '(no path given)'}`);
+  if (!p) throw new HttpError(400, 'which file? Give its path, e.g. ?path=/etc/app/app.conf');
+  const m = getMeta(svc.id, p);
+  if (!m) throw new HttpError(404, `${svc.name} has no config file ${p}`);
   return m;
 }
 
@@ -193,7 +196,7 @@ export function setServiceFile(actor: Actor, svc: Service, input: SetFileInput, 
   if (clash) throw new HttpError(400, `${path} can't be a config file of ${svc.name}: ${clash}`);
 
   const now = Date.now();
-  const meta: ServiceFileMeta = { id: existing?.id ?? id('file'), serviceId: svc.id, path, size: data.length, sha256: sha(data), mode, uid, gid, readOnly, text: isText(data), createdAt: existing?.createdAt ?? now, updatedAt: now };
+  const meta: ServiceFileMeta = { id: existing?.id ?? id('file'), serviceId: svc.id, path, size: data.length, rev: id('rev'), mode, uid, gid, readOnly, text: isText(data), createdAt: existing?.createdAt ?? now, updatedAt: now };
   db.prepare('INSERT INTO service_files (id, service_id, path, data, content, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET path = excluded.path, data = excluded.data, content = excluded.content').run(
     meta.id,
     svc.id,
@@ -239,7 +242,7 @@ export function copyServiceFiles(fromId: string, toId: string) {
 /** For servify.json: contents only with secrets (like secret variables); without, just what files there are. */
 export function exportFiles(serviceId: string, withContent: boolean) {
   return listFileMeta(serviceId).map((m) => {
-    const out: Record<string, unknown> = { path: m.path, mode: octalMode(m.mode), uid: m.uid, gid: m.gid, readOnly: m.readOnly, size: m.size, sha256: m.sha256 };
+    const out: Record<string, unknown> = { path: m.path, mode: octalMode(m.mode), uid: m.uid, gid: m.gid, readOnly: m.readOnly, size: m.size };
     if (withContent) {
       const data = readContent(m.id);
       out.encoding = m.text ? 'utf8' : 'base64';
@@ -275,7 +278,7 @@ const placedKey = (serviceId: string) => `svcfiles:placed:${serviceId}`;
 
 function digestOf(metas: ServiceFileMeta[]): string {
   if (!metas.length) return '';
-  return sha(Buffer.from(JSON.stringify(metas.map((m) => [m.path, m.sha256, m.mode, m.uid, m.gid, m.readOnly]))));
+  return sha(Buffer.from(JSON.stringify(metas.map((m) => [m.path, m.rev, m.mode, m.uid, m.gid, m.readOnly]))));
 }
 
 /** The files changed since containers last got them (→ "Deploy changes"). */
