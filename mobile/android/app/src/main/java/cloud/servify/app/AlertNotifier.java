@@ -19,13 +19,16 @@ import org.json.JSONObject;
 /**
  * Shows Servify alerts as system notifications, one Android channel per severity so the user can tune each in the
  * system settings: problems (a crash, a failed deploy or backup, the disk filling up) interrupt, recoveries and
- * successes don't, other news is quiet. Tapping opens the app on the alert's service (or project).
+ * successes and other news make a normal notification (sound, no pop-up). Tapping opens the app on the alert's service (or project).
  */
 final class AlertNotifier {
     private static final String TAG = "PushAlerts";
     static final String CH_PROBLEMS = "alerts_problems";
     static final String CH_GOOD = "alerts_good";
-    static final String CH_INFO = "alerts_info";
+    /** "Other alerts" at normal importance. 0.3.0 made it as "alerts_info" at low importance, which Android files under
+     *  Silent; a channel's importance can't be raised by the app once created, so it gets a new id and the old one goes. */
+    static final String CH_INFO = "alerts_other";
+    private static final String CH_INFO_OLD = "alerts_info";
     static final String ACTION_OPEN = "cloud.servify.app.OPEN_ALERT";
     static final String EXTRA_ALERT = "servify.alert";
 
@@ -39,11 +42,12 @@ final class AlertNotifier {
         problems.setDescription("A service crashed, a deploy or backup failed, the disk or memory is running out");
         NotificationChannel good = new NotificationChannel(CH_GOOD, "Recoveries and successes", NotificationManager.IMPORTANCE_DEFAULT);
         good.setDescription("A service is healthy again, a deploy or backup worked");
-        NotificationChannel info = new NotificationChannel(CH_INFO, "Other alerts", NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel info = new NotificationChannel(CH_INFO, "Other alerts", NotificationManager.IMPORTANCE_DEFAULT);
         info.setDescription("Updates, previews and test alerts");
         nm.createNotificationChannel(problems);
         nm.createNotificationChannel(good);
         nm.createNotificationChannel(info);
+        if (nm.getNotificationChannel(CH_INFO_OLD) != null) nm.deleteNotificationChannel(CH_INFO_OLD);
     }
 
     static boolean permitted(Context ctx) {
@@ -97,7 +101,7 @@ final class AlertNotifier {
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setCategory("error".equals(level) ? NotificationCompat.CATEGORY_ERROR : NotificationCompat.CATEGORY_STATUS)
-                .setPriority("error".equals(level) ? NotificationCompat.PRIORITY_HIGH : "success".equals(level) ? NotificationCompat.PRIORITY_DEFAULT : NotificationCompat.PRIORITY_LOW)
+                .setPriority("error".equals(level) ? NotificationCompat.PRIORITY_HIGH : "success".equals(level) ? NotificationCompat.PRIORITY_DEFAULT : NotificationCompat.PRIORITY_DEFAULT)
                 .setColor("error".equals(level) ? 0xFFE5484D : "success".equals(level) ? 0xFF30A46C : 0xFF6E7B3A)
                 .setGroup("servify:" + instance);
         long ts = a.optLong("ts", 0);
