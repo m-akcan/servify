@@ -1484,6 +1484,79 @@ function DestinationModal({ dest, onClose, onSaved }: { dest: Destination; onClo
 
 // ───────────────────────────── git webhooks ─────────────────────────────
 
+type GitHubStatusSettings = { statuses: boolean; token: string; deliveries: { at: number; repo: string; sha: string; context: string; state: string; ok: boolean; error: string | null }[] };
+
+/** Deploy results as GitHub commit statuses (the ✓/✗ on commits and pull requests). */
+function CommitStatuses() {
+  const [g, setG] = useState<GitHubStatusSettings | null>(null);
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get<GitHubStatusSettings>('/settings/github').then(setG).catch(() => {});
+  useEffect(() => {
+    void load();
+    const t = setInterval(load, 10_000);
+    return () => clearInterval(t);
+  }, []);
+  if (!g) return null;
+  const save = async (patch: Partial<{ statuses: boolean; token: string }>) => {
+    setBusy(true);
+    try {
+      setG(await api.put<GitHubStatusSettings>('/settings/github', patch));
+      if (patch.token !== undefined) {
+        setToken('');
+        toast({ title: patch.token ? 'GitHub token saved' : 'GitHub token removed', tone: 'ok' });
+      }
+    } catch (e) {
+      toastError(e, 'Could not save');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card
+      title="Commit statuses"
+      icon={<BrandMark icon="github" size={18} />}
+      desc="Deploys of a GitHub repository put their result on the commit: pending while deploying, then a ✓ when it’s live or an ✗ when it failed, linking to the deployment (with the dashboard URL set in General). Pull requests and branch protection see it too."
+      right={<Switch checked={g.statuses} disabled={busy} onChange={(v) => void save({ statuses: v })} label="Commit statuses" />}
+    >
+      <div className="col" style={{ gap: 12 }}>
+        <Field label="GitHub token" hint={<>Used for repositories whose service has no access token of its own. A fine-grained token needs <b>Commit statuses → Read and write</b> on the repositories; it is stored encrypted and never shown again.</>}>
+          <div className="row" style={{ gap: 6 }}>
+            <input className="input mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder={g.token ? 'saved — paste a new one to replace it' : 'github_pat_…'} />
+            <Button size="sm" variant="primary" disabled={!token.trim() || busy} onClick={() => void save({ token: token.trim() })}>
+              Save
+            </Button>
+            {g.token && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save({ token: '' })}>
+                Remove
+              </Button>
+            )}
+          </div>
+        </Field>
+        {g.deliveries.length > 0 && (
+          <div className="delivery-list">
+            {g.deliveries.slice(0, 8).map((d, i) => (
+              <div className="delivery-row" key={i}>
+                <span className="tls-dot" data-tls={d.ok ? 'issued' : 'failed'} />
+                <span className="mono faint" style={{ width: 72 }}>
+                  {timeAgo(d.at)}
+                </span>
+                <span style={{ width: 70 }}>{d.state}</span>
+                <span className="grow truncate" title={d.error ?? ''}>
+                  {d.error ?? d.context}
+                </span>
+                <span className="mono faint truncate" style={{ maxWidth: 220 }}>
+                  {d.repo}@{d.sha.slice(0, 7)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 function Webhooks({ settings, reload }: { settings: Settings; reload: () => void }) {
   const system = useStore((s) => s.system);
   const [reveal, setReveal] = useState(false);
@@ -1564,6 +1637,7 @@ function Webhooks({ settings, reload }: { settings: Settings; reload: () => void
           </div>
         </div>
       </Card>
+      <CommitStatuses />
       <Card title="Recent deliveries" desc="The last webhooks Servify received, and what it did with them.">
         {deliveries.length === 0 ? (
           <Empty icon="webhook" title="Nothing received yet" body="After you add the webhook, your git host sends a ping — it shows up here." />

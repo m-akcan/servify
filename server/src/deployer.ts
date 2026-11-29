@@ -2,6 +2,7 @@
  * Deploy pipeline: queued → building (pull or build) → deploying (start new replicas, health-check)
  * → active (switch traffic, drain old). Failed deploys never touch the running version.
  */
+import { reportDeployment } from './gitstatus.ts';
 import { syncBeforeDeploy } from './envfile.ts';
 import { createWriteStream, existsSync, readFileSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
@@ -164,6 +165,7 @@ function closeLog(depId: string) {
 function saveDep(dep: Deployment) {
   deploymentsTable.put(dep);
   bus.publish({ type: 'deployment.updated', deployment: dep });
+  reportDeployment(dep);
 }
 
 function setServiceStatus(serviceId: string, status: Service['status'], patch: Partial<Service> = {}) {

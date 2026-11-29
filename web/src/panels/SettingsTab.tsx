@@ -1143,7 +1143,7 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
                 <CommitInput mono value={src.dockerfile ?? ''} placeholder="auto" onCommit={(v) => void patch(id, { dockerfile: v })} />
               </Field>
               <Field label="Access token">
-                <CommitInput mono type="password" value={src.token ?? ''} placeholder="for private repos" onCommit={(v) => void patch(id, { token: v })} />
+                <CommitInput mono type="password" value={src.token ?? ''} placeholder="for private repos and commit statuses" onCommit={(v) => void patch(id, { token: v })} />
               </Field>
             </div>
             <div className="setting-row">

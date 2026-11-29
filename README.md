@@ -373,6 +373,16 @@ A service can have **files** that Servify keeps and puts into each of its contai
 
 API (reads: any token; contents: write tokens and the owner; changes: write): `GET /api/services/:id/files` (path, size, mode, uid, gid, readOnly, text), `GET /api/services/:id/files/content?path=/etc/app/app.conf` (`content` as UTF-8 text, or base64 for binary files with `"encoding": "base64"`; `"masked": true` and no content below write), `GET /api/services/:id/files/download?path=…`, `PUT /api/services/:id/files` (`{"path", "content", "encoding": "utf8"|"base64", "mode": "0644", "uid", "gid", "readOnly", "renameFrom"}`; content may be left out to change only mode, owner or read-only, or to rename), `DELETE /api/services/:id/files?path=…`. MCP: `list_service_files`, `get_service_file`, `set_service_file`, `delete_service_file`.
 
+## Commit statuses (GitHub)
+
+Deploys of a service built from a github.com repository put their result on the commit, the ✓/✗ GitHub shows next to commits, branches and pull requests (and that branch protection can require). The commit is marked *pending* while it deploys, then *success* once it's live, or *failure* when the build or the start fails. Each service has its own status (`servify/<project>/<service>`), linking to its deployments when the dashboard URL is set (Settings → General).
+
+- **Token:** the service's own access token, else the instance's GitHub token (**Settings → Git webhooks → Commit statuses**). A fine-grained token needs *Commit statuses → Read and write* on the repositories. No token, no statuses. The last deliveries (and why one failed) are listed there.
+- Rollbacks and restarts don't report: they bring back a commit that already had its result.
+- Together with auto-deploy (instant with a webhook, otherwise Servify checks the branch every minute) a push builds and deploys on whichever server the service runs on, with the result back on GitHub. No CI job or deploy script is needed.
+
+API (owner only): `GET /api/settings/github`, `PUT /api/settings/github {"statuses": true, "token": "…"}`.
+
 ## Automatic DNS (Cloudflare)
 
 Servify can create the DNS records for the domains it routes, in Cloudflare: services' domains, status pages' domains and the dashboard domain. Turn it on under **Settings → DNS** with an API token (My Profile → API Tokens, with **Zone → Read** and **DNS → Edit**, limited to the zones Servify should manage). The token is checked before it is kept, stored encrypted and never shown again.

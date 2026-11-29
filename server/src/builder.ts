@@ -187,6 +187,9 @@ export async function buildSource(svc: Service, project: Project, dep: Deploymen
     const sha = await run('git', ['-C', repoDir, 'log', '-1', '--format=%H%n%s']);
     [commitSha, commitMessage] = sha.out.trim().split('\n');
     log(`▸ Commit ${commitSha?.slice(0, 7)} — ${commitMessage}`);
+    // Known from here on, even if the build then fails (the deployment shows it, commit statuses report on it).
+    dep.commitSha = commitSha || null;
+    dep.commitMessage = commitMessage || null;
   } else if (src.type === 'local') {
     repoDir = resolve(src.path.replace(/^~(?=$|\/)/, process.env.HOME ?? '~'));
     if (!existsSync(repoDir) || !statSync(repoDir).isDirectory()) throw new Error(`local path not found: ${repoDir}`);

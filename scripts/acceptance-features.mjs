@@ -3605,6 +3605,76 @@ async function dnsChecks() {
   }
 }
 
+/**
+ * Commit statuses (ONLY=gitstatus): a fake GitHub API on 127.0.0.1:GITHUB_FAKE_PORT (default 7958), and github.com
+ * clones redirected to a local repository by git's own insteadOf. Start Servify with
+ * SERVIFY_GITHUB_API=http://127.0.0.1:7958, GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=url.file://$GIT_FAKE_REPOS/.insteadOf,
+ * GIT_CONFIG_VALUE_0=https://github.com/ and pass GIT_FAKE_REPOS here. A git service deploys and its commit gets
+ * pending then success (context servify/<project>/<service>, the instance token); a broken commit gets failure; off
+ * means nothing is sent; the token is never shown again.
+ */
+async function gitStatusChecks() {
+  console.log('\n▸ commit statuses (fake GitHub)');
+  const port = Number(process.env.GITHUB_FAKE_PORT || 7958);
+  const REPOS = process.env.GIT_FAKE_REPOS;
+  if (!REPOS) throw new Error('GIT_FAKE_REPOS is not set');
+  const got = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const m = req.url.match(/^\/repos\/([^/]+)\/([^/]+)\/statuses\/([0-9a-f]{40})$/);
+      if (req.method === 'POST' && m) got.push({ repo: `${m[1]}/${m[2]}`, sha: m[3], auth: req.headers.authorization, ...JSON.parse(body) });
+      res.writeHead(m ? 201 : 404, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  const dir = join(REPOS, 'svf-test', 'app');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const git = (args) => execSync(`git -C ${dir} ${args}`, { stdio: 'pipe' }).toString().trim();
+  writeFileSync(join(dir, 'Dockerfile'), 'FROM nginx:alpine\nCOPY index.html /usr/share/nginx/html/index.html\n');
+  writeFileSync(join(dir, 'index.html'), 'v1\n');
+  git('init -q -b main');
+  git('-c user.email=t@t -c user.name=t add -A');
+  git('-c user.email=t@t -c user.name=t commit -q -m v1');
+  const sha1 = git('rev-parse HEAD');
+  const waitDep = async (sid, before) => waitFor(async () => { const d = (await api('GET', `/services/${sid}/deployments?limit=1`))[0]; return d && d.id !== before && ['active', 'failed'].includes(d.status) ? d : null; }, 240_000, 'deploy');
+  try {
+    const set = await api('PUT', '/settings/github', { token: 'gh-test-token', statuses: true });
+    check('the GitHub token is never shown again', set.token === '••••••••' && set.statuses === true, JSON.stringify(set));
+    const P = await api('POST', '/projects', { name: `gitst-${Date.now().toString(36)}` });
+    projectsToDelete.push(P.id);
+    const made = await api('POST', `/projects/${P.id}/services`, { name: 'site', repo: 'https://github.com/svf-test/app', branch: 'main', port: 80 });
+    const svc = made.service ?? made;
+    const d1 = await waitDep(svc.id, null);
+    await sleep(1500);
+    const forSha1 = got.filter((g) => g.sha === sha1);
+    const ctx = `servify/${P.slug}/${svc.slug}`;
+    check('a git deploy marks its commit pending, then success', d1.status === 'active' && forSha1[0]?.state === 'pending' && forSha1.at(-1)?.state === 'success' && forSha1.every((g) => g.context === ctx && g.repo === 'svf-test/app'), JSON.stringify({ st: d1.status, err: d1.error, got }));
+    check('…with the instance token', forSha1.length > 0 && forSha1.every((g) => g.auth === 'Bearer gh-test-token'), JSON.stringify(forSha1.map((g) => g.auth)));
+    writeFileSync(join(dir, 'Dockerfile'), 'FROM nginx:alpine\nRUN exit 3\n');
+    git('-c user.email=t@t -c user.name=t commit -q -am broken');
+    const sha2 = git('rev-parse HEAD');
+    await api('POST', `/services/${svc.id}/deploy`);
+    const d2 = await waitDep(svc.id, d1.id);
+    await sleep(1500);
+    const forSha2 = got.filter((g) => g.sha === sha2);
+    check('a failing deploy marks its commit failure', d2.status === 'failed' && forSha2.at(-1)?.state === 'failure' && /failed/i.test(forSha2.at(-1)?.description ?? ''), JSON.stringify({ st: d2.status, forSha2 }));
+    await api('PUT', '/settings/github', { statuses: false });
+    const n = got.length;
+    await api('POST', `/services/${svc.id}/deploy`);
+    await waitDep(svc.id, d2.id);
+    await sleep(1500);
+    check('turned off, nothing is sent', got.length === n, JSON.stringify(got.slice(n)));
+  } finally {
+    await api('PUT', '/settings/github', { statuses: true, token: '' }).catch(() => {});
+    server.close();
+    rmSync(join(REPOS, 'svf-test'), { recursive: true, force: true });
+  }
+}
+
 /** Bringing containers in on an ADDED server (ONLY=migrate-remote): see the header. */
 async function migrateRemoteChecks() {
   console.log('\n▸ bringing existing containers in on an added server');
@@ -3889,6 +3959,7 @@ async function main() {
   if (process.env.ONLY === 'files') return filesChecks();
   if (process.env.ONLY === 'hardening') return hardeningChecks();
   if (process.env.ONLY === 'dns') return dnsChecks();
+  if (process.env.ONLY === 'gitstatus') return gitStatusChecks();
   const P = await api('POST', '/projects', { name: `features-${Date.now().toString(36)}` });
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);

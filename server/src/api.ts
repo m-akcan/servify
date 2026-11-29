@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import * as gitstatus from './gitstatus.ts';
 import * as dns from './dns.ts';
 import { checkEnvFile, linkEnvFile, takeEnvFile, unlinkEnvFile } from './envfile.ts';
 import { receiveUpload } from './uploads.ts';
@@ -1325,6 +1326,8 @@ api.post('/settings/registries/:id/test', async (c) => {
   return c.json(await testRegistryLogin(c.req.param('id')));
 });
 // Servify's own backup (selfbackup.ts) and the recovery after a restore: owner only.
+api.get('/settings/github', (c) => c.json(gitstatus.publicGitHub()));
+api.put('/settings/github', async (c) => c.json(gitstatus.updateGitHub(actor(c), (await jsonBody(c)) ?? {})));
 api.get('/settings/dns', (c) => c.json(dns.publicDns()));
 api.put('/settings/dns', async (c) => c.json(await dns.updateDns(actor(c), await jsonBody(c))));
 api.post('/settings/dns/sync', async (c) => {
