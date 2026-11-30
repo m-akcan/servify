@@ -17,5 +17,8 @@
     "mcp": "node server/bin/servify.mjs mcp",
     "token": "node server/bin/servify.mjs token",
     "service": "node server/bin/servify.mjs service"
+  },
+  "devDependencies": {
+    "marked": "^15.0.12"
   }
 }

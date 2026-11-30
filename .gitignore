@@ -6,3 +6,6 @@ dist/
 web/dist/
 .data-server.log
 .claude/
+
+# Built from docs/ by scripts/build-docs.mjs (GitHub Pages builds it too)
+site/docs/
