@@ -129,7 +129,34 @@ if (unknown.length) {
 }
 
 const docker = (...a) => spawnSync('docker', a, { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).sort();
-const snapshot = () => ({ containers: docker('ps', '-aq'), volumes: docker('volume', 'ls', '-q'), networks: docker('network', 'ls', '--format', '{{.Name}}') });
+const snapshot = () => ({
+  containers: docker('ps', '-aq'),
+  volumes: docker('volume', 'ls', '-q', '--filter', 'label!=com.docker.volume.anonymous'),
+  anonymous: docker('volume', 'ls', '-q', '--filter', 'label=com.docker.volume.anonymous'),
+  networks: docker('network', 'ls', '--format', '{{.Name}}'),
+});
+const containerNames = (ids) => docker('ps', '-a', '--format', '{{.ID}} {{.Names}} {{.Status}}').filter((x) => ids.some((id) => x.startsWith(id)));
+
+/**
+ * What appeared since `before`. Containers and named volumes are a failure, named after `who`. Anonymous volumes (an
+ * image's VOLUME that no Servify volume covers) are left by Docker when a container goes: they're counted, removed
+ * (only those that appeared during this run) and reported, but not a failure.
+ */
+const anonymousLeft = [];
+function leftovers(before, who) {
+  const after = snapshot();
+  const left = (k) => after[k].filter((x) => !before[k].includes(x));
+  const c = left('containers');
+  const v = left('volumes');
+  if (c.length) problems.push(`${who}: containers left behind: ${containerNames(c).join('; ')}`);
+  if (v.length) problems.push(`${who}: volumes left behind: ${v.join(', ')}`);
+  const a = left('anonymous');
+  if (a.length) {
+    anonymousLeft.push(`${who}: ${a.length}`);
+    for (const id of a) spawnSync('docker', ['volume', 'rm', id]);
+  }
+  return after;
+}
 
 async function post(path, body, cookie) {
   return fetch(URL_ + '/api' + path, { method: 'POST', headers: { 'content-type': 'application/json', origin: URL_, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
@@ -253,7 +280,10 @@ for (const group of args) {
         if (!token) problems.push(`${group} / ${run.name}: couldn't make a token for ${suite.name}`);
         env.SERVIFY_TOKEN = token ?? '';
       }
+      const beforeSuite = snapshot();
       const r = await runSuite(suite, env);
+      await sleep(2000);
+      leftovers(beforeSuite, `${group} / ${suite.name}`);
       results.push({ group, run: run.name, ...r });
       if (r.code !== 0) problems.push(`${group} / ${suite.name}: exited with ${r.code}`);
       if (r.failed) problems.push(`${group} / ${suite.name}: ${r.failed} check${r.failed === 1 ? '' : 's'} failed`);
@@ -264,25 +294,18 @@ for (const group of args) {
       console.log(`\n──── Servify's log (last lines) for ${run.name}`);
       console.log(serverLog.split('\n').slice(-80).join('\n'));
     }
-    // What the run left behind. Empty project networks are tidied (and named); containers and volumes are a failure.
+    // What stopping Servify left behind; empty project networks are tidied (and named).
     await sleep(2000);
-    const after = snapshot();
-    const left = (k) => after[k].filter((x) => !before[k].includes(x));
-    const nets = left('networks');
+    const after = leftovers(before, `${group} / ${run.name} (whole run)`);
+    const nets = after.networks.filter((x) => !before.networks.includes(x));
     for (const n of nets.filter((x) => x.startsWith('servify_'))) spawnSync('docker', ['network', 'rm', n]);
     if (nets.length) console.log(`  networks left behind (removed if Servify's): ${nets.join(', ')}`);
-    for (const k of ['containers', 'volumes']) {
-      const l = left(k);
-      if (l.length) {
-        const names = k === 'containers' ? docker('ps', '-a', '--format', '{{.ID}} {{.Names}} {{.Status}}').filter((x) => l.some((id) => x.startsWith(id))) : l;
-        problems.push(`${group} / ${run.name}: ${k} left behind: ${names.join('; ')}`);
-      }
-    }
     if (!process.env.KEEP) rmSync(tmp, { recursive: true, force: true });
   }
 }
 
 console.log('\n════ summary');
+if (anonymousLeft.length) console.log(`(anonymous volumes Docker kept after Servify's containers, removed: ${anonymousLeft.join(', ')})`);
 for (const r of results) console.log(`${r.code === 0 && !r.failed && r.passed ? '✔' : '✘'} ${`${r.group} / ${r.name}`.padEnd(34)} ${String(r.passed).padStart(4)} passed ${String(r.failed).padStart(3)} failed  ${r.secs}s`);
 if (problems.length) {
   console.log('\nProblems:');

@@ -15,7 +15,7 @@
  * DOCKER_CONFIG (a scratch folder, never ~/.docker; Servify must run with the same one) enables the registry-login
  * checks: the test writes a login for a local password-protected registry there.
  *
- * Streaming backups (ONLY=backups runs just that section) start their own MinIO container (servify-acc-minio, removed
+ * Streaming backups (ONLY=backups runs just that section) start their own MinIO container (servify-acc-minio, Chainguard's build — SERVIFY_ACC_S3_IMAGE / SERVIFY_ACC_MC_IMAGE to change; removed
  * afterwards). Run Servify — and this script — with SERVIFY_S3_PART_MB=5 so a modest volume goes up in many parts.
  *
  * Scoped API tokens (ONLY=tokens): needs sign-in on (not SERVIFY_AUTH=none) and SERVIFY_COOKIE, plus SERVIFY_DATA_DIR
@@ -112,6 +112,9 @@ import https from 'node:https';
 import tls from 'node:tls';
 import { networkInterfaces } from 'node:os';
 
+/** An S3 server for the backup checks, and its client. MinIO's own images are gone from Docker Hub and quay.io; Chainguard builds both from source (server: entrypoint `minio`, client: entrypoint `mc`, both as uid 65532). */
+const S3_IMAGE = process.env.SERVIFY_ACC_S3_IMAGE || 'cgr.dev/chainguard/minio:latest';
+const MC_IMAGE = process.env.SERVIFY_ACC_MC_IMAGE || 'cgr.dev/chainguard/minio-client:latest';
 const BASE = process.env.SERVIFY_URL ?? 'http://localhost:7700';
 const PROXY = Number(process.env.SERVIFY_PROXY_PORT ?? 8080);
 const HTTPS_PORT = Number(process.env.SERVIFY_HTTPS_PORT ?? 8443);
@@ -269,10 +272,10 @@ async function streamingBackupChecks(P) {
   const pass = randomBytes(20).toString('hex');
   const dockerEnv = { ...process.env, MINIO_ROOT_USER: user, MINIO_ROOT_PASSWORD: pass, MC_HOST_acc: `http://${user}:${pass}@127.0.0.1:9000` };
   execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' });
-  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -p 127.0.0.1::9000 minio/minio:latest server /data`, { env: dockerEnv, stdio: 'ignore' });
+  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD --tmpfs /data:rw,uid=65532,gid=65532 -p 127.0.0.1::9000 ${S3_IMAGE} server /data`, { env: dockerEnv, stdio: 'ignore' });
   cleanups.push(async () => execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' }));
   const minioPort = Number(execSync(`docker port ${MINIO} 9000/tcp`).toString().trim().split(':').pop());
-  const mc = (args) => execSync(`docker exec -e MC_HOST_acc ${MINIO} mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  const mc = (args) => execSync(`docker run --rm --network container:${MINIO} -e MC_HOST_acc ${MC_IMAGE} --config-dir /tmp/mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
   await waitFor(async () => (mc('ready acc'), true), 30_000, 'minio');
   mc('mb -p acc/servify-acc');
   const incomplete = () => mc('ls --incomplete -r acc/servify-acc').trim();
@@ -1305,10 +1308,10 @@ async function diskChecks() {
   const pass = randomBytes(20).toString('hex');
   const dockerEnv = { ...process.env, MINIO_ROOT_USER: user, MINIO_ROOT_PASSWORD: pass, MC_HOST_acc: `http://${user}:${pass}@127.0.0.1:9000` };
   execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' });
-  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -p 127.0.0.1::9000 minio/minio:latest server /data`, { env: dockerEnv, stdio: 'ignore' });
+  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD --tmpfs /data:rw,uid=65532,gid=65532 -p 127.0.0.1::9000 ${S3_IMAGE} server /data`, { env: dockerEnv, stdio: 'ignore' });
   cleanups.push(async () => execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' }));
   const minioPort = Number(execSync(`docker port ${MINIO} 9000/tcp`).toString().trim().split(':').pop());
-  const mc = (args) => execSync(`docker exec -e MC_HOST_acc ${MINIO} mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  const mc = (args) => execSync(`docker run --rm --network container:${MINIO} -e MC_HOST_acc ${MC_IMAGE} --config-dir /tmp/mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
   await waitFor(async () => (mc('ready acc'), true), 30_000, 'minio');
   mc('mb -p acc/servify-acc');
   const s3 = await api('POST', '/settings/backups/destinations', { name: 'acc-disk-minio', type: 's3', endpoint: `http://127.0.0.1:${minioPort}`, region: 'us-east-1', bucket: 'servify-acc', prefix: 'disk', accessKeyId: user, secretAccessKey: pass, forcePathStyle: true });
