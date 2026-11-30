@@ -57,6 +57,8 @@
         <symbol id="i-play" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m10 9 5 3-5 3V9Z"/></g></symbol>
         <symbol id="i-server" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="6.5" rx="2"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2"/><path d="M7.5 7.25h.01M7.5 16.75h.01"/></g></symbol>
         <symbol id="i-power" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 3v8M7.05 6.05a7.5 7.5 0 1 0 9.9 0"/></symbol>
+        <symbol id="i-users" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18.5 14.4a6.5 6.5 0 0 1 3 5.6"/></g></symbol>
+        <symbol id="i-wrench" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></symbol>
         <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></g></symbol>
       </defs>
     </svg>
@@ -91,7 +93,7 @@
         <div class="wrap">
           <div class="hero-copy">
             <span class="pill reveal"><span class="dot"></span>Open source <span class="sep">/</span> MIT <span class="sep">/</span> Local-first</span>
-            <a class="pill pill-new reveal" href="#new"><b>New in 0.5</b><span class="sep pn-long">/</span><span class="pn-long">Uptime, phone alerts, log search</span><svg><use href="#i-arrow" /></svg></a>
+            <a class="pill pill-new reveal" href="#new"><b>New in 0.8</b><span class="sep pn-long">/</span><span class="pn-long">Team members, automatic DNS, tested updates</span><svg><use href="#i-arrow" /></svg></a>
             <h1 class="reveal" style="--d: 60ms">Your own deploy platform.<br /><em>On your own machine.</em></h1>
             <p class="hero-sub reveal" style="--d: 120ms">
               Deploy from GitHub, Docker images or a folder on your disk. Scale any service to as many replicas as you need behind a built-in load
@@ -126,112 +128,104 @@
       <section class="section" id="new">
         <div class="wrap">
           <div class="section-head reveal">
-            <span class="mono-label">New in 0.5</span>
-            <h2>Know when something breaks. <em>Even when you’re not looking.</em></h2>
+            <span class="mono-label">New in 0.8</span>
+            <h2>Bring your team. <em>Let Servify handle the rest.</em></h2>
             <p class="lede">
-              Servify now checks your sites from the outside, notices when a service starts failing, searches every log at once and tells your
-              phone, without Google in the middle.
+              Give people their own sign-in, let Servify keep your DNS records, put up a maintenance page when you need one, and update without
+              worrying: every release is tested end to end before it reaches you.
             </p>
           </div>
 
           <div class="news-grid">
             <article class="card news reveal">
               <div class="news-copy">
-                <div class="prod-ico"><svg><use href="#i-bell" /></svg></div>
-                <h3>Alerts on your phone</h3>
+                <div class="prod-ico"><svg><use href="#i-users" /></svg></div>
+                <h3>Team members</h3>
                 <p>
-                  The Android app shows a notification when a service goes down, a deploy or backup fails, or the disk fills up. With the ntfy app
-                  as your UnifiedPush distributor they arrive within seconds, encrypted for your phone only, so the push server sees nothing but
-                  ciphertext. No Google account. Without ntfy, the phone checks every 15 minutes.
+                  Give people their own name and password instead of yours. A <b>viewer</b> sees projects, logs, metrics and traffic; a
+                  <b>deployer</b> also deploys, restarts and rolls back; an <b>admin</b> also changes settings and variables. Limit anyone to some
+                  projects. Servers, instance settings, tokens and the team stay yours, and removing someone signs them out everywhere at once.
                 </p>
               </div>
-              <div class="news-art art-phone" aria-hidden="true">
-                <div class="phone">
-                  <div class="phone-bar"><span>9:41</span><i></i></div>
-                  <div class="notif">
-                    <img class="notif-ico" src="favicon.svg" alt="" />
-                    <div><b>Servify <span>now</span></b><span>next.example.com is down: connection timed out after 10 s</span></div>
-                  </div>
-                  <div class="notif dim">
-                    <img class="notif-ico" src="favicon.svg" alt="" />
-                    <div><b>Servify <span>2 h</span></b><span>Backup of db failed</span></div>
-                  </div>
-                  <div class="phone-foot"><span class="pill-s ok">instant via ntfy</span><span class="pill-s">encrypted</span></div>
-                </div>
+              <div class="news-art art-team" aria-hidden="true">
+                <div class="member"><span class="av">a</span><span class="who">alex</span><span class="pill-s warn">admin</span><span class="scope">all projects</span></div>
+                <div class="member"><span class="av">s</span><span class="who">sam</span><span class="pill-s ok">deployer</span><span class="scope">shop, api</span></div>
+                <div class="member"><span class="av">k</span><span class="who">kim</span><span class="pill-s">viewer</span><span class="scope">shop</span></div>
+                <div class="art-foot mono"><span>3 members</span><span>servers &amp; settings: owner only</span></div>
               </div>
             </article>
 
             <article class="card news reveal" style="--d: 80ms">
               <div class="news-copy">
-                <div class="prod-ico"><svg><use href="#i-heart" /></svg></div>
-                <h3>Uptime checks and a status page</h3>
+                <div class="prod-ico"><svg><use href="#i-globe" /></svg></div>
+                <h3>Automatic DNS</h3>
                 <p>
-                  Every domain of every web service gets a check, every minute, through its real public address, so DNS, port forwarding and
-                  certificates are tested too. Add your own URLs and TCP ports. Then pick the checks for a public status page, on its own domain or
-                  at a path like <code>/status</code>.
+                  Add a Cloudflare token and Servify creates the record for every domain it routes: services, status pages and the dashboard. On a
+                  home connection the records follow your public IP when it changes, like dynamic DNS. Records you made yourself are never touched,
+                  unless you take them over.
                 </p>
-                <p class="news-next"><span class="pill-s build">0.5.1</span>More than one status page: one per product, each on its own domain or path.</p>
               </div>
-              <div class="news-art art-status" aria-hidden="true">
-                <div class="status-head"><span class="mono">status.example.com</span><span class="pill-s ok">all systems up</span></div>
-                <div class="uptime-row"><span class="u-name">Shop</span><span class="u-pct">99.98%</span><span class="u-bars"></span></div>
-                <div class="uptime-row"><span class="u-name">API</span><span class="u-pct">100%</span><span class="u-bars"></span></div>
-                <div class="uptime-row"><span class="u-name">Blog</span><span class="u-pct">99.2%</span><span class="u-bars"><i style="left: 71%"></i><i class="warn" style="left: 88%"></i></span></div>
-                <div class="status-foot mono"><span>90 days</span><span>today</span></div>
+              <div class="news-art art-dns" aria-hidden="true">
+                <div class="dns-r"><span class="h">shop.example.com</span><span class="t">A</span><span class="pill-s ok">in step</span></div>
+                <div class="dns-r"><span class="h">api.example.com</span><span class="t">A</span><span class="pill-s ok">created</span></div>
+                <div class="dns-r"><span class="h">status.example.com</span><span class="t">A</span><span class="pill-s ok">in step</span></div>
+                <div class="dns-r"><span class="h">mail.example.com</span><span class="t">A</span><span class="pill-s warn">not Servify’s</span></div>
+                <div class="art-foot mono"><span>follows your public IP</span><span>Cloudflare</span></div>
               </div>
             </article>
 
             <article class="card news reveal">
               <div class="news-copy">
-                <div class="prod-ico"><svg><use href="#i-search" /></svg></div>
-                <h3>Search every log at once</h3>
+                <div class="prod-ico"><svg><use href="#i-up" /></svg></div>
+                <h3>Updates you can trust</h3>
                 <p>
-                  Press <kbd>/</kbd> anywhere in the dashboard and search the logs of all your services together, up to 7 days back, in milliseconds.
-                  Filter by project, service, level and time, or watch new matches arrive live. The phone app has the same search, and AI agents get
-                  it as MCP tools.
+                  Before a release is published, about 1,400 checks run against real Docker, and the release is updated from the one before it and
+                  from 0.7.0, with real data, through the real updater. If a new version can’t start, Servify goes back to the old one, database
+                  included. And an older version refuses data it can’t read instead of misreading it.
                 </p>
               </div>
-              <div class="news-art art-logs" aria-hidden="true">
-                <div class="log-search"><svg><use href="#i-search" /></svg><span class="mono">"payment failed"</span><kbd>/</kbd></div>
-                <div class="log-hit"><span class="t">12:04:31</span><span class="s">shop</span><span class="lv err">error</span><span class="m">payment failed: card declined</span></div>
-                <div class="log-hit"><span class="t">12:03:58</span><span class="s">api</span><span class="lv err">error</span><span class="m">payment failed: provider timed out</span></div>
-                <div class="log-hit"><span class="t">11:59:12</span><span class="s">worker</span><span class="lv warn">warn</span><span class="m">retrying job 81 after payment failed</span></div>
-                <div class="log-foot mono"><span>3 matches · all services · 7 days</span><span>4 ms</span></div>
+              <div class="news-art art-release" aria-hidden="true">
+                <div class="alert-line"><span class="pill-s ok">passed</span><span>1,400+ checks across every test group</span></div>
+                <div class="alert-line"><span class="pill-s ok">passed</span><span>updated from the last release and from 0.7.0: data, running containers, a restore</span></div>
+                <div class="alert-line"><span class="pill-s ok">passed</span><span>a broken release is rolled back, with its database</span></div>
+                <div class="alert-line"><span class="pill-s build">signed</span><span>published, and offered to every install</span></div>
               </div>
             </article>
 
             <article class="card news reveal" style="--d: 80ms">
               <div class="news-copy">
-                <div class="prod-ico"><svg><use href="#i-chart" /></svg></div>
-                <h3>Error-spike alerts</h3>
+                <div class="prod-ico"><svg><use href="#i-wrench" /></svg></div>
+                <h3>Maintenance page</h3>
                 <p>
-                  Servify compares each service with its own usual figures and tells you when it suddenly fails many requests (5xx), turns away real
-                  visitors (4xx from people, bots and scanners left out) or gets slow (p95). One alert with the paths behind it, and an all-clear
-                  when it’s over.
+                  Put up a “we’ll be right back” page for a site now, or for a planned window, with your own title and message. Visitors get a
+                  proper 503 that tells search engines to come back later, while addresses you allow still reach the app, so you can check it before
+                  the page comes down.
                 </p>
               </div>
-              <div class="news-art art-spike" aria-hidden="true">
-                <svg class="spike" viewBox="0 0 320 84" preserveAspectRatio="none">
-                  <path class="usual" d="M0 66H320" />
-                  <path class="area" d="M0 72 L40 71 L80 72 L120 70 L150 71 L165 22 L185 16 L205 26 L220 69 L260 71 L320 70 V84 H0 Z" />
-                  <path class="line" d="M0 72 L40 71 L80 72 L120 70 L150 71 L165 22 L185 16 L205 26 L220 69 L260 71 L320 70" />
-                </svg>
-                <div class="spike-legend mono"><span><i class="k-err"></i>5xx share</span><span><i class="k-usual"></i>usual</span></div>
-                <div class="alert-line"><span class="pill-s err">alert</span><span>shop: 38% of requests failed with 5xx in the last 5 minutes, usually 0.2%, top path /api/submit</span></div>
-                <div class="alert-line"><span class="pill-s ok">all clear</span><span>shop is back to normal after 14 minutes</span></div>
+              <div class="news-art art-maint" aria-hidden="true">
+                <div class="maint-page">
+                  <div class="maint-ico"><svg><use href="#i-wrench" /></svg></div>
+                  <b>We’ll be right back</b>
+                  <span>shop is down for maintenance.</span>
+                  <span class="maint-back">Back around Tue 14:00</span>
+                </div>
+                <div class="art-foot mono"><span>503 · Retry-After</span><span>your address still gets through</span></div>
               </div>
             </article>
           </div>
 
           <div class="card news-more reveal">
-            <span class="mono-label">Also new, since 0.4</span>
+            <span class="mono-label">Also new, since 0.5</span>
             <ul class="more-grid">
-              <li><svg><use href="#i-disk" /></svg><div><b>Reclaim space</b><span>See what deleted services left behind (volumes, images, networks) with sizes, and delete it after a check.</span></div></li>
-              <li><svg><use href="#i-swap" /></svg><div><b>Move a service</b><span>To another project, or to another server with its data. If it doesn’t start healthy there, it goes back.</span></div></li>
-              <li><svg><use href="#i-folder" /></svg><div><b>Shared folders, read and write</b><span>Let a job work on an app’s files, like Nextcloud’s background jobs as a Servify cron job.</span></div></li>
-              <li><svg><use href="#i-bell" /></svg><div><b>Notifications that explain</b><span>When a channel can’t deliver, Servify says what went wrong and how to fix it, in plain words.</span></div></li>
-              <li><svg><use href="#i-key" /></svg><div><b>Registry logins</b><span>Pull private images from GHCR and other registries with a login you add in Settings.</span></div></li>
-              <li><svg><use href="#i-gauge" /></svg><div><b>Traffic on your phone</b><span>The Android app’s Traffic screen, and a Requests tab for every service.</span></div></li>
+              <li><svg><use href="#i-file" /></svg><div><b>Env files</b><span>A service’s variables follow a .env file on its server, kept in step or only warned about.</span></div></li>
+              <li><svg><use href="#i-check" /></svg><div><b>Commit statuses</b><span>Deploys from GitHub put pending, ✓ or ✗ on the commit, its branch and pull requests.</span></div></li>
+              <li><svg><use href="#i-disk" /></svg><div><b>Disk use per volume</b><span>30 days of size history for every volume, and an alert when one grows fast.</span></div></li>
+              <li><svg><use href="#i-lock" /></svg><div><b>Servify backs itself up</b><span>Every night, encrypted to a key only you hold. <code>servify recover</code> brings it back on a new machine.</span></div></li>
+              <li><svg><use href="#i-swap" /></svg><div><b>No downtime, even with ports</b><span>Services that publish ports deploy without a gap too: zero failed requests in the tests.</span></div></li>
+              <li><svg><use href="#i-box" /></svg><div><b>Bring in your containers</b><span>Containers started by hand or with Compose move into Servify, with their volumes and folders, on any server.</span></div></li>
+              <li><svg><use href="#i-key" /></svg><div><b>Container hardening</b><span>Drop capabilities, block new privileges and make the root filesystem read-only, per service.</span></div></li>
+              <li><svg><use href="#i-folder" /></svg><div><b>Config files</b><span>Files placed into a service’s containers, edited in the dashboard and stored encrypted.</span></div></li>
+              <li><svg><use href="#i-layers" /></svg><div><b>Documentation</b><span>Every feature explained, plus troubleshooting, at <a href="docs/">/docs</a>.</span></div></li>
             </ul>
           </div>
         </div>
@@ -411,7 +405,7 @@
             <article class="card prod reveal">
               <div class="prod-ico" data-brand="postgres"><svg><use href="#i-disk" /></svg></div>
               <h3>Backups that restore</h3>
-              <p>Scheduled dumps of Postgres, MySQL and MongoDB, archives for every other volume — to disk or any S3 bucket. One-click restore, with a safety backup first.</p>
+              <p>Scheduled dumps of Postgres, MySQL and MongoDB, archives for every other volume — to disk or any S3 bucket. One-click restore, with a safety backup first. And Servify backs itself up, encrypted to a key only you hold.</p>
               <div class="prod-demo"><span class="dot ok"></span><span class="mono">daily 03:00 · keep 7</span><span class="pill-s">s3://backups</span></div>
             </article>
             <article class="card prod reveal" style="--d: 60ms">
@@ -476,6 +470,9 @@
             <div class="cell reveal"><svg class="ci"><use href="#i-up" /></svg><h3>Image updates</h3><p>See when a newer image or version is out and update in one click, or automatically. Moving a database to a new version takes a backup first.</p></div>
             <div class="cell reveal" style="--d: 60ms"><svg class="ci"><use href="#i-moon" /></svg><h3>App sleeping</h3><p>Idle web apps stop after a while and wake on the next request, in about a second. Open connections keep them awake.</p></div>
             <div class="cell reveal" style="--d: 120ms"><svg class="ci"><use href="#i-power" /></svg><h3>Starts with your machine</h3><p>Turn on “Start at login” and Servify runs in the background, comes back after a crash and picks up every service where it left off.</p></div>
+            <div class="cell reveal"><svg class="ci"><use href="#i-bell" /></svg><h3>Alerts on your phone</h3><p>The Android app tells you when a service goes down or a deploy fails, within seconds through ntfy, encrypted for your phone only. No Google account.</p></div>
+            <div class="cell reveal" style="--d: 60ms"><svg class="ci"><use href="#i-heart" /></svg><h3>Uptime checks and status pages</h3><p>Every domain checked every minute through its real public address, plus your own URLs and ports. Public status pages on their own domain or a path.</p></div>
+            <div class="cell reveal" style="--d: 120ms"><svg class="ci"><use href="#i-search" /></svg><h3>Search every log at once</h3><p>Press <kbd>/</kbd> and search the logs of all services together, 7 days back, or watch matches arrive live. Error spikes alert you on their own.</p></div>
           </div>
         </div>
       </section>
@@ -501,7 +498,7 @@
             </div>
             <div class="card reveal" style="--d: 80ms">
               <h3>Locked down by default</h3>
-              <p>An owner password protects the dashboard, API tokens are stored hashed, and requests from other sites are rejected.</p>
+              <p>An owner password or a passkey protects the dashboard, team members and API tokens get only the access you give them, and requests from other sites are rejected. Updates install only when they’re signed with the release key.</p>
             </div>
             <div class="card reveal" style="--d: 160ms">
               <h3>Open source, MIT licensed</h3>
@@ -620,6 +617,14 @@
                 Yes. <b>Servers → Add server</b> gives you one command for the other machine; it only needs Docker, and it connects out to Servify, so it needs no open ports.
                 Services on different servers still reach each other by name. That traffic goes through your main Servify machine, so keep an app and its database on the same server.
               </div>
+            </details>
+            <details class="reveal">
+              <summary>Can more than one person use it?<span class="plus"></span></summary>
+              <div class="ans">Yes. Under Settings → Team you add people with their own name and password, as a viewer, a deployer or an admin, optionally limited to some projects. They never act as the owner: servers, instance settings, tokens and the team itself stay yours.</div>
+            </details>
+            <details class="reveal">
+              <summary>How safe are updates?<span class="plus"></span></summary>
+              <div class="ans">Every release runs about 1,400 checks against real Docker before it’s published, including updating from the previous release and from 0.7.0 with real data. Updates are signed, and if a new version can’t start, Servify goes back to the previous one, database included. Updating from 0.7.0 or later straight to the newest is tested.</div>
             </details>
             <details class="reveal">
               <summary>Is the canvas built on a diagram library?<span class="plus"></span></summary>

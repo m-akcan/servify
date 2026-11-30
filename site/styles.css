@@ -2265,6 +2265,114 @@ footer {
   overflow-wrap: anywhere;
 }
 
+/* team, dns, release, maintenance */
+.art-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 11px;
+}
+.art-team .member {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  align-items: center;
+  padding: 7px 0;
+}
+.art-team .member + .member {
+  border-top: 1px solid var(--line);
+}
+.art-team .av {
+  grid-row: span 2;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bg-3);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.art-team .who {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+}
+.art-team .pill-s {
+  grid-row: span 2;
+}
+.art-team .scope {
+  color: var(--text-3);
+  font-size: 11px;
+}
+.art-dns .dns-r {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.art-dns .dns-r + .dns-r {
+  border-top: 1px solid var(--line);
+}
+.art-dns .h {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.art-dns .t {
+  color: var(--text-3);
+}
+.art-release .alert-line:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.maint-page {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+}
+.maint-page b {
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+.maint-page span {
+  color: var(--text-2);
+}
+.maint-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 6px;
+  background: var(--signal-soft);
+  color: var(--signal);
+}
+.maint-ico svg {
+  width: 16px;
+  height: 16px;
+}
+.maint-page .maint-back {
+  margin-top: 6px;
+  color: var(--text);
+  font-size: 12px;
+}
+
 /* also new */
 .news-more {
   margin-top: 16px;
