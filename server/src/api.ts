@@ -1395,6 +1395,7 @@ api.get('/settings/github', (c) => c.json(gitstatus.publicGitHub()));
 api.put('/settings/github', async (c) => c.json(gitstatus.updateGitHub(actor(c), (await jsonBody(c)) ?? {})));
 api.get('/settings/dns', (c) => c.json(dns.publicDns()));
 api.put('/settings/dns', async (c) => c.json(await dns.updateDns(actor(c), await jsonBody(c))));
+api.post('/settings/dns/take-over', async (c) => c.json(await dns.takeOverDns(actor(c), ((await jsonBody(c)) as { hosts?: unknown } | null)?.hosts)));
 api.post('/settings/dns/sync', async (c) => {
   await dns.syncDns();
   return c.json(dns.publicDns());

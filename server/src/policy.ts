@@ -278,6 +278,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /settings/dns': { level: 'owner', ownerMessage: SETTINGS },
   'PUT /settings/dns': { level: 'owner', ownerMessage: SETTINGS },
   'POST /settings/dns/sync': { level: 'owner', ownerMessage: SETTINGS },
+  'POST /settings/dns/take-over': { level: 'owner', ownerMessage: SETTINGS },
   'GET /settings/self-backup': { level: 'owner', ownerMessage: SETTINGS },
   'PUT /settings/self-backup': { level: 'owner', ownerMessage: SETTINGS },
   'POST /settings/self-backup/key': { level: 'owner', ownerMessage: SETTINGS },

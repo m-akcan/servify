@@ -9,7 +9,10 @@
  *   - Servify's own records follow the target (a new IP, a switch to CNAME) and go once no service uses the name;
  *   - a record someone else made is never changed or deleted: if it already points here it counts as fine, otherwise
  *     the name shows a conflict with what it points at;
- *   - a name in no zone the token can see is simply not managed.
+ *   - a name in no zone the token can see is simply not managed;
+ *   - "Take over" makes records someone else made that already point here Servify's own (their comment gets the mark,
+ *     the record itself is unchanged), so they follow the target from then on. A taken-over record keeps its own
+ *     proxy setting (Servify never flips it), and goes like Servify's other records once nothing routes the name.
  * Runs: when the set of names changes (looked at every 20 s), every 10 minutes (to follow the IP and retry), and on
  * "Sync now".
  */
@@ -28,6 +31,9 @@ const API = (process.env.SERVIFY_CLOUDFLARE_API || 'https://api.cloudflare.com/c
 const IP_URL = process.env.SERVIFY_PUBLIC_IP_URL || 'https://1.1.1.1/cdn-cgi/trace';
 const MASK = '••••••••';
 const MARK = `servify:${INSTANCE_ID}`;
+/** Servify's own record: the mark alone (made by Servify) or the mark and more (taken over, the old comment kept). */
+const isMine = (c: string | null | undefined) => c === MARK || !!c?.startsWith(`${MARK} `);
+const takenOver = (c: string | null | undefined) => isMine(c) && c !== MARK;
 
 export const dnsSchema = z.object({
   enabled: z.boolean(),
@@ -182,13 +188,24 @@ export function desiredHosts(): string[] {
 
 const zoneFor = (zones: Zone[], host: string) => zones.filter((z) => host === z.name || host.endsWith(`.${z.name}`)).sort((a, b) => b.name.length - a.name.length)[0] ?? null;
 
-let running: Promise<Status> | null = null;
+let syncing: Promise<Status> | null = null;
+let taking: Promise<unknown> | null = null;
+
+/** Where the records point: type and content (and the IP, when it's one). */
+async function targetOf(s: DnsSettings): Promise<{ type: 'A' | 'AAAA' | 'CNAME'; content: string; ip: string | null }> {
+  if (s.target.type === 'cname') return { type: 'CNAME', content: s.target.value, ip: null };
+  const ip = s.target.type === 'ip' ? s.target.value : await detectIp();
+  return { type: ip.includes(':') ? 'AAAA' : 'A', content: ip, ip };
+}
 
 /** Bring the zones in step with the routed names. One run at a time; a second call waits for the running one. */
 export function syncDns(): Promise<Status> {
-  if (running) return running;
-  running = runSync().finally(() => (running = null));
-  return running;
+  if (syncing) return syncing;
+  syncing = (async () => {
+    while (taking) await taking.catch(() => {});
+    return runSync();
+  })().finally(() => (syncing = null));
+  return syncing;
 }
 
 async function runSync(): Promise<Status> {
@@ -202,18 +219,9 @@ async function runSync(): Promise<Status> {
   }
   const token = s.token;
   try {
-    let type: 'A' | 'AAAA' | 'CNAME';
-    let content: string;
-    if (s.target.type === 'cname') {
-      type = 'CNAME';
-      content = s.target.value;
-    } else {
-      const ip = s.target.type === 'ip' ? s.target.value : await detectIp();
-      if (s.target.type === 'auto' && st.ip && st.ip !== ip) recordActivity(SYSTEM, 'dns.ip', 'The public IP changed: Servify\'s DNS records follow it', null, null);
-      st.ip = s.target.type === 'auto' ? ip : null;
-      type = ip.includes(':') ? 'AAAA' : 'A';
-      content = ip;
-    }
+    const { type, content, ip } = await targetOf(s);
+    if (s.target.type === 'auto' && st.ip && st.ip !== ip) recordActivity(SYSTEM, 'dns.ip', 'The public IP changed: Servify\'s DNS records follow it', null, null);
+    st.ip = s.target.type === 'auto' ? ip : null;
     st.target = content;
     const zones = await listZones(token);
     st.zones = zones.map((z) => z.name);
@@ -233,8 +241,8 @@ async function runSync(): Promise<Status> {
       }
       try {
         const recs = (await recsOf(zone)).filter((r) => r.name === host);
-        const mine = recs.filter((r) => r.comment === MARK);
-        const others = recs.filter((r) => r.comment !== MARK);
+        const mine = recs.filter((r) => isMine(r.comment));
+        const others = recs.filter((r) => !isMine(r.comment));
         if (others.length) {
           const fine = others.some((r) => r.type === type && r.content.toLowerCase() === content.toLowerCase());
           // Ours next to someone else's would clash: ours go.
@@ -250,8 +258,9 @@ async function runSync(): Promise<Status> {
           await cf(token, 'POST', `/zones/${zone.id}/dns_records`, { type, name: host, content, ttl: 1, proxied: s.proxied, comment: MARK });
           names[host] = { host, state: 'created', zone: zone.name, type, message: null, at: now };
           recordActivity(SYSTEM, 'dns.created', `DNS record for ${host} created (${type})`, null, null);
-        } else if (keep.content.toLowerCase() !== content.toLowerCase() || !!keep.proxied !== s.proxied) {
-          await cf(token, 'PATCH', `/zones/${zone.id}/dns_records/${keep.id}`, { content, proxied: s.proxied });
+        } else if (keep.content.toLowerCase() !== content.toLowerCase() || (!takenOver(keep.comment) && !!keep.proxied !== s.proxied)) {
+          // A taken-over record keeps the proxy setting it had (or was given in Cloudflare since).
+          await cf(token, 'PATCH', `/zones/${zone.id}/dns_records/${keep.id}`, takenOver(keep.comment) ? { content } : { content, proxied: s.proxied });
           names[host] = { host, state: 'updated', zone: zone.name, type, message: null, at: now };
         } else {
           const was = st.names[host];
@@ -267,7 +276,7 @@ async function runSync(): Promise<Status> {
     for (const zone of zones) {
       const recs = await recsOf(zone);
       for (const r of recs) {
-        if (r.comment !== MARK || wanted.has(r.name)) continue;
+        if (!isMine(r.comment) || wanted.has(r.name)) continue;
         await cf(token, 'DELETE', `/zones/${zone.id}/dns_records/${r.id}`);
         removed.push(r.name);
         recordActivity(SYSTEM, 'dns.deleted', `DNS record for ${r.name} deleted (nothing routes it any more)`, null, null);
@@ -288,6 +297,79 @@ async function runSync(): Promise<Status> {
   saveStatus(st);
   bus.publish({ type: 'settings.updated' });
   return st;
+}
+
+export type TakeOverResult = { taken: string[]; skipped: { host: string; why: string }[] };
+
+/**
+ * Take over records made outside Servify that already point here ("matches"): their comment gets Servify's mark
+ * (the old comment kept after it), nothing else about them changes. Only a name with exactly one A/AAAA/CNAME record,
+ * pointing at the current target, is taken over — anything else is skipped with the reason. `hosts` limits it to
+ * some names (default: every routed name).
+ */
+export async function takeOverDns(actor: Actor, hosts?: unknown): Promise<TakeOverResult & ReturnType<typeof publicDns>> {
+  const s = dnsSettings();
+  if (!s.enabled || !s.token) throw new HttpError(400, 'turn automatic DNS on first');
+  if (hosts !== undefined && (!Array.isArray(hosts) || hosts.some((h) => typeof h !== 'string'))) throw new HttpError(400, 'hosts must be a list of host names');
+  const token = s.token;
+  while (syncing || taking) await (syncing ?? taking)!.catch(() => {});
+  const work = (async (): Promise<TakeOverResult> => {
+    const { type, content } = await targetOf(s);
+    const zones = await listZones(token);
+    const routed = desiredHosts();
+    const pick = hosts ? (hosts as string[]).map((h) => h.trim().toLowerCase()) : routed;
+    const out: TakeOverResult = { taken: [], skipped: [] };
+    const recsByZone = new Map<string, Rec[]>();
+    for (const host of pick) {
+      if (!routed.includes(host)) {
+        if (hosts) out.skipped.push({ host, why: 'Servify doesn\'t route this name' });
+        continue;
+      }
+      const zone = zoneFor(zones, host);
+      if (!zone) {
+        if (hosts) out.skipped.push({ host, why: 'in no zone this token can see' });
+        continue;
+      }
+      if (!recsByZone.has(zone.id)) recsByZone.set(zone.id, await listRecords(token, zone));
+      const recs = recsByZone.get(zone.id)!.filter((r) => r.name === host);
+      if (recs.some((r) => isMine(r.comment))) {
+        if (hosts) out.skipped.push({ host, why: 'already Servify\'s' });
+        continue;
+      }
+      if (!recs.length) {
+        if (hosts) out.skipped.push({ host, why: 'no record yet (Servify creates it)' });
+        continue;
+      }
+      if (recs.length > 1) {
+        out.skipped.push({ host, why: `${recs.length} records (${recs.map((r) => r.type).join(', ')}) — keep one in Cloudflare, then take it over` });
+        continue;
+      }
+      const r = recs[0];
+      if (r.type !== type || r.content.toLowerCase() !== content.toLowerCase()) {
+        out.skipped.push({ host, why: `points elsewhere (${r.type} ${r.content}) — Servify only takes over records that already point here` });
+        continue;
+      }
+      const old = (r.comment ?? '').trim();
+      const comment = (old ? `${MARK} (taken over; was: ${old})` : `${MARK} (taken over)`).slice(0, 100);
+      try {
+        await cf(token, 'PATCH', `/zones/${zone.id}/dns_records/${r.id}`, { comment });
+        out.taken.push(host);
+      } catch (e) {
+        out.skipped.push({ host, why: (e as Error).message });
+      }
+    }
+    return out;
+  })();
+  taking = work;
+  let result: TakeOverResult;
+  try {
+    result = await work;
+  } finally {
+    taking = null;
+  }
+  if (result.taken.length) recordActivity(actor, 'dns.takeover', `Servify took over the DNS records of ${result.taken.length} name${result.taken.length === 1 ? '' : 's'}: ${result.taken.join(', ')}`, null, null);
+  await syncDns().catch(() => {});
+  return { ...result, ...publicDns() };
 }
 
 let lastKey = '';

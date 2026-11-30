@@ -3529,7 +3529,8 @@ networks:
  * SERVIFY_DNS_CHECK_MS=1000. A bad token is refused; records are created for a service's domains (marked as
  * Servify's), a record made outside Servify that points elsewhere is a conflict and left alone, one that points here
  * counts as fine, a name in no zone isn't managed; the records follow a new public IP; a removed domain's record goes
- * (never someone else's); a CNAME target; the token is never shown again.
+ * (never someone else's); a CNAME target; the token is never shown again; "take over" makes a record that points here
+ * Servify's (old comment and proxy kept), leaves one that points elsewhere alone, and the taken-over one follows the IP.
  */
 async function dnsChecks() {
   console.log('\n▸ automatic DNS (fake Cloudflare)');
@@ -3538,7 +3539,7 @@ async function dnsChecks() {
   let ip = '203.0.113.7';
   let nextId = 1;
   const zones = [{ id: 'z1', name: 'example.com' }, { id: 'z2', name: 'example.org' }];
-  const recs = { z1: [{ id: 'r-taken', type: 'A', name: 'taken.example.com', content: '198.51.100.9', proxied: false, comment: null }, { id: 'r-same', type: 'A', name: 'same.example.com', content: '203.0.113.7', proxied: false, comment: 'mine, not servify' }, { id: 'r-mx', type: 'MX', name: 'example.com', content: 'mail.example.com', comment: null }], z2: [] };
+  const recs = { z1: [{ id: 'r-taken', type: 'A', name: 'taken.example.com', content: '198.51.100.9', proxied: false, comment: null }, { id: 'r-same', type: 'A', name: 'same.example.com', content: '203.0.113.7', proxied: true, comment: 'mine, not servify' }, { id: 'r-mx', type: 'MX', name: 'example.com', content: 'mail.example.com', comment: null }], z2: [] };
   const ok = (res, result, extra = {}) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ success: true, errors: [], result, ...extra })); };
   const fail = (res, code, msg) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ success: false, errors: [{ code: 1000, message: msg }] })); };
   const server = http.createServer((req, res) => {
@@ -3580,11 +3581,14 @@ async function dnsChecks() {
     check('a record made outside Servify that points elsewhere is a conflict, and left alone', names['taken.example.com']?.state === 'conflict' && find('taken.example.com')[0]?.content === '198.51.100.9' && find('taken.example.com').length === 1, JSON.stringify(names['taken.example.com']));
     check('one that already points here counts as fine (not touched)', names['same.example.com']?.state === 'matches' && find('same.example.com').length === 1 && find('same.example.com')[0].comment === 'mine, not servify', JSON.stringify(names['same.example.com']));
     check('a name in no zone is not managed', names['app.nozone.net']?.state === 'outside', JSON.stringify(names['app.nozone.net']));
+    const tk = await api('POST', '/settings/dns/take-over', {});
+    const same = find('same.example.com')[0];
+    check('take over: a record that points here becomes Servify\'s (old comment kept, proxy untouched); one that points elsewhere is not taken', tk.taken.length === 1 && tk.taken[0] === 'same.example.com' && /^servify:\S+ \(taken over; was: mine, not servify\)$/.test(same?.comment ?? '') && same.proxied === true && !/^servify:/.test(find('taken.example.com')[0]?.comment ?? '') && tk.skipped.some((x) => x.host === 'taken.example.com') && tk.status.names['same.example.com']?.state === 'ok', JSON.stringify({ tk: { taken: tk.taken, skipped: tk.skipped }, same }));
     const view = await api('GET', `/services/${svc.id}`);
     check('the service shows the DNS state per domain', view.domainInfo.find((d) => d.domain === 'app.example.com')?.dns?.state === 'created' && view.domainInfo.find((d) => d.domain === 'taken.example.com')?.dns?.state === 'conflict', JSON.stringify(view.domainInfo.map((d) => [d.domain, d.dns?.state])));
     ip = '203.0.113.8';
     await api('POST', '/settings/dns/sync');
-    check('the records follow a new public IP', find('app.example.com')[0]?.content === '203.0.113.8' && find('taken.example.com')[0]?.content === '198.51.100.9', JSON.stringify(recs.z1.map((r) => [r.name, r.content])));
+    check('the records follow a new public IP (a taken-over one too, keeping its proxy); someone else\'s stays', find('app.example.com')[0]?.content === '203.0.113.8' && find('same.example.com')[0]?.content === '203.0.113.8' && find('same.example.com')[0]?.proxied === true && find('taken.example.com')[0]?.content === '198.51.100.9', JSON.stringify(recs.z1.map((r) => [r.name, r.content, r.proxied])));
     await api('PATCH', `/services/${svc.id}`, { domains: ['taken.example.com', 'same.example.com'] });
     const gone = await waitFor(async () => find('app.example.com').length === 0, 15_000, 'the record of a removed domain deleted').catch(() => false);
     check('a removed domain\'s record goes by itself; records made outside Servify stay', !!gone && find('taken.example.com').length === 1 && find('same.example.com').length === 1 && recs.z1.some((r) => r.type === 'MX'), JSON.stringify(recs.z1.map((r) => r.name)));
@@ -3598,7 +3602,7 @@ async function dnsChecks() {
     await api('DELETE', `/projects/${P.id}?deleteVolumes=1`);
     projectsToDelete.splice(projectsToDelete.indexOf(P.id), 1);
     const left = await waitFor(async () => !recs.z2.some((r) => /^servify:/.test(r.comment ?? '')) && !recs.z1.some((r) => /^servify:/.test(r.comment ?? '')), 15_000, 'Servify\'s records gone after the project').catch(() => false);
-    check('deleting the project removes Servify\'s records, nothing else', !!left && find('taken.example.com').length === 1 && find('same.example.com').length === 1, JSON.stringify([recs.z1, recs.z2]));
+    check('deleting the project removes Servify\'s records (the taken-over one too), nothing else', !!left && find('taken.example.com').length === 1 && find('same.example.com').length === 0 && recs.z1.some((r) => r.type === 'MX'), JSON.stringify([recs.z1, recs.z2]));
   } finally {
     await api('PUT', '/settings/dns', { enabled: false }).catch(() => {});
     server.close();

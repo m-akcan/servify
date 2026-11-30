@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.ts';
 import { timeAgo } from '../lib/format.ts';
-import { Button, Switch, Segmented, Field, toast, toastError } from '../components/ui.tsx';
+import { Button, Switch, Segmented, Field, confirmDialog, toast, toastError } from '../components/ui.tsx';
 import type { DnsName } from '../lib/types.ts';
 
 type Target = { type: 'auto' } | { type: 'ip'; value: string } | { type: 'cname'; value: string };
@@ -15,7 +15,7 @@ const STATE: Record<DnsName['state'], { label: string; tone: string }> = {
   created: { label: 'created', tone: 'ok' },
   updated: { label: 'updated', tone: 'ok' },
   ok: { label: 'in step', tone: 'ok' },
-  matches: { label: 'already points here', tone: 'ok' },
+  matches: { label: 'points here, not Servify’s', tone: 'ok' },
   conflict: { label: 'conflict', tone: 'err' },
   outside: { label: 'not managed', tone: 'idle' },
   error: { label: 'error', tone: 'err' },
@@ -65,8 +65,31 @@ export function DnsSettings() {
       setBusy(null);
     }
   };
+  const takeOver = async (hosts: string[]) => {
+    const ok = await confirmDialog({
+      title: `Take over ${hosts.length} record${hosts.length === 1 ? '' : 's'}?`,
+      body: (
+        <>
+          These records were made outside Servify and already point here: {hosts.join(', ')}. Servify marks them as its own (in the record’s comment, keeping the old one) and changes nothing else now. From then on they follow the target — a new public IP included — and each one is deleted once nothing routes its name. Each keeps its own proxy setting.
+        </>
+      ),
+      confirm: 'Take over',
+    });
+    if (!ok) return;
+    setBusy('takeover');
+    try {
+      const r = await api.post<Dns & { taken: string[]; skipped: { host: string; why: string }[] }>('/settings/dns/take-over', { hosts });
+      adopt(r);
+      toast({ title: `Took over ${r.taken.length} record${r.taken.length === 1 ? '' : 's'}`, body: r.skipped.length ? r.skipped.map((x) => `${x.host}: ${x.why}`).join('\n') : undefined, tone: r.skipped.length ? 'warn' : 'ok' });
+    } catch (e) {
+      toastError(e, 'Could not take over');
+    } finally {
+      setBusy(null);
+    }
+  };
   const st = d.status;
   const names = d.managedHosts.map((h) => st.names[h] ?? ({ host: h, state: 'pending', zone: null, type: null, message: null, at: 0 } as DnsName));
+  const matching = names.filter((n) => n.state === 'matches').map((n) => n.host);
 
   return (
     <>
@@ -138,6 +161,11 @@ export function DnsSettings() {
                 {st.zones.length ? <> · zones: {st.zones.join(', ')}</> : null}
               </div>
             </div>
+            {matching.length > 0 && (
+              <Button variant="ghost" icon="key" loading={busy === 'takeover'} onClick={() => void takeOver(matching)}>
+                Take over {matching.length}
+              </Button>
+            )}
           </div>
           <div className="s-card-body">
             {st.error && <div className="dns-error">{st.error}</div>}
