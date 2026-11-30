@@ -92,6 +92,20 @@ async function main() {
   }
 
   const app = new Hono();
+  // Every answer of the dashboard and its API: never inside another site's frame (clickjacking), no MIME sniffing, and
+  // no dashboard URL in the Referer of links out. (The session cookie is SameSite=Strict too, so a framed dashboard
+  // would be signed out anyway.)
+  app.use('*', async (c, next) => {
+    await next();
+    // A route that sets its own (the public status pages) keeps it.
+    const set = (k: string, v: string) => {
+      if (!c.res.headers.has(k)) c.header(k, v);
+    };
+    set('X-Frame-Options', 'DENY');
+    set('Content-Security-Policy', "frame-ancestors 'none'");
+    set('X-Content-Type-Options', 'nosniff');
+    set('Referrer-Policy', 'same-origin');
+  });
   // Unauthenticated liveness probe (no data exposed).
   app.get('/api/health', async (c) => c.json({ ok: true, docker: await docker.ping(), version: config.version }));
   // Git webhooks authenticate by signature, so they sit in front of the host check and session auth. The same rate
