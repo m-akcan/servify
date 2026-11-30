@@ -136,7 +136,11 @@ const projectsToDelete = [];
 const cleanups = [];
 
 async function api(method, path, body) {
-  const res = await fetch(BASE + '/api' + path, { method, headers: { 'content-type': 'application/json', ...(COOKIE ? { cookie: COOKIE } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const send = () => fetch(BASE + '/api' + path, { method, headers: { 'content-type': 'application/json', ...(COOKIE ? { cookie: COOKIE } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  // A blocking step here (execSync: an image pull, a container start) can outlast the server's 5 s keep-alive while
+  // this process can't notice the idle connection closing; the next request then goes out on a dead socket and never
+  // reaches the server. Once, on exactly that error, it is sent again.
+  const res = await send().catch((e) => (e?.cause?.code === 'UND_ERR_SOCKET' && /other side closed/.test(e.cause.message ?? '') ? send() : Promise.reject(e)));
   const text = await res.text();
   let json = {};
   try {
