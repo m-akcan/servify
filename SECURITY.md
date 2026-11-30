@@ -28,7 +28,7 @@ What the design relies on, so you can judge a report against it (details in the 
 - **Secrets at rest.** Variables, tokens for git and registries, and credentials in settings are sealed with AES-256-GCM under the master key (`master.key` in the data folder, 0600, or `SERVIFY_MASTER_KEY`). API tokens and session ids are stored as hashes only.
 - **Releases.** Every release's manifest is signed with an Ed25519 key that never touches GitHub, and the public key is pinned in the source. An update is refused unless the signature, version and package hash all match. The release workflow builds and tests the package, and the maintainer's machine rebuilds it and compares the contents before signing.
 - **Added servers.** The agent dials out over TLS, pins Servify's certificate fingerprint before it sends its token, and only ever opens streams to its own Docker socket.
-- **The router.** It never trusts `X-Forwarded-*` headers except from `SERVIFY_TRUSTED_PROXIES`, and strips its internal headers from requests. Webhooks are checked by HMAC in constant time and rate-limited.
+- **The router.** It never trusts `X-Forwarded-*` headers except from `SERVIFY_TRUSTED_PROXIES`: a visitor's own `X-Forwarded-For` is replaced by their real address before it reaches the app. It strips its internal headers from requests. Webhooks are checked by HMAC in constant time and rate-limited.
 - **Supply chain.** Dependencies are pinned by the lockfile (CI installs with `--frozen-lockfile`). A release isn't drafted while `pnpm audit` reports a high or critical advisory in the production dependencies.
 
 ## Hardening your install

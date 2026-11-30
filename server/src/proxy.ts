@@ -163,6 +163,17 @@ export function clientIpOf(req: http.IncomingMessage): string {
   return ipv4(hops[0] ?? peer);
 }
 
+/**
+ * X-Forwarded-For for the app: the chain a trusted proxy sent, with the peer appended; from anyone else only the peer,
+ * so a visitor can't put a made-up address first (apps often read the first entry).
+ */
+export function forwardedFor(req: http.IncomingMessage): string {
+  const peer = req.socket.remoteAddress ?? '';
+  const sent = req.headers['x-forwarded-for'];
+  const chain = Array.isArray(sent) ? sent.join(', ') : sent;
+  return chain && fromTrustedProxy(peer) ? `${chain}, ${peer}` : peer;
+}
+
 // ───────────────────────────── access log ─────────────────────────────
 
 type Access = { ts: number; t0: number; replica: number | null; bytes: number };
@@ -217,8 +228,7 @@ function sendHtml(res: http.ServerResponse, status: number, headers: http.Outgoi
 function forwardHeaders(req: http.IncomingMessage, svc: Service, proto: 'http' | 'https' = 'http') {
   const h: http.OutgoingHttpHeaders = {};
   for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && k !== INTERNAL_HEADER && k !== PROBE_HEADER) h[k] = v;
-  const ip = req.socket.remoteAddress ?? '';
-  h['x-forwarded-for'] = req.headers['x-forwarded-for'] ? `${req.headers['x-forwarded-for']}, ${ip}` : ip;
+  h['x-forwarded-for'] = forwardedFor(req);
   h['x-forwarded-host'] = req.headers.host ?? '';
   h['x-forwarded-proto'] = visitorProto(req, proto);
   h['x-servify-service'] = svc.slug;
@@ -382,8 +392,7 @@ function handleDashboard(req: http.IncomingMessage, res: http.ServerResponse, pr
   if (d) return deny(req, res, d);
   const headers: http.OutgoingHttpHeaders = {};
   for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && k !== INTERNAL_HEADER && !ROUTER_HOP_HEADERS.includes(k)) headers[k] = v;
-  const peer = req.socket.remoteAddress ?? '';
-  headers['x-forwarded-for'] = req.headers['x-forwarded-for'] ? `${req.headers['x-forwarded-for']}, ${peer}` : peer;
+  headers['x-forwarded-for'] = forwardedFor(req);
   headers['x-forwarded-proto'] = visitorProto(req, proto);
   // What the router decided about the visitor, for the dashboard port (sign-in policy, throttling, Secure cookies,
   // the passkey origin): it sees only the router's own connection, so it believes these under the per-process key.

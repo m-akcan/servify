@@ -5396,6 +5396,17 @@ async function accessChecks(P) {
   const uniq = () => `198.51.100.${10 + Math.floor(Math.random() * 240)}`;
   console.log(`  (instance trusts 127.0.0.1 as a proxy: ${TRUSTS_LOCAL ? 'yes' : 'no'} — pass SERVIFY_TRUSTED_PROXIES as on the instance)`);
 
+  // What the app is told: whoami echoes the headers it got. From an untrusted peer a made-up X-Forwarded-For is replaced
+  // by the peer's own address (apps often read the first entry); a trusted proxy's chain is kept, with the peer appended.
+  {
+    const echoed = (r) => (r.body.match(/^X-Forwarded-For: (.*)$/im)?.[1] ?? '').trim();
+    const spoofed = echoed(await get('/', xff('203.0.113.66')));
+    const plain = echoed(await get('/'));
+    const isPeer = (v) => /^(::ffff:)?127\.0\.0\.1$|^::1$/.test(v);
+    if (TRUSTS_LOCAL) check('X-Forwarded-For to the app: a trusted proxy’s chain is kept, with the peer appended', /^203\.0\.113\.66, (::ffff:)?127\.0\.0\.1$/.test(spoofed) && isPeer(plain), `${spoofed} | ${plain}`);
+    else check('X-Forwarded-For to the app: a made-up one from an untrusted peer is replaced by the peer’s address', isPeer(spoofed) && !spoofed.includes('203.0.113.66') && isPeer(plain), `${spoofed} | ${plain}`);
+  }
+
   // ─── IP lists ───
   console.log('\n▸ access control: IP allow/deny lists');
   await setAccess({ allow: ['203.0.113.0/24'] });
