@@ -146,23 +146,31 @@ const keepLog = (b) => {
   log += b.toString();
   if (log.length > 300_000) log = log.slice(-150_000);
 };
-/** Starts `<dir>/server/bin/servify.mjs start` again whenever it exits (like systemd's Restart=), up to a limit. */
-const manager = { on: false, child: null, starts: 0, exits: [] };
+/**
+ * Starts `<dir>/server/bin/servify.mjs start` again whenever it exits (like systemd's Restart=), up to a limit. Each
+ * supervise() is a generation: a restart scheduled by an earlier one never starts anything, and every child started is
+ * tracked until it exits — so stopping stops all of them, whichever one came last.
+ */
+const manager = { on: false, gen: 0, child: null, children: new Set(), starts: 0, exits: [] };
 function supervise(dir) {
   manager.on = true;
+  const gen = ++manager.gen;
   const start = () => {
-    if (!manager.on) return;
+    if (!manager.on || manager.gen !== gen) return;
     if (manager.starts >= 25) {
       console.log('  … the service manager gives up (25 starts)');
       manager.on = false;
       return;
     }
     manager.starts++;
-    const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(dir, 'server/bin/servify.mjs'), 'start'], { env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Its own process group: stopping it stops whatever it started too, so nothing outlives the run on these ports.
+    const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(dir, 'server/bin/servify.mjs'), 'start'], { env: ENV, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     manager.child = c;
+    manager.children.add(c);
     c.stdout.on('data', keepLog);
     c.stderr.on('data', keepLog);
     c.on('exit', (code) => {
+      manager.children.delete(c);
       manager.exits.push(code);
       if (manager.child === c) manager.child = null;
       setTimeout(start, 700);
@@ -170,15 +178,41 @@ function supervise(dir) {
   };
   start();
 }
+const killGroup = (c, sig) => {
+  try {
+    process.kill(-c.pid, sig);
+  } catch {
+    try {
+      c.kill(sig);
+    } catch {}
+  }
+};
 async function stopManager() {
   manager.on = false;
-  const c = manager.child;
-  if (!c) return;
-  await new Promise((r) => {
-    c.once('exit', r);
-    c.kill('SIGTERM');
-    setTimeout(() => c.kill('SIGKILL'), 20_000).unref();
-  });
+  manager.gen++;
+  for (const c of [...manager.children]) {
+    await new Promise((r) => {
+      if (c.exitCode !== null || c.signalCode !== null) return r();
+      c.once('exit', r);
+      killGroup(c, 'SIGTERM');
+      setTimeout(() => killGroup(c, 'SIGKILL'), 20_000).unref();
+    });
+    killGroup(c, 'SIGKILL'); // anything it started that is still there
+  }
+  manager.child = null;
+  await portFree();
+}
+/** Wait until nothing listens on the dashboard port; if something keeps it, say what (for the log). */
+async function portFree(ms = 30_000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    const busy = await fetch(`${BASE}/api/health`, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
+    if (!busy) return true;
+    await sleep(500);
+  }
+  const who = spawnSync('sh', ['-c', `(ss -ltnp 2>/dev/null || lsof -nP -iTCP:${PORT} -sTCP:LISTEN 2>/dev/null) | grep -E ':${PORT}\\b' | head -3`], { encoding: 'utf8' }).stdout.trim();
+  console.log(`  … port ${PORT} is still in use: ${who || 'by an unknown process'}`);
+  return false;
 }
 /** One start without the manager (for a start that must refuse): its exit code and output. */
 function runOnce(dir, ms = 60_000) {
@@ -253,6 +287,7 @@ const schema = () => {
 let project = null;
 async function main() {
   await new Promise((r, j) => feedServer.once('error', j).listen(FEED_PORT, '127.0.0.1', r));
+  check(`port ${PORT} is free before the run`, await portFree());
   const fromTag = await pickFrom();
   console.log(`\n▸ upgrade: ${fromTag} → ${current} (this checkout)`);
   const from = await download(fromTag, install);
@@ -486,6 +521,7 @@ try {
   }
 } catch {}
 await stopManager();
+check(`nothing is left listening on port ${PORT}`, manager.children.size === 0 && (await portFree(5000)));
 feedServer.close();
 // Indented with a bar: Servify's own ✗ lines must not read as this test's checks.
 if (failures) console.log(`\nServify's output (last lines):\n${log.split('\n').slice(-60).map((l) => `  | ${l}`).join('\n')}`);
