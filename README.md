@@ -909,7 +909,7 @@ From 1.0 on, updates within 1.x don't break what other tools build on. That cove
 
 Not covered: the dashboard's look and its internal API calls that aren't in `surface.json`, undocumented environment variables (test and tuning knobs), log and notification wording, and the layout of the data folder.
 
-Something that has to go is **deprecated first**: the release notes say so and what to use instead, the API answers with a `Deprecation` header, and it keeps working for the rest of 1.x. It's removed only in 2.0. `surface.json` lists the whole surface, and CI fails when an item disappears without going through `deprecated` and `removed` (`node scripts/surface.mjs` checks, `--write` updates the list after adding something). Before 1.0 the same list is kept, but an item may still be removed in a minor release (listed under `removed`, and in the release notes).
+Something that has to go is **deprecated first**: the release notes say so and what to use instead, the API answers with `Deprecation: true` (and `X-Servify-Deprecated` saying since when and what to use), and it keeps working for the rest of 1.x. It's removed only in 2.0. `surface.json` lists the whole surface, and CI fails when an item disappears without going through `deprecated` and `removed` (`node scripts/surface.mjs` checks, `--write` updates the list after adding something). Before 1.0 the same list is kept, but an item may still be removed in a minor release (listed under `removed`, and in the release notes).
 
 ## Development
 

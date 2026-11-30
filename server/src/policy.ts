@@ -29,6 +29,11 @@ export type Policy = {
   deployOnUploads?: true;
   /** The 403 message for non-owners (kept as the handlers word it). */
   ownerMessage?: string;
+  /**
+   * Going away (README: Compatibility): answers carry `Deprecation: true` and a `Link` to what replaces it, and it keeps
+   * working until the next major release. List it under `deprecated` in surface.json too (scripts/surface.mjs checks).
+   */
+  deprecated?: { since: string; use?: string };
 };
 
 const SETTINGS = 'only the owner can change instance settings';

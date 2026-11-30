@@ -404,6 +404,10 @@ api.use('*', async (c, next) => {
   if (route?.undecodable && isScoped(p)) throw new HttpError(400, 'malformed path');
   if (route) {
     const policy: Policy | undefined = ROUTE_POLICIES[route.key];
+    if (policy?.deprecated) {
+      c.header('Deprecation', 'true');
+      c.header('X-Servify-Deprecated', `since ${policy.deprecated.since}${policy.deprecated.use ? `; use ${policy.deprecated.use}` : ''}`);
+    }
     const targets: [TargetKind, unknown][] = [];
     // The body is only read where the policy needs it (never on uploads, which stream it).
     const needBody = !!policy && ((isScoped(p) && !!policy.body) || (p.scope === 'deploy' && !!policy.noSkip && p.actor.type !== 'user'));
