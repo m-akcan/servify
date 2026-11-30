@@ -220,7 +220,7 @@
               <li><svg><use href="#i-file" /></svg><div><b>Env files</b><span>A service’s variables follow a .env file on its server, kept in step or only warned about.</span></div></li>
               <li><svg><use href="#i-check" /></svg><div><b>Commit statuses</b><span>Deploys from GitHub put pending, ✓ or ✗ on the commit, its branch and pull requests.</span></div></li>
               <li><svg><use href="#i-disk" /></svg><div><b>Disk use per volume</b><span>30 days of size history for every volume, and an alert when one grows fast.</span></div></li>
-              <li><svg><use href="#i-lock" /></svg><div><b>Servify backs itself up</b><span>Every night, encrypted to a key only you hold. <code>servify recover</code> brings it back on a new machine.</span></div></li>
+              <li><svg><use href="#i-lock" /></svg><div><b>Servify backs itself up</b><span>Every night, encrypted to a key only you hold. <code>servify recover</code> brings it back on a new machine, and a <b class="inl">drill</b> proves it without touching the real one.</span></div></li>
               <li><svg><use href="#i-swap" /></svg><div><b>No downtime, even with ports</b><span>Services that publish ports deploy without a gap too: zero failed requests in the tests.</span></div></li>
               <li><svg><use href="#i-box" /></svg><div><b>Bring in your containers</b><span>Containers started by hand or with Compose move into Servify, with their volumes and folders, on any server.</span></div></li>
               <li><svg><use href="#i-key" /></svg><div><b>Container hardening</b><span>Drop capabilities, block new privileges and make the root filesystem read-only, per service.</span></div></li>
@@ -405,7 +405,7 @@
             <article class="card prod reveal">
               <div class="prod-ico" data-brand="postgres"><svg><use href="#i-disk" /></svg></div>
               <h3>Backups that restore</h3>
-              <p>Scheduled dumps of Postgres, MySQL and MongoDB, archives for every other volume — to disk or any S3 bucket. One-click restore, with a safety backup first. And Servify backs itself up, encrypted to a key only you hold.</p>
+              <p>Scheduled dumps of Postgres, MySQL and MongoDB, archives for every other volume — to disk or any S3 bucket. One-click restore, with a safety backup first. Servify backs itself up too, and a recovery drill restores a copy elsewhere to prove the backup works, without touching the real one.</p>
               <div class="prod-demo"><span class="dot ok"></span><span class="mono">daily 03:00 · keep 7</span><span class="pill-s">s3://backups</span></div>
             </article>
             <article class="card prod reveal" style="--d: 60ms">

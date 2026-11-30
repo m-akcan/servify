@@ -2405,6 +2405,12 @@ footer {
   font-size: 14.5px;
   font-weight: 600;
 }
+.more-grid span b.inl {
+  display: inline;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--text);
+}
 .more-grid span {
   display: block;
   margin-top: 2px;
