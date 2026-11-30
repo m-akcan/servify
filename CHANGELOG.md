@@ -2,7 +2,7 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
-## 0.8.8 — unreleased
+## 0.8.8 — 2026-11-30
 
 ### Recovery drills
 
