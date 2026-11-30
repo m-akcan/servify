@@ -1409,7 +1409,8 @@ async function diskChecks() {
     check('the database got no log, metric or access-log rows for it meanwhile', rows('logs', 'ts', t) === 0 && rows('metrics', 't', t + 10_000) === 0 && rows('access_log', 'ts', t) === 0, `${rows('logs', 'ts', t)} ${rows('metrics', 't', t + 10_000)} ${rows('access_log', 'ts', t)}`);
   }
 
-  // ── Refused, with a clear message (which disk, how much is free, the line).
+  // ── Refused, with a clear message (which disk, how much is free, the line). Where Docker shares the data disk (Linux,
+  // the usual server) the Docker disk is named "the data disk (also Docker’s)".
   const err = (p) => p.then(() => 'ok', (e) => String(e.message));
   const b1 = await err(api('POST', `/services/${built.id}/deploy`));
   check('a build is refused at once (507) with which disk, its free space and the line', /→ 507 Low disk space: the data disk \(.+\) has [\d.]+ [GM]B free, below its 100000 GB protection line — builds are refused/.test(b1), b1.slice(0, 220));
@@ -1418,13 +1419,13 @@ async function diskChecks() {
     const d = (await api('GET', `/services/${pulled.id}/deployments?limit=1`))[0];
     return d && ['failed', 'active'].includes(d.status) && d;
   }, 60_000, 'pull deploy');
-  check('an image pull for a new deploy fails without downloading, saying why', pdone?.id === pd.id && pdone.status === 'failed' && /Low disk space: the Docker disk .*image pulls are refused/.test(pdone.error ?? ''), (pdone?.error ?? '').slice(0, 200));
+  check('an image pull for a new deploy fails without downloading, saying why', pdone?.id === pd.id && pdone.status === 'failed' && /Low disk space: the (?:Docker disk|data disk \(also Docker.s\)) .*image pulls are refused/.test(pdone.error ?? ''), (pdone?.error ?? '').slice(0, 200));
   const fb = await err(api('POST', `/services/${vault.id}/backups`, {}));
   check('a backup to a folder on the data disk is refused (507)', /→ 507 Low disk space: the data disk .*backups to folders on this disk are refused/.test(fb), fb.slice(0, 200));
   const sb = await api('POST', `/services/${vault.id}/backups`, { destinationId: s3.id }).catch((e) => ({ status: String(e.message) }));
   check('…while a backup to S3 goes through (it streams, nothing lands here)', sb.status === 'succeeded', sb.status);
   const tr = await err(api('POST', `/backups/${s3Bak.id}/test`));
-  check('a test restore is refused (it needs a scratch volume on the Docker disk)', /→ 507 Low disk space: the Docker disk .*test restores are refused/.test(tr), tr.slice(0, 200));
+  check('a test restore is refused (it needs a scratch volume on the Docker disk)', /→ 507 Low disk space: the (?:Docker disk|data disk \(also Docker.s\)) .*test restores are refused/.test(tr), tr.slice(0, 200));
   if (sdb) {
     const raw = sdb.prepare('SELECT data FROM backups WHERE id = ?').get(localBak.id).data;
     const huge = JSON.parse(raw);
