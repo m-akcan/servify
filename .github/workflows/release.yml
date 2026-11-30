@@ -31,6 +31,8 @@ jobs:
           cache: pnpm
       - name: The tag matches package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - name: CHANGELOG.md has a section for this version
+        run: grep -qE "^## ${GITHUB_REF_NAME#v}( |$)" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## ${GITHUB_REF_NAME#v}' section — write the release notes there"; exit 1; }
       - run: pnpm install --frozen-lockfile
       - name: No known high or critical advisories in the production dependencies
         run: pnpm audit --prod --audit-level high

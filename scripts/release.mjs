@@ -4,7 +4,7 @@
  *
  *   pnpm build && node scripts/release.mjs [--out dir]
  *
- * Contents (one top-level folder): package.json, README, LICENSE, the examples the demo uses, the built dashboard
+ * Contents (one top-level folder): package.json, README, LICENSE, CHANGELOG, SECURITY, the docs, the examples the demo uses, the built dashboard
  * (web/dist) and the server with its production dependencies (pnpm deploy), so a server only needs Node to run it —
  * nothing to install or build.
  * GitHub Actions runs this on a version tag (.github/workflows/release.yml); scripts/publish-release.mjs runs it
@@ -50,7 +50,8 @@ try {
 rmSync(join(dir, 'server/tsconfig.json'), { force: true });
 mkdirSync(join(dir, 'web'));
 cpSync(join(root, 'web/dist'), join(dir, 'web/dist'), { recursive: true });
-for (const f of ['package.json', 'README.md', 'LICENSE']) cpSync(join(root, f), join(dir, f));
+for (const f of ['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md', 'SECURITY.md']) cpSync(join(root, f), join(dir, f));
+cpSync(join(root, 'docs'), join(dir, 'docs'), { recursive: true });
 // "Try the demo" builds an example from this folder.
 cpSync(join(root, 'examples'), join(dir, 'examples'), { recursive: true, filter: (p) => !/(^|\/)(node_modules|\.DS_Store)(\/|$)/.test(p) });
 

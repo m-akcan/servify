@@ -30,7 +30,7 @@ export type Policy = {
   /** The 403 message for non-owners (kept as the handlers word it). */
   ownerMessage?: string;
   /**
-   * Going away (README: Compatibility): answers carry `Deprecation: true` and a `Link` to what replaces it, and it keeps
+   * Going away (docs/updating.md: Compatibility): answers carry `Deprecation: true` and `X-Servify-Deprecated` (since when, what to use), and it keeps
    * working until the next major release. List it under `deprecated` in surface.json too (scripts/surface.mjs checks).
    */
   deprecated?: { since: string; use?: string };

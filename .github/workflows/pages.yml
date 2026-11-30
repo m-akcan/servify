@@ -1,10 +1,11 @@
-# Publishes the landing page in site/ to GitHub Pages (https://m-akcan.github.io/servify/).
+# Publishes the landing page in site/ and the documentation built from docs/ (site/docs/) to GitHub Pages
+# (https://m-akcan.github.io/servify/ and …/docs/).
 name: Landing page
 
 on:
   push:
     branches: [master]
-    paths: ['site/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'docs/**', 'scripts/build-docs.mjs', 'scripts/docs.css', 'package.json', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -24,6 +25,16 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.0.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Documentation (docs/ → site/docs/)
+        run: node scripts/build-docs.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

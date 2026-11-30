@@ -332,7 +332,12 @@ if (dryRun) {
 step(`Uploading the manifest and signature${apk ? ' and the Android app' : ''} to ${tag}`);
 gh(['release', 'upload', tag, '--repo', repo, '--clobber', manifestPath, `${manifestPath}.sig`, ...(apkUpload ? [apkUpload] : [])]);
 step(`Publishing ${tag}`);
-gh(['release', 'edit', tag, '--repo', repo, '--draft=false', '--latest']);
+// The release notes are the version's section of CHANGELOG.md, as tagged (release.yml refuses a tag without one).
+const changelog = readFileSync(join(clone, 'CHANGELOG.md'), 'utf8');
+const section = changelog.split(/^## /m).find((x) => x.startsWith(`${version} `) || x.startsWith(`${version}\n`));
+const notesFile = join(work, 'notes.md');
+writeFileSync(notesFile, section ? section.split('\n').slice(1).join('\n').trim().replace(/^####? /gm, (h) => h.slice(1)) + '\n' : `Servify ${version}\n`);
+gh(['release', 'edit', tag, '--repo', repo, '--notes-file', notesFile, '--draft=false', '--latest']);
 const latest = JSON.parse(gh(['api', `repos/${repo}/releases/latest`]));
 if (latest.tag_name !== tag) console.warn(`  ⚠ GitHub's latest release is ${latest.tag_name}, not ${tag}`);
 const names = (latest.assets ?? []).map((a) => a.name);

@@ -15,7 +15,7 @@ db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeou
  * schema that can still read it safely (`compat`). A Servify whose SCHEMA is below `compat` refuses to start — before
  * it writes anything — and says how to get back, instead of misreading data a newer version changed.
  *
- * For whoever changes what Servify stores (see "Rolling back" in the README):
+ * For whoever changes what Servify stores (see "Rolling back" in docs/updating.md):
  *   - a change an older version simply doesn't see (a new table, a new JSON field it ignores, a new kv key): raise
  *     SCHEMA, leave COMPAT — older versions keep working on the data;
  *   - a change an older version would misread or break (data moved, a field's meaning changed, a new encryption

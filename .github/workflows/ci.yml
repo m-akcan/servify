@@ -4,9 +4,9 @@ name: CI
 on:
   push:
     branches: [master]
-    paths-ignore: ['site/**', '**.md']
+    paths-ignore: ['site/**']
   pull_request:
-    paths-ignore: ['site/**', '**.md']
+    paths-ignore: ['site/**']
 
 permissions:
   contents: read
@@ -25,6 +25,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - name: Documentation links (docs/)
+        run: node scripts/build-docs.mjs --check
       - name: Public surface (surface.json, the 1.x promise)
         run: node --disable-warning=ExperimentalWarning scripts/surface.mjs
       - name: Release signing checks (throwaway key)
