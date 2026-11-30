@@ -19,7 +19,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, generateKeyPairSync } from 'node:crypto';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 7950;
@@ -55,7 +55,15 @@ const BASE_ENV = {
 };
 
 const F = 'scripts/acceptance-features.mjs';
-/** run: { name, auth: 'password' | 'none', env?, setup?(ctx) → extra env, suites: [{ name, script, only?, env?, token? }] } */
+/**
+ * The oldest release we promise updates straight to the newest: the upgrade test starts from it (and from the release
+ * just before this checkout). Raise it deliberately, and say so in the release notes.
+ */
+const UPGRADE_FLOOR = 'v0.7.0';
+/**
+ * run: { name, auth: 'password' | 'none', env?, setup?(ctx) → extra env, standalone?, suites: [{ name, script, only?, env?, token? }] }
+ * A standalone run starts no Servify of its own: its suite starts (and stops) the instances it needs on the same ports.
+ */
 const GROUPS = {
   core: [{ name: 'core', auth: 'password', suites: [{ name: 'core', script: 'scripts/acceptance.mjs', token: true }] }],
   features: [{ name: 'features (full run)', auth: 'password', suites: [{ name: 'features', script: F }] }],
@@ -100,6 +108,44 @@ const GROUPS = {
         { name: 'migrate-remote', script: F, only: 'migrate-remote' },
       ],
     },
+  ],
+  extra: [
+    { name: 'cron', auth: 'password', env: { SERVIFY_CATCHUP_GRACE_SECONDS: '5' }, suites: [{ name: 'cron', script: F, only: 'cron' }] },
+    { name: 'restarts', auth: 'password', env: { SERVIFY_RESTART_AFTER_SECONDS: '10', SERVIFY_RESTART_BACKOFF_SECONDS: '5', SERVIFY_RESTART_MAX: '3', SERVIFY_RESTART_RESET_SECONDS: '20' }, suites: [{ name: 'restarts', script: F, only: 'restarts' }] },
+    {
+      name: 'registry',
+      auth: 'password',
+      // An empty Docker config, so no login on this machine can help a pull; the Docker socket is named outright (the
+      // CLI context lives in the usual config folder).
+      setup: (ctx) => {
+        const dockerHost = process.env.DOCKER_HOST || execFileSync('docker', ['context', 'inspect', '-f', '{{.Endpoints.docker.Host}}'], { encoding: 'utf8' }).trim();
+        const cfg = join(ctx.tmp, 'docker-config');
+        mkdirSync(cfg, { recursive: true });
+        return { DOCKER_HOST: dockerHost, DOCKER_CONFIG: cfg };
+      },
+      suites: [{ name: 'registry', script: F, only: 'registry' }],
+    },
+    {
+      name: 'mobileapp',
+      auth: 'password',
+      // A throwaway signing key (never the release key) and the suite's fake release feed.
+      setup: (ctx) => {
+        const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+        const keyFile = join(ctx.tmp, 'throwaway-release-key.pem');
+        writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+        return {
+          SERVIFY_MOBILE_KEY: keyFile,
+          SERVIFY_UPDATE_KEYS: Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64'),
+          SERVIFY_UPDATE_FEED: 'http://127.0.0.1:17899/repos/test/servify/releases/latest',
+          SERVIFY_MOBILE_MIRROR_DELAY_MS: '86400000',
+        };
+      },
+      suites: [{ name: 'mobileapp', script: F, only: 'mobileapp' }],
+    },
+  ],
+  upgrade: [
+    { name: 'from the previous release', standalone: true, suites: [{ name: 'upgrade (previous)', script: 'scripts/acceptance-upgrade.mjs', env: (ctx) => ({ UPGRADE_FROM: 'previous', UPGRADE_WORK: join(ctx.tmp, 'upgrade') }) }] },
+    { name: `from ${UPGRADE_FLOOR}`, standalone: true, suites: [{ name: `upgrade (${UPGRADE_FLOOR})`, script: 'scripts/acceptance-upgrade.mjs', env: (ctx) => ({ UPGRADE_FROM: UPGRADE_FLOOR, UPGRADE_WORK: join(ctx.tmp, 'upgrade') }) }] },
   ],
   servers: [
     {
@@ -240,16 +286,16 @@ for (const group of args) {
         .join('\n')}\nnohup node server/bin/servify.mjs start >> ${JSON.stringify(join(tmp, 'server.log'))} 2>&1 &\n`,
       { mode: 0o700 },
     );
-    const child = spawn(process.execPath, ['server/bin/servify.mjs', 'start'], { cwd: root, env: serverEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = run.standalone ? null : spawn(process.execPath, ['server/bin/servify.mjs', 'start'], { cwd: root, env: serverEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let serverLog = '';
     const keep = (b) => {
       serverLog += b.toString();
       if (serverLog.length > 400_000) serverLog = serverLog.slice(-200_000);
     };
-    child.stdout.on('data', keep);
-    child.stderr.on('data', keep);
-    let up = false;
-    for (let i = 0; i < 90 && child.exitCode === null; i++) {
+    child?.stdout.on('data', keep);
+    child?.stderr.on('data', keep);
+    let up = !!run.standalone;
+    for (let i = 0; i < 90 && child && child.exitCode === null; i++) {
       if (await fetch(URL_ + '/api/auth/status').then((r) => r.ok, () => false)) {
         up = true;
         break;
@@ -268,7 +314,7 @@ for (const group of args) {
       const env = { ...process.env, ...serverEnv, SERVIFY_URL: URL_, SERVIFY_PASSWORD_FILE: passFile, SERVIFY_START_CMD: `sh ${startScript}`, ...(typeof suite.env === 'function' ? suite.env(ctx) : (suite.env ?? {})) };
       delete env.SERVIFY_AUTH;
       if (suite.only) env.ONLY = suite.only;
-      if (run.auth === 'password') {
+      if (run.auth === 'password' && !run.standalone) {
         await post('/auth/setup', { password }).catch(() => {});
         const r = await post('/auth/login', { password });
         const cookie = (r.headers.get('set-cookie') ?? '').split(';')[0];

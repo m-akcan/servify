@@ -1,4 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { splitRepoCredentials } from './util.ts';
 import { config } from './config.ts';
@@ -6,6 +8,79 @@ import { sealJson, openJson, isSealed, open as openSealed } from './crypto.ts';
 
 export const db = new DatabaseSync(config.dbPath);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+
+// ───────────────────────────── schema record ─────────────────────────────
+/**
+ * Which Servify may open this data. The database remembers the newest schema that wrote it (`version`) and the oldest
+ * schema that can still read it safely (`compat`). A Servify whose SCHEMA is below `compat` refuses to start — before
+ * it writes anything — and says how to get back, instead of misreading data a newer version changed.
+ *
+ * For whoever changes what Servify stores (see "Rolling back" in the README):
+ *   - a change an older version simply doesn't see (a new table, a new JSON field it ignores, a new kv key): raise
+ *     SCHEMA, leave COMPAT — older versions keep working on the data;
+ *   - a change an older version would misread or break (data moved, a field's meaning changed, a new encryption
+ *     format, rows an older version would act on wrongly): raise SCHEMA and set COMPAT to it. The first start of
+ *     that version saves a copy of the database before writing (`schema-backups/` in the data folder).
+ * Releases up to 0.8.3 don't check (they open anything): this applies from the first release that has it.
+ */
+export const SCHEMA = 1;
+const COMPAT = 1;
+export type SchemaRecord = { version: number; compat: number; by: string; at: number };
+
+function checkSchema() {
+  db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)'); // a no-op on any existing database
+  const raw = (db.prepare('SELECT value FROM kv WHERE key = ?').get('schema') as { value: string } | undefined)?.value;
+  let rec: SchemaRecord | null = null;
+  try {
+    rec = raw ? (JSON.parse(raw) as SchemaRecord) : null;
+  } catch {}
+  const have = { version: Number(rec?.version) || 0, compat: Number(rec?.compat) || 0, by: rec?.by ?? null };
+  if (have.compat > SCHEMA) {
+    const copies = [join(config.dataDir, 'schema-backups'), join(config.dataDir, 'updates')]
+      .flatMap((d) => {
+        try {
+          return readdirSync(d)
+            .filter((f) => /^servify-.*\.db$/.test(f))
+            .map((f) => join(d, f));
+        } catch {
+          return [];
+        }
+      })
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+    console.error(
+      [
+        '',
+        `  ✗ The data in ${config.dataDir} was changed by Servify ${have.by ?? 'a newer version'} in a way Servify ${config.version} can't read safely`,
+        `    (it needs schema ${have.compat} or newer; this version reads up to ${SCHEMA}). Nothing was changed.`,
+        '',
+        `    Start Servify ${have.by ?? 'that version'} or newer again${copies.length ? ', or go back to the data from before that change:' : '.'}`,
+        ...(copies.length ? [`      stop Servify, replace ${config.dbPath} with ${copies[0]}, delete servify.db-wal and servify.db-shm next to it, start Servify ${config.version}`, ...(copies.length > 1 ? [`    (other copies: ${copies.slice(1, 4).join(', ')})`] : [])] : []),
+        '',
+      ].join('\n'),
+    );
+    process.exit(78);
+  }
+  const next: SchemaRecord = {
+    version: Math.max(have.version, SCHEMA),
+    compat: Math.max(have.compat, COMPAT),
+    // The newest version that wrote the data: an older one opening it doesn't take that over.
+    by: SCHEMA >= have.version || !have.by ? config.version : have.by,
+    at: Date.now(),
+  };
+  // Raising the bar for older versions: keep a copy of the data they can still read first (only when there is data).
+  if (next.compat > have.compat && have.compat > 0) {
+    const dir = join(config.dataDir, 'schema-backups');
+    mkdirSync(dir, { recursive: true });
+    db.exec(`VACUUM INTO '${join(dir, `servify-${have.by ?? 'before'}-schema-${have.compat}.db`).replaceAll("'", "''")}'`);
+  }
+  if (next.version !== have.version || next.compat !== have.compat || next.by !== have.by) db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('schema', JSON.stringify(next));
+}
+checkSchema();
+/** The stored record (for the API and the upgrade test). */
+export function schemaRecord(): SchemaRecord | null {
+  const raw = (db.prepare('SELECT value FROM kv WHERE key = ?').get('schema') as { value: string } | undefined)?.value;
+  return raw ? (JSON.parse(raw) as SchemaRecord) : null;
+}
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL);

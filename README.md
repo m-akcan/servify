@@ -603,6 +603,14 @@ The new version has two minutes to serve the dashboard and reach Docker. If it c
 
 It needs **Start at login** to be on (something has to start Servify again) and an install from a release package or a plain copy — not a git checkout (`git pull && pnpm build`) and not the Docker image (pull or rebuild it). The same through the API: `GET /api/system/update`, `POST /api/system/update/check`, `POST /api/system/update` (owner only).
 
+### Rolling back, and which versions read your data
+
+An update that doesn't start properly is undone by itself (above): the previous folder **and the database copy from before the switch** go back, so the old version sees exactly the data it left.
+
+Going back by hand later — starting an older release on data a newer one has used — works as long as the older one can read that data. The database records which Servify last changed it and the oldest schema that can still read it. A Servify that is too old for the data **refuses to start before it writes anything**, and says what to do: start the newer version again, or put back a database copy from before the change (`~/.servify/updates/` holds the copy each update takes; `~/.servify/schema-backups/` the one taken when a version first makes the data unreadable for older ones). Most changes keep older versions reading the data; a release that doesn't says so in its notes. Releases up to 0.8.3 don't have this check.
+
+Every release is tested updating from the release before it and from **0.7.0**, the oldest version that updates straight to the newest: real data made by the old version, the real updater (signed release, self-test, database copy, folder swap, restart), then the data, the running containers (not recreated), a redeploy and a restore checked on the new one; two broken releases (one fails its self-test, one can't start) that must leave or bring back the good version and its data; and the old version started again on the upgraded data (`scripts/acceptance-upgrade.mjs`).
+
 ### Signed releases
 
 Every release since 0.3.0 carries `servify-v<version>.manifest.json` and `servify-v<version>.manifest.json.sig`: a detached Ed25519 signature over the exact bytes of the manifest. The manifest names the version and tag and, for every file of the release, its SHA-256 and size:
@@ -907,7 +915,7 @@ pnpm build && node scripts/release.mjs  # the release package (dist/servify-v<ve
 
 The acceptance script deploys, load-balances, scales, redeploys under load (asserting zero failed requests), kills replicas, checks the TCP proxy and variable references, then cleans up. Set `SERVIFY_TOKEN` when auth is on. The feature suite needs owner access (`SERVIFY_COOKIE` or `SERVIFY_AUTH=none`); `SERVIFY_DATA_DIR` adds the "no plaintext secrets on disk" check. Both default to `http://localhost:7700` — point `SERVIFY_URL` at a test instance.
 
-Every push and pull request runs all groups of `scripts/ci-acceptance.mjs` on GitHub (`.github/workflows/acceptance.yml`, one job per group), and so does every version tag: a release's draft is only made when they all pass. Each run starts its own Servify with a fresh data folder and the settings its suites need, and fails on any failed check, a suite that reports no checks, or containers and volumes left behind.
+Every push and pull request runs all groups of `scripts/ci-acceptance.mjs` on GitHub (the `upgrade` group needs `pnpm build` first: it packages this checkout) (`.github/workflows/acceptance.yml`, one job per group), and so does every version tag: a release's draft is only made when they all pass. Each run starts its own Servify with a fresh data folder and the settings its suites need, and fails on any failed check, a suite that reports no checks, or containers and volumes left behind.
 
 ## Security notes
 
