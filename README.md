@@ -897,6 +897,20 @@ Agents get the MCP tools `list_docker_containers` and `plan_container_migration`
 
 Every container, network and volume Servify creates carries `servify.*` labels, including a per-installation instance id, so multiple installations never interfere and a restart simply re-adopts what's running.
 
+## Compatibility
+
+From 1.0 on, updates within 1.x don't break what other tools build on. That covers:
+
+- **The REST API** under `/api`: every route in `surface.json`, with its method, path, parameters and the fields of its answers. Answers may gain fields; none is renamed, removed or changes its meaning or type.
+- **The MCP tools**: their names and arguments (new optional arguments may appear).
+- **The `servify` CLI**: its commands, flags and exit codes.
+- **The environment variables** this README documents (`SERVIFY_*`), both those you give Servify and those it gives your services (`SERVIFY_PROJECT`, `SERVIFY_SERVICE`, …).
+- **Your data**: an update reads everything an earlier 1.x release stored (see [Rolling back](#rolling-back-and-which-versions-read-your-data) for the other direction).
+
+Not covered: the dashboard's look and its internal API calls that aren't in `surface.json`, undocumented environment variables (test and tuning knobs), log and notification wording, and the layout of the data folder.
+
+Something that has to go is **deprecated first**: the release notes say so and what to use instead, the API answers with `Deprecation: true` (and `X-Servify-Deprecated` saying since when and what to use), and it keeps working for the rest of 1.x. It's removed only in 2.0. `surface.json` lists the whole surface, and CI fails when an item disappears without going through `deprecated` and `removed` (`node scripts/surface.mjs` checks, `--write` updates the list after adding something). Before 1.0 the same list is kept, but an item may still be removed in a minor release (listed under `removed`, and in the release notes).
+
 ## Development
 
 ```bash

@@ -32,7 +32,11 @@ jobs:
       - name: The tag matches package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: pnpm install --frozen-lockfile
+      - name: No known high or critical advisories in the production dependencies
+        run: pnpm audit --prod --audit-level high
       - run: pnpm typecheck
+      - name: Public surface (surface.json, the 1.x promise)
+        run: node --disable-warning=ExperimentalWarning scripts/surface.mjs
       - name: Release signing checks (throwaway key)
         run: node --disable-warning=ExperimentalWarning scripts/test-release-signing.mjs
       - run: pnpm build
