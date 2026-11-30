@@ -3,7 +3,7 @@ import { ProjectMark } from '../components/ProjectMark.tsx';
 import { useStore } from '../lib/store.ts';
 import { navigate, useRoute, projectPath } from '../lib/router.ts';
 import { Icon } from '../components/Icon.tsx';
-import { Tooltip, openMenuAt, Kbd, Modal, Button, toast } from '../components/ui.tsx';
+import { Tooltip, openMenuAt, Kbd, Modal, Button, toast, confirmDialog, toastError } from '../components/ui.tsx';
 import { openPalette } from '../components/CommandPalette.tsx';
 import { getThemePref, setThemePref } from '../lib/theme.ts';
 import { api } from '../lib/api.ts';
@@ -83,6 +83,62 @@ function LowDiskBanner({ connected }: { connected: boolean }) {
       <button className="btn btn-ghost btn-sm" onClick={() => setOpen(!open)}>
         {open ? 'Less' : 'What to do'}
       </button>
+    </div>
+  );
+}
+
+type DrillInfo = { since: number; from: { host: string | null; version: string | null; created: number | null } };
+
+/** A recovery drill copy (servify recover --drill): on every page, so nobody mistakes it for the real Servify. */
+function DrillBanner({ connected, owner }: { connected: boolean; owner: boolean }) {
+  const [drill, setDrill] = useState<DrillInfo | null>(null);
+  const [ended, setEnded] = useState(false);
+  useEffect(() => {
+    if (!connected) return;
+    let gone = false;
+    void api
+      .get<{ drill?: DrillInfo | null }>('/system')
+      .then((s) => !gone && setDrill(s.drill ?? null))
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [connected]);
+  if (!drill) return null;
+  const end = async () => {
+    const ok = await confirmDialog({
+      title: 'Make this the real Servify?',
+      body: 'Only when the original machine is gone for good. After a restart this copy runs scheduled backups (and their retention) to the off-site destinations, automatic DNS, certificates, notifications, jobs and git deploys — exactly what the original did. With both running, they would fight over the same backups and domains.',
+      confirm: 'End the drill',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.post('/system/drill/end');
+      setEnded(true);
+      toast({ title: 'The drill is over', body: 'Restart Servify to start backups, DNS and the rest.', tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  return (
+    <div className="drill-banner" role="status">
+      <Icon name="shield" size={15} />
+      <div className="lowdisk-text">
+        {ended ? (
+          <strong>No longer a drill — restart Servify to start backups, DNS, notifications and jobs.</strong>
+        ) : (
+          <>
+            <strong>Recovery drill.</strong> A copy restored {new Date(drill.since).toLocaleString()} from {drill.from.host ? <b className="mono">{drill.from.host}</b> : 'a backup'}
+            {drill.from.created ? <> (backup of {new Date(drill.from.created).toLocaleString()})</> : null}. It reaches nothing outside: off-site backups are read-only, and scheduled backups, jobs, DNS, certificates, notifications and git deploys are off.
+          </>
+        )}
+      </div>
+      {owner && !ended && (
+        <button className="btn btn-ghost btn-sm" onClick={() => void end()}>
+          End the drill
+        </button>
+      )}
     </div>
   );
 }
@@ -280,6 +336,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </header>
       {pwOpen && <MemberPassword onClose={() => setPwOpen(false)} />}
+      <DrillBanner connected={connected} owner={!member} />
       <LowDiskBanner connected={connected} />
       <main className="main">
         {children}

@@ -38,6 +38,7 @@ import { minuteOf } from './cron.ts';
 import { anyPending, dropPending, readBeat, reportOutcome, stepSchedule, writeBeat, type CatchUpInfo } from './schedstate.ts';
 import type { BackupMethod, BackupRecord, BackupTest, DatabaseKind, SafetyBackupConfig, Service, VolumeRecord } from './types.ts';
 import { isCopyingData } from './relocate.ts';
+import { inDrill, refuseInDrill, skipInDrill } from './drill.ts';
 
 export const HELPER_IMAGE = 'alpine:3.20';
 // Docker's default log driver keeps a copy of everything a container prints. For a helper that prints the archive
@@ -410,6 +411,7 @@ async function runBackup(svc: Service, trigger: Trigger, actor: Actor, destinati
   if (!method) throw new HttpError(400, `${svc.name} has no data to back up (no volumes and not a known database)`);
   const d = destinationById(destinationId ?? svc.backup?.destinationId ?? 'local');
   if (!d) throw new HttpError(400, 'backup destination not found');
+  if (d.type !== 'local') refuseInDrill(`backups to ${d.name}`);
   // Low-disk protection on the data disk: nothing new is written to a folder on it (S3 needs no disk here). The
   // backup a restore takes first is the exception — restores stay possible; it is held to the reserve check instead.
   const full = trigger === 'pre-restore' ? null : backupDiskBlock(d);
@@ -531,6 +533,7 @@ export async function deleteBackup(actor: Actor, backupId: string) {
   if (!b) throw new HttpError(404, 'backup not found');
   if (b.status === 'running') throw new HttpError(409, 'that backup is still running');
   if (testing.has(b.id)) throw new HttpError(409, 'that backup is being test-restored — wait for it to finish');
+  if (destinationById(b.destinationId)?.type !== 'local') refuseInDrill('deleting backups at an off-site destination');
   try {
     await removeObject(b);
   } catch (e) {
@@ -733,7 +736,8 @@ async function runRestore(actor: Actor, svc: Service, b: BackupRecord) {
       if (problem) throw new Error(`no safety backup before the restore: ${problem} — nothing was changed`);
     }
     restoreState(b.id, { step: 'taking a safety backup of the current data' });
-    safety = await runBackup(svc, 'pre-restore', actor, b.destinationId);
+    // In a recovery drill an off-site destination is read-only: the safety backup stays on this machine.
+    safety = await runBackup(svc, 'pre-restore', actor, inDrill() && d?.type !== 'local' ? 'local' : b.destinationId);
     restoreState(b.id, { safetyBackupId: safety.id });
     await ensureHelper(svc);
 
@@ -1381,6 +1385,9 @@ export function startBackups() {
   // Older versions staged every backup and restore here.
   rmSync(join(config.dataDir, 'tmp'), { recursive: true, force: true });
   void sweepScratch();
+  // A recovery drill: no scheduled backups, and no clean-up at destinations (an upload "interrupted" in this copy's
+  // records may be one the real Servify is still making).
+  if (skipInDrill('scheduled backups and clean-up at destinations')) return;
   void cleanPending();
   setInterval(() => void cleanPending(), 60_000).unref();
   prevMinute = readBeat('backups');

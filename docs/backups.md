@@ -43,4 +43,24 @@ servify recover --key servify-recovery-key.json --bucket <bucket> --endpoint <ht
 
 (`--list` shows the backups there, `--name <file>` picks one, newest by default; or give a downloaded `.svfbak` file instead of the bucket options.) It decrypts and checks the backup and writes the database, the master key and the upload sources into the data folder (`SERVIFY_DATA_DIR`, default `~/.servify`). It refuses while a Servify runs there, and refuses a folder that already holds one unless you pass `--force`, which moves it aside rather than deleting it. Then start Servify. Services that ran on the old machine come back **stopped**, because their images and data were there. **Settings → Servify backup → Recovery** brings them back one by one: it redeploys each service (a fresh pull or build) and then restores its volumes from their newest backup on an off-site destination. Volumes without one start empty, and the list says so. Services on added servers keep running there the whole time; their agents reconnect, and Servify takes them over again, as long as the new machine answers on the same agent address (`SERVIFY_AGENT_PUBLIC_HOST` or its DNS name).
 
+#### Recovery drills
+
+A backup you've never restored is a hope, not a plan. A **drill** restores a copy of this Servify from its own backup somewhere else, while the real one keeps running, so you can see that it really brings everything back:
+
+```bash
+SERVIFY_DATA_DIR=~/servify-drill servify recover servify-….svfbak --key servify-recovery-key.json --drill
+SERVIFY_DATA_DIR=~/servify-drill SERVIFY_PORT=7710 SERVIFY_PROXY_PORT=8090 servify start
+```
+
+A drill copy holds the same settings, credentials and backup records as the real Servify, so it **reaches nothing outside**:
+
+- **Off-site backup destinations are read-only.** Every write and delete is refused, so the real Servify's backups stay exactly as they are: no new backups there, no retention, no clean-up of uploads. A restore's safety backup goes to the drill machine instead.
+- **Off entirely:** scheduled backups and jobs, Servify's own backup, automatic DNS, certificate orders, notifications and phone pushes, commit statuses, git deploys, uptime and update checks.
+- **Its own instance id**, and its recovery refuses a Docker that also holds the original Servify. The restored records name the same volumes, so restoring there would overwrite the original's data. Run a drill on another machine, or on another Docker (a VM).
+- **A banner** on every page says it's a drill.
+
+Then bring services back under **Settings → Servify backup → Recovery**, as in a real recovery, and check their data. If the real machine is lost for good meanwhile, **End the drill** (in the banner, owner only) makes the copy the real Servify: after a restart it runs backups, DNS and everything else again. `POST /api/system/drill/end`, and `GET /api/system` says `drill` (when it was restored and from where; `null` on a real Servify).
+
+The release tests run a drill end to end (`scripts/acceptance-drill.mjs`): a backed-up service restored from S3 with its data, the bucket unchanged afterwards, nothing notified, and backups, DNS and Servify's own backup refused.
+
 API (owner only): `GET`/`PUT /api/settings/self-backup` (`{"enabled", "destinationId", "hour", "keep", "includeUploads"}`), `POST /api/settings/self-backup/key` (a new key, returned once), `POST /api/settings/self-backup/run`, `GET /api/recovery`, `POST /api/recovery/run`, `POST /api/recovery/dismiss`.

@@ -38,6 +38,7 @@ import { destinationById, type Destination } from './settings.ts';
 import { tarEnd, tarHeader, tarPad } from './tar.ts';
 import { HttpError, id as newId } from './util.ts';
 import type { Actor } from './events.ts';
+import { drill, inDrill, refuseInDrill } from './drill.ts';
 
 // ───────────────────────────── settings and runs ─────────────────────────────
 
@@ -264,6 +265,7 @@ export function runSelfBackup(trigger: SelfBackupRun['trigger'] = 'manual'): Pro
 
 /** Start one and return at once (the API): the dashboard follows the run list. */
 export function startSelfBackup(actor: Actor) {
+  refuseInDrill('Servify’s own backup');
   const s = selfBackupSettings();
   if (!s.publicKey) throw new HttpError(400, 'create the recovery key first');
   if (!s.destinationId || !destinationById(s.destinationId)) throw new HttpError(400, 'choose where the backups go first');
@@ -427,11 +429,30 @@ export function dismissRecovery(actor: Actor) {
  * Bring back every service the restore left stopped: redeploy it (a fresh pull or build: the images were on the old
  * machine) and then restore its volumes from their latest off-site backup, one service at a time.
  */
+/**
+ * A drill's recovery must not run on a Docker that also holds the original Servify: the restored records name the same
+ * volumes and networks, so restoring a service there would empty the original's data. Null when this Docker is clear.
+ */
+async function drillDockerConflict(): Promise<string | null> {
+  const { docker } = await import('./docker.ts');
+  const { volumesTable } = await import('./db.ts');
+  const original = drill()?.from.instance;
+  const theirs = original ? await docker.listContainers([`servify.instance=${original}`]).catch(() => []) : [];
+  const names = new Set((await docker.listVolumes().catch(() => [])).map((v: { Name: string }) => v.Name));
+  const clash = volumesTable.all().filter((v) => (!v.nodeId || v.nodeId === 'local') && names.has(v.dockerName));
+  if (!theirs.length && !clash.length) return null;
+  return `this Docker also holds the original Servify (${theirs.length ? `${theirs.length} of its container${theirs.length === 1 ? '' : 's'}` : `the volume${clash.length === 1 ? '' : 's'} ${clash.slice(0, 3).map((v) => v.dockerName).join(', ')}`}): restoring here would overwrite its data. Run the drill on another machine or Docker`;
+}
+
 export async function runRecovery(actor: Actor, only?: string[]) {
   const raw = kv.get('recovery.pending');
   if (!raw) throw new HttpError(404, 'nothing to recover');
   const st = JSON.parse(raw) as RecoveryState;
   if (st.running) throw new HttpError(409, 'the recovery is already running');
+  if (inDrill()) {
+    const why = await drillDockerConflict();
+    if (why) throw new HttpError(409, why);
+  }
   st.running = true;
   saveRecovery(st);
   void (async () => {

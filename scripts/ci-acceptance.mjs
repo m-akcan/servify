@@ -143,6 +143,7 @@ const GROUPS = {
       suites: [{ name: 'mobileapp', script: F, only: 'mobileapp' }],
     },
   ],
+  recovery: [{ name: 'recovery drill', standalone: true, suites: [{ name: 'recovery drill', script: 'scripts/acceptance-drill.mjs', env: (ctx) => ({ DRILL_WORK: join(ctx.tmp, 'drill') }) }] }],
   upgrade: [
     { name: 'from the previous release', standalone: true, suites: [{ name: 'upgrade (previous)', script: 'scripts/acceptance-upgrade.mjs', env: (ctx) => ({ UPGRADE_FROM: 'previous', UPGRADE_WORK: join(ctx.tmp, 'upgrade') }) }] },
     { name: `from ${UPGRADE_FLOOR}`, standalone: true, suites: [{ name: `upgrade (${UPGRADE_FLOOR})`, script: 'scripts/acceptance-upgrade.mjs', env: (ctx) => ({ UPGRADE_FROM: UPGRADE_FLOOR, UPGRADE_WORK: join(ctx.tmp, 'upgrade') }) }] },

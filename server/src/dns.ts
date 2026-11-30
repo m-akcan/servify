@@ -26,6 +26,7 @@ import { statusDomains } from './uptimeshared.ts';
 import { isLocalHost } from './certs.ts';
 import { INSTANCE_ID } from './engine.ts';
 import { HttpError } from './util.ts';
+import { refuseInDrill } from './drill.ts';
 
 const API = (process.env.SERVIFY_CLOUDFLARE_API || 'https://api.cloudflare.com/client/v4').replace(/\/$/, '');
 const IP_URL = process.env.SERVIFY_PUBLIC_IP_URL || 'https://1.1.1.1/cdn-cgi/trace';
@@ -98,6 +99,7 @@ const IPV6 = /^[0-9a-f:]+$/i;
 const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 export async function updateDns(actor: Actor, body: unknown) {
+  refuseInDrill('automatic DNS');
   const prev = dnsSettings();
   const raw = (body ?? {}) as Record<string, unknown>;
   const parsed = dnsSchema.safeParse({ ...prev, ...raw, target: raw.target ?? prev.target });
@@ -200,6 +202,7 @@ async function targetOf(s: DnsSettings): Promise<{ type: 'A' | 'AAAA' | 'CNAME';
 
 /** Bring the zones in step with the routed names. One run at a time; a second call waits for the running one. */
 export function syncDns(): Promise<Status> {
+  refuseInDrill('automatic DNS');
   if (syncing) return syncing;
   syncing = (async () => {
     while (taking) await taking.catch(() => {});
@@ -308,6 +311,7 @@ export type TakeOverResult = { taken: string[]; skipped: { host: string; why: st
  * some names (default: every routed name).
  */
 export async function takeOverDns(actor: Actor, hosts?: unknown): Promise<TakeOverResult & ReturnType<typeof publicDns>> {
+  refuseInDrill('automatic DNS');
   const s = dnsSettings();
   if (!s.enabled || !s.token) throw new HttpError(400, 'turn automatic DNS on first');
   if (hosts !== undefined && (!Array.isArray(hosts) || hosts.some((h) => typeof h !== 'string'))) throw new HttpError(400, 'hosts must be a list of host names');

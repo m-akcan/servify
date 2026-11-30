@@ -85,6 +85,7 @@ import { mobileAppInfo, mobileAppFile, openMobileApp, parseRange, refreshMobileA
 import { checkCall, isScoped, inReach, reachIds, eventFor, isUploadService } from './scopes.ts';
 import { readFeed, listAlerts, latestAlertId, phoneOf, devicePushState, setDevicePush, forgetPushDevice, testDevice, pushSummary } from './push.ts';
 import { listServiceFiles, getServiceFile, serviceFileBytes, setServiceFile, deleteServiceFile, type SetFileInput } from './files.ts';
+import { drill, endDrill } from './drill.ts';
 
 type Env = { Variables: { principal: Principal } };
 
@@ -594,6 +595,11 @@ const dep = (c: Context<Env>, d: Parameters<typeof ops.serializeDeployment>[0]) 
 
 // ───────────────────────────── system ─────────────────────────────
 
+// Turn a recovery drill copy into the real Servify (the old machine is gone): backups, DNS and the rest start with the next start.
+api.post('/system/drill/end', (c) => {
+  ownerOnly(c);
+  return c.json(endDrill(actor(c)));
+});
 api.get('/system', async (c) => {
   let dockerInfo: any = null;
   try {
@@ -621,6 +627,8 @@ api.get('/system', async (c) => {
     authMode: config.authMode,
     /** Low disk space protection: the disks Servify writes to, their lines, and what is paused or refused. */
     disk: diskState(),
+    /** A recovery drill copy (drill.ts): when it was restored and from where; null on a real Servify. */
+    drill: drill(),
     actor: actor(c),
     scope: c.get('principal').scope,
   });

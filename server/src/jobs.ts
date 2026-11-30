@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { config } from './config.ts';
 import { backfillDatabaseKinds } from './backups.ts';
 import { diskBlock } from './diskguard.ts';
+import { inDrill } from './drill.ts';
 
 const AUTOSCALER: Actor = { type: 'system', name: 'autoscaler' };
 const GIT: Actor = { type: 'system', name: 'git-watcher' };
@@ -56,6 +57,7 @@ async function autoscale() {
 const checkedHeads = new Map<string, string>();
 
 async function gitWatch() {
+  if (inDrill()) return; // pushes deploy on the real Servify
   for (const svc of servicesTable.all()) {
     if (!svc.autoDeploy || svc.source.type !== 'git' || svc.stopped || isDeploying(svc.id)) continue;
     // Low disk space: no build now (it would fail, and fail again every minute); the new commit deploys once there is room.

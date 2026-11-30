@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, features, api, auth, special, migrate, servers, extra, upgrade]
+        group: [core, features, api, auth, special, migrate, servers, extra, upgrade, recovery]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

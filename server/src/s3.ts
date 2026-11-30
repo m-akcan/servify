@@ -30,7 +30,19 @@ function target(d: Destination, key: string): URL {
   return u;
 }
 
+/**
+ * Set by the server in a recovery drill (drill.ts): off-site destinations are then read-only — every request but GET
+ * and HEAD is refused before it is signed, whoever makes it. (A hook rather than an import: `servify recover` uses this
+ * client before any database exists.)
+ */
+let readOnlyReason: (() => string | null) | null = null;
+export function setS3ReadOnly(fn: () => string | null) {
+  readOnlyReason = fn;
+}
+
 function sign(d: Destination, method: string, u: URL, extra: Record<string, string> = {}): Record<string, string> {
+  const ro = method !== 'GET' && method !== 'HEAD' ? readOnlyReason?.() : null;
+  if (ro) throw new Error(ro);
   const region = d.region || 'us-east-1';
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');

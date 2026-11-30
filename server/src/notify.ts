@@ -10,6 +10,7 @@ import { config } from './config.ts';
 import { HttpError } from './util.ts';
 import { recordHealth, channelHealth, isFailing, SendError, scrub } from './notifyhealth.ts';
 import { recordAlert, pushAlert } from './push.ts';
+import { inDrill } from './drill.ts';
 
 export type Notice = {
   event: NotifyEvent;
@@ -203,6 +204,8 @@ function warnOthers(failed: Channel, problem: string) {
 
 /** Send a notice to every enabled channel subscribed to its event (and to phones with push alerts). Never throws. */
 export function notify(n: Notice) {
+  // A recovery drill sends nothing: the channels, phones and webhooks belong to the real Servify.
+  if (inDrill()) return console.log(`  [drill] notification not sent: ${n.title}`);
   try {
     if (n.dedupeKey) {
       const last = recent.get(n.dedupeKey) ?? 0;

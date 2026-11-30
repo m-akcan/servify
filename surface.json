@@ -196,6 +196,7 @@
     "POST /settings/self-backup/key",
     "POST /settings/self-backup/run",
     "POST /settings/webhooks/rotate",
+    "POST /system/drill/end",
     "POST /system/update",
     "POST /system/update/check",
     "POST /tokens",

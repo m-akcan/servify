@@ -2,6 +2,18 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.8 — unreleased
+
+### Recovery drills
+
+`servify recover … --drill` restores a copy of your Servify from its own backup to check that the backup really brings everything back, while the real one keeps running. The copy reaches nothing outside:
+- Off-site backup destinations are read-only. Nothing is written there or deleted, and a restore's safety backup stays on the drill machine.
+- Scheduled backups and jobs, Servify's own backup, automatic DNS, certificate orders, notifications, git deploys, uptime and update checks are off.
+- It gets its own instance id, and its recovery refuses a Docker that also runs the original, which would overwrite the original's volumes.
+- A banner says it's a drill, and **End the drill** makes it the real Servify if the original is lost for good.
+
+The release tests now run a drill end to end. It's also the first end-to-end test of Servify's own backup and `servify recover`.
+
 ## 0.8.7 — 2026-11-30
 
 ### Security
