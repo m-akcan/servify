@@ -27,6 +27,14 @@ export const SCHEMA = 1;
 const COMPAT = 1;
 export type SchemaRecord = { version: number; compat: number; by: string; at: number };
 
+/** a < b for release versions (1.10.0 > 1.9.3; anything unparsable counts as older). */
+function olderVersion(a: string, b: string): boolean {
+  const p = (v: string) => v.split(/[.-]/).slice(0, 3).map((x) => Number(x) || 0);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+
 function checkSchema() {
   db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)'); // a no-op on any existing database
   const raw = (db.prepare('SELECT value FROM kv WHERE key = ?').get('schema') as { value: string } | undefined)?.value;
@@ -63,8 +71,8 @@ function checkSchema() {
   const next: SchemaRecord = {
     version: Math.max(have.version, SCHEMA),
     compat: Math.max(have.compat, COMPAT),
-    // The newest version that wrote the data: an older one opening it doesn't take that over.
-    by: SCHEMA >= have.version || !have.by ? config.version : have.by,
+    // The newest version that wrote the data (by version number): an older one opening it doesn't take that over.
+    by: !have.by || !olderVersion(config.version, have.by) ? config.version : have.by,
     at: Date.now(),
   };
   // Raising the bar for older versions: keep a copy of the data they can still read first (only when there is data).

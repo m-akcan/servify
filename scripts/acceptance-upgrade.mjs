@@ -457,7 +457,10 @@ async function main() {
   const w = await api('GET', `/services/${web.id}`).catch(() => null);
   check(`${from}: the secret still reads back`, w?.env?.API_SECRET === secret);
   const sc3 = schema();
-  check(`${from} leaves the newer schema record alone`, sc3?.by === current && sc3?.compat === 1, JSON.stringify(sc3));
+  // Never lowered by an older version; a release from before the record (≤ 0.8.3) doesn't touch it at all. (0.8.4 still
+  // wrote its own version as "by" for data of the same schema; from 0.8.5 the newest version stays.)
+  const hasRecord = !newer('0.8.4', from);
+  check(`${from} doesn't lower the schema record`, sc3 && sc3.version >= sc.version && sc3.compat >= sc.compat && (hasRecord || sc3.by === current), JSON.stringify(sc3));
   sinkServer.close();
 }
 
