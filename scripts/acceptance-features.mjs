@@ -3986,7 +3986,10 @@ networks:
     check('same data (redis, on the server)', got === 'kept-remote', got);
     check('old containers stopped with restart policy "no" on the server', policy(`${MPFX}-remote-web-1`) === 'no exited' && policy(`${MPFX}-remote-cache-1`) === 'no exited');
     const rm = await api('POST', `/migrate/runs/${run.id}/remove-old`);
-    check('remove the old containers on the server, volumes kept', rm.removed.length === 2 && !onNode("docker ps -a --format '{{.Names}}'").includes(`${MPFX}-remote-web-1`) && onNode('docker volume ls -q').includes(`${MPFX}-remote_data`), JSON.stringify({ removed: rm.removed, problems: rm.problems, error: rm.error }).slice(0, 300));
+    // The server's Docker can list a container for a moment after it was removed through the agent: give it a few seconds.
+    const goneOnNode = await waitFor(async () => !onNode("docker ps -a --format '{{.Names}}'").includes(`${MPFX}-remote-web-1`), 15_000, 'old container gone on the server');
+    const volsOnNode = onNode('docker volume ls -q');
+    check('remove the old containers on the server, volumes kept', rm.removed.length === 2 && !!goneOnNode && volsOnNode.includes(`${MPFX}-remote_data`), JSON.stringify({ removed: rm.removed, problems: rm.problems, error: rm.error, stillListed: !goneOnNode ? onNode("docker ps -a --format '{{.Names}} {{.Status}}'").split('\n').filter((l) => l.includes(MPFX)) : [], dataVolume: volsOnNode.includes(`${MPFX}-remote_data`) }).slice(0, 400));
 
     // ── a host folder on the server copied into a volume there
     const FOLD = `/srv/${MPFX}-data`;
