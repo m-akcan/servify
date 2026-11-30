@@ -21,6 +21,7 @@ import { bus } from './events.ts';
 import { notify } from './notify.ts';
 import type { CertRecord, PublicCert } from './types.ts';
 import { statusDomains } from './uptimeshared.ts';
+import { inDrill } from './drill.ts';
 
 x509.cryptoProvider.set(webcrypto as any);
 const ALG = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' } as const;
@@ -188,6 +189,7 @@ async function selfCheck(host: string): Promise<string | null> {
 const inflight = new Set<string>();
 
 async function issue(host: string, opts: { skipCheck?: boolean } = {}) {
+  if (inDrill()) return; // the domains point at the real Servify: failed checks would count against their limits
   if (inflight.has(host)) return;
   inflight.add(host);
   const prev = certsTable.get(host);

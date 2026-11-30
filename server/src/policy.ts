@@ -254,6 +254,7 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   'GET /system/update': { level: 'owner', ownerMessage: SETTINGS },
   'POST /system/update/check': { level: 'owner', ownerMessage: SETTINGS },
   'PUT /system/update/settings': { level: 'owner', ownerMessage: SETTINGS },
+  'POST /system/drill/end': { level: 'owner', ownerMessage: SETTINGS },
   'POST /system/update': { level: 'owner', ownerMessage: SETTINGS },
   'POST /mobile/app/check': { level: 'owner', ownerMessage: SETTINGS },
   'PUT /settings/autostart': { level: 'owner', ownerMessage: SETTINGS },

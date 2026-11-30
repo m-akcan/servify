@@ -14,12 +14,15 @@
  *                              locked out? On the Servify machine (needs the data folder): set a new owner password,
  *                              allow password sign-in everywhere again and end every dashboard session
  *   servify auth status        the password policy, passkeys, sessions and signed-in phones (local)
- *   servify recover <file.svfbak> --key <recovery key file or line> [--force]   bring this Servify back from its own
+ *   servify recover <file.svfbak> --key <recovery key file or line> [--force] [--drill]   bring this Servify back from its own
  *                              backup on a new (or wiped) machine, into SERVIFY_DATA_DIR (default ~/.servify). From a
  *                              bucket instead of a file: --bucket b --endpoint url [--region r] [--prefix p]
  *                              --access-key-id id --secret-access-key-file f [--path-style] [--name <file>] (newest
  *                              by default; --list shows them). Services that ran here come back stopped and are
  *                              brought back from the dashboard (Settings → Servify backup → Recovery)
+ *                              --drill: a copy to test the backup while the real Servify keeps running; it reaches
+ *                              nothing outside (off-site destinations read-only, no scheduled backups, jobs, DNS,
+ *                              certificates, notifications, git polling or update checks)
  *   servify reclaim [--dry-run] [--yes] [--skip-safety-backup]   on the Servify machine: list what Servify left behind
  *                              here that nothing uses (volumes of deleted services, their images, stopped containers,
  *                              networks of deleted projects) and delete it after a confirmation; --dry-run only lists
@@ -281,9 +284,25 @@ async function recoverCommand(args) {
       }
     }
     sql.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('recovery.pending', JSON.stringify({ restoredAt: Date.now(), from: { created: header.created, host: header.host, version: header.version }, items }));
+    // A drill (server/src/drill.ts): this copy reaches nothing outside while the real Servify keeps running.
+    const drill = flag('--drill');
+    if (drill) {
+      // Its own instance id: on a Docker that also runs the original, neither may take the other's containers for its
+      // own (and the drill's recovery refuses such a Docker anyway — the volume names come from the same records).
+      const put = sql.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+      const original = sql.prepare("SELECT value FROM kv WHERE key = 'instance_id'").get()?.value ?? null;
+      const { randomBytes } = await import('node:crypto');
+      put.run('instance_id', `ins_drill${randomBytes(6).toString('hex')}`);
+      put.run('drill', JSON.stringify({ since: Date.now(), from: { created: header.created ?? null, host: header.host ?? null, version: header.version ?? null, instance: original } }));
+    }
     sql.close();
     if (process.env.SERVIFY_MASTER_KEY) console.log('note: SERVIFY_MASTER_KEY is set here; it must be the same value as on the old machine (or unset it: the master key from the backup is in master.key)');
-    console.log(`\nServify is restored into ${config.dataDir}.`);
+    console.log(`\nServify is restored into ${config.dataDir}${drill ? ' as a RECOVERY DRILL' : ''}.`);
+    if (drill) {
+      console.log('  This copy reaches nothing outside: off-site backup destinations are read-only, and scheduled backups, jobs,');
+      console.log('  DNS, certificates, notifications, git polling and update checks are off. Give it its own ports (SERVIFY_PORT,');
+      console.log('  SERVIFY_PROXY_PORT, SERVIFY_HTTPS_PORT, SERVIFY_AGENT_PORT) if the real Servify runs on this machine.');
+    }
     console.log(`  ${items.length} service${items.length === 1 ? '' : 's'} that ran on the old machine wait${items.length === 1 ? 's' : ''} stopped. Start Servify (servify start, or servify service install),`);
     console.log('  then open Settings → Servify backup → Recovery: it redeploys them and restores their volumes from their latest off-site backups.');
     console.log('  Added servers reconnect by themselves if this machine answers on the same agent address (SERVIFY_AGENT_PUBLIC_HOST / DNS).');

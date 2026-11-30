@@ -13,6 +13,7 @@ import { recordActivity, type Actor } from './events.ts';
 import { getSettings } from './settings.ts';
 import { HttpError } from './util.ts';
 import type { Deployment } from './types.ts';
+import { inDrill } from './drill.ts';
 
 const API = (process.env.SERVIFY_GITHUB_API || 'https://api.github.com').replace(/\/$/, '');
 const MASK = '••••••••';
@@ -62,6 +63,7 @@ const sent = new Map<string, string>();
 
 /** Called on every deployment change: report it when the commit and the state are new. Never throws. */
 export function reportDeployment(dep: Deployment) {
+  if (inDrill()) return; // the commits belong to the real Servify's deploys
   try {
     if (!dep.commitSha || dep.trigger === 'rollback' || dep.trigger === 'restart') return;
     const src = dep.config?.source;

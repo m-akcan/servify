@@ -14,6 +14,7 @@ import { mountsFor, hostMountsFor, sharedWriteOwners } from './volumes.ts';
 import { anyPending, dropPending, pruneSchedState, readBeat, reportOutcome, stepSchedule, writeBeat, type CatchUpInfo } from './schedstate.ts';
 import { placeServiceFiles } from './files.ts';
 import { hardeningHostConfig } from './hardening.ts';
+import { refuseInDrill } from './drill.ts';
 
 const running = new Set<string>();
 const SCHEDULER: Actor = { type: 'system', name: 'scheduler' };
@@ -68,6 +69,7 @@ export function recordSkip(svc: Service, reason: string) {
 }
 
 export async function runJob(svc: Service, trigger: JobRun['trigger'], actor: Actor, opts: { catchUp?: CatchUpInfo | null } = {}): Promise<JobRun> {
+  refuseInDrill('running jobs'); // a job may mail people, bill, call webhooks: the real Servify's job
   // Loaded before the overlap check: from `running.has` to `running.add` nothing may await.
   const { isRestoring } = await import('./backups.ts');
   if (running.has(svc.id)) throw new HttpError(409, `${svc.name} is already running`);
