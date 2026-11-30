@@ -59,17 +59,27 @@ export function checkHostPath(raw: string, node: string | boolean = LOCAL): stri
     throw new HttpError(403, local || !nodeId ? 'host folders are off — start Servify with SERVIFY_HOST_MOUNTS=/folder/one,/folder/two to allow folders under those paths' : `host folders are off on ${nodeName(nodeId)} — allow the folders its services may use under Servers → ${nodeName(nodeId)} → Host folders`);
   }
   if (!raw?.trim().startsWith('/') || raw.split('/').includes('..')) throw new HttpError(400, 'a host folder must be an absolute path without ".."');
-  const check = (p: string) => {
+  // On this machine the allowed folders are also known by their real paths (a symlink on the way, e.g. macOS's
+  // /var → /private/var): the path as given may sit under either form, its real path must sit under a real one.
+  const realOf = (a: string) => {
+    try {
+      return realpathSync(a);
+    } catch {
+      return a;
+    }
+  };
+  const allowedReal = local ? allowed.map(realOf) : allowed;
+  const check = (p: string, list: string[]) => {
     if (p === '/' || DENY.some((d) => under(p, d)) || /docker\.sock/.test(p) || (local && under(p, config.dataDir))) throw new HttpError(403, `${p} can't be mounted (system folders, the Docker socket and Servify's data are off limits)`);
-    if (!allowed.some((a) => under(p, a))) throw new HttpError(403, `${p} is not under ${listName} (${allowed.join(', ')})`);
+    if (!list.some((a) => under(p, a))) throw new HttpError(403, `${p} is not under ${listName} (${allowed.join(', ')})`);
   };
   const p = posix.normalize(raw.trim()).replace(/(.)\/+$/, '$1');
-  check(p);
+  check(p, [...new Set([...allowed, ...allowedReal])]);
   if (local) {
     // Docker would silently create a missing folder (that's how "/path/to/media" mounts happen): refuse instead.
     if (!existsSync(p)) throw new HttpError(400, `${p} doesn't exist on this machine`);
     const real = realpathSync(p);
-    check(real);
+    check(real, allowedReal);
     // A single file can be mounted too (a config file kept in place); sockets, devices and pipes never are.
     const st = statSync(real);
     if (!st.isDirectory() && !st.isFile()) throw new HttpError(403, `${p} is ${st.isSocket() ? 'a socket' : st.isCharacterDevice() || st.isBlockDevice() ? 'a device file' : 'a pipe'} — only folders and regular files can be mounted`);

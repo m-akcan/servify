@@ -15,7 +15,7 @@
  * DOCKER_CONFIG (a scratch folder, never ~/.docker; Servify must run with the same one) enables the registry-login
  * checks: the test writes a login for a local password-protected registry there.
  *
- * Streaming backups (ONLY=backups runs just that section) start their own MinIO container (servify-acc-minio, removed
+ * Streaming backups (ONLY=backups runs just that section) start their own MinIO container (servify-acc-minio, Chainguard's build — SERVIFY_ACC_S3_IMAGE / SERVIFY_ACC_MC_IMAGE to change; removed
  * afterwards). Run Servify — and this script — with SERVIFY_S3_PART_MB=5 so a modest volume goes up in many parts.
  *
  * Scoped API tokens (ONLY=tokens): needs sign-in on (not SERVIFY_AUTH=none) and SERVIFY_COOKIE, plus SERVIFY_DATA_DIR
@@ -112,6 +112,9 @@ import https from 'node:https';
 import tls from 'node:tls';
 import { networkInterfaces } from 'node:os';
 
+/** An S3 server for the backup checks, and its client. MinIO's own images are gone from Docker Hub and quay.io; Chainguard builds both from source (server: entrypoint `minio`, client: entrypoint `mc`, both as uid 65532). */
+const S3_IMAGE = process.env.SERVIFY_ACC_S3_IMAGE || 'cgr.dev/chainguard/minio:latest';
+const MC_IMAGE = process.env.SERVIFY_ACC_MC_IMAGE || 'cgr.dev/chainguard/minio-client:latest';
 const BASE = process.env.SERVIFY_URL ?? 'http://localhost:7700';
 const PROXY = Number(process.env.SERVIFY_PROXY_PORT ?? 8080);
 const HTTPS_PORT = Number(process.env.SERVIFY_HTTPS_PORT ?? 8443);
@@ -269,10 +272,10 @@ async function streamingBackupChecks(P) {
   const pass = randomBytes(20).toString('hex');
   const dockerEnv = { ...process.env, MINIO_ROOT_USER: user, MINIO_ROOT_PASSWORD: pass, MC_HOST_acc: `http://${user}:${pass}@127.0.0.1:9000` };
   execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' });
-  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -p 127.0.0.1::9000 minio/minio:latest server /data`, { env: dockerEnv, stdio: 'ignore' });
+  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD --tmpfs /data:rw,uid=65532,gid=65532 -p 127.0.0.1::9000 ${S3_IMAGE} server /data`, { env: dockerEnv, stdio: 'ignore' });
   cleanups.push(async () => execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' }));
   const minioPort = Number(execSync(`docker port ${MINIO} 9000/tcp`).toString().trim().split(':').pop());
-  const mc = (args) => execSync(`docker exec -e MC_HOST_acc ${MINIO} mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  const mc = (args) => execSync(`docker run --rm --network container:${MINIO} -e MC_HOST_acc ${MC_IMAGE} --config-dir /tmp/mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
   await waitFor(async () => (mc('ready acc'), true), 30_000, 'minio');
   mc('mb -p acc/servify-acc');
   const incomplete = () => mc('ls --incomplete -r acc/servify-acc').trim();
@@ -1305,10 +1308,10 @@ async function diskChecks() {
   const pass = randomBytes(20).toString('hex');
   const dockerEnv = { ...process.env, MINIO_ROOT_USER: user, MINIO_ROOT_PASSWORD: pass, MC_HOST_acc: `http://${user}:${pass}@127.0.0.1:9000` };
   execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' });
-  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -p 127.0.0.1::9000 minio/minio:latest server /data`, { env: dockerEnv, stdio: 'ignore' });
+  execSync(`docker run -d --name ${MINIO} --log-driver none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD --tmpfs /data:rw,uid=65532,gid=65532 -p 127.0.0.1::9000 ${S3_IMAGE} server /data`, { env: dockerEnv, stdio: 'ignore' });
   cleanups.push(async () => execSync(`docker rm -f -v ${MINIO}`, { stdio: 'ignore' }));
   const minioPort = Number(execSync(`docker port ${MINIO} 9000/tcp`).toString().trim().split(':').pop());
-  const mc = (args) => execSync(`docker exec -e MC_HOST_acc ${MINIO} mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  const mc = (args) => execSync(`docker run --rm --network container:${MINIO} -e MC_HOST_acc ${MC_IMAGE} --config-dir /tmp/mc ${args}`, { env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
   await waitFor(async () => (mc('ready acc'), true), 30_000, 'minio');
   mc('mb -p acc/servify-acc');
   const s3 = await api('POST', '/settings/backups/destinations', { name: 'acc-disk-minio', type: 's3', endpoint: `http://127.0.0.1:${minioPort}`, region: 'us-east-1', bucket: 'servify-acc', prefix: 'disk', accessKeyId: user, secretAccessKey: pass, forcePathStyle: true });
@@ -1406,7 +1409,8 @@ async function diskChecks() {
     check('the database got no log, metric or access-log rows for it meanwhile', rows('logs', 'ts', t) === 0 && rows('metrics', 't', t + 10_000) === 0 && rows('access_log', 'ts', t) === 0, `${rows('logs', 'ts', t)} ${rows('metrics', 't', t + 10_000)} ${rows('access_log', 'ts', t)}`);
   }
 
-  // ── Refused, with a clear message (which disk, how much is free, the line).
+  // ── Refused, with a clear message (which disk, how much is free, the line). Where Docker shares the data disk (Linux,
+  // the usual server) the Docker disk is named "the data disk (also Docker’s)".
   const err = (p) => p.then(() => 'ok', (e) => String(e.message));
   const b1 = await err(api('POST', `/services/${built.id}/deploy`));
   check('a build is refused at once (507) with which disk, its free space and the line', /→ 507 Low disk space: the data disk \(.+\) has [\d.]+ [GM]B free, below its 100000 GB protection line — builds are refused/.test(b1), b1.slice(0, 220));
@@ -1415,13 +1419,13 @@ async function diskChecks() {
     const d = (await api('GET', `/services/${pulled.id}/deployments?limit=1`))[0];
     return d && ['failed', 'active'].includes(d.status) && d;
   }, 60_000, 'pull deploy');
-  check('an image pull for a new deploy fails without downloading, saying why', pdone?.id === pd.id && pdone.status === 'failed' && /Low disk space: the Docker disk .*image pulls are refused/.test(pdone.error ?? ''), (pdone?.error ?? '').slice(0, 200));
+  check('an image pull for a new deploy fails without downloading, saying why', pdone?.id === pd.id && pdone.status === 'failed' && /Low disk space: the (?:Docker disk|data disk \(also Docker.s\)) .*image pulls are refused/.test(pdone.error ?? ''), (pdone?.error ?? '').slice(0, 200));
   const fb = await err(api('POST', `/services/${vault.id}/backups`, {}));
   check('a backup to a folder on the data disk is refused (507)', /→ 507 Low disk space: the data disk .*backups to folders on this disk are refused/.test(fb), fb.slice(0, 200));
   const sb = await api('POST', `/services/${vault.id}/backups`, { destinationId: s3.id }).catch((e) => ({ status: String(e.message) }));
   check('…while a backup to S3 goes through (it streams, nothing lands here)', sb.status === 'succeeded', sb.status);
   const tr = await err(api('POST', `/backups/${s3Bak.id}/test`));
-  check('a test restore is refused (it needs a scratch volume on the Docker disk)', /→ 507 Low disk space: the Docker disk .*test restores are refused/.test(tr), tr.slice(0, 200));
+  check('a test restore is refused (it needs a scratch volume on the Docker disk)', /→ 507 Low disk space: the (?:Docker disk|data disk \(also Docker.s\)) .*test restores are refused/.test(tr), tr.slice(0, 200));
   if (sdb) {
     const raw = sdb.prepare('SELECT data FROM backups WHERE id = ?').get(localBak.id).data;
     const huge = JSON.parse(raw);
