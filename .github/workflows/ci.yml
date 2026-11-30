@@ -1,4 +1,4 @@
-# Typecheck, build and package on every push and pull request (the Docker acceptance suites still run by hand).
+# Typecheck, build and package on every push and pull request, then the Docker acceptance suites (acceptance.yml).
 name: CI
 
 on:
@@ -34,3 +34,7 @@ jobs:
         run: |
           mkdir -p /tmp/pkg && tar -xzf dist/servify-v*.tar.gz -C /tmp/pkg --strip-components=1
           node --disable-warning=ExperimentalWarning /tmp/pkg/server/bin/servify.mjs selftest
+
+  acceptance:
+    needs: check
+    uses: ./.github/workflows/acceptance.yml

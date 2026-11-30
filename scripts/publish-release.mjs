@@ -205,10 +205,19 @@ if (ciTarball) {
     return r.status === 0 ? JSON.parse(r.stdout) : null;
   };
   const ready = (r) => r && [pkgName, `${pkgName}.sha256`].every((n) => r.assets.some((a) => a.name === n));
+  // The Release workflow's run for this tag: a failed one (a red acceptance suite) never makes the draft.
+  const runFailed = () => {
+    const r = spawnSync('gh', ['run', 'list', '--repo', repo, '--workflow', 'release.yml', '--branch', tag, '--limit', '1', '--json', 'status,conclusion,url'], { encoding: 'utf8' });
+    if (r.status !== 0) return null;
+    const run = JSON.parse(r.stdout)[0];
+    return run && run.status === 'completed' && run.conclusion !== 'success' ? run : null;
+  };
   let rel = view();
   if (!ready(rel) && flag('--wait')) {
-    const until = Date.now() + 60 * 60_000;
+    const until = Date.now() + 90 * 60_000;
     while (!ready(rel) && Date.now() < until) {
+      const bad = runFailed();
+      if (bad) fail(`the Release workflow for ${tag} ended "${bad.conclusion}" — no draft to publish. Look at ${bad.url}, fix it, then tag again.`);
       console.log('  not there yet (CI still running?) — checking again in 20s');
       await new Promise((r) => setTimeout(r, 20_000));
       rel = view();

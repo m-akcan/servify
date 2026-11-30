@@ -1,5 +1,6 @@
-# On a version tag (v1.2.3): check that it matches package.json, build and test the package the updater installs
-# and create a DRAFT GitHub release with it and its checksum. Nothing is published here and no signing key is used:
+# On a version tag (v1.2.3): run the Docker acceptance suites (acceptance.yml), check that the tag matches package.json,
+# build and test the package the updater installs and create a DRAFT GitHub release with it and its checksum. A failing
+# suite means no draft, so the release can't be published. Nothing is published here and no signing key is used:
 # the maintainer runs scripts/publish-release.mjs on their own machine, which rebuilds the tag, compares the result
 # with this package, signs a manifest with the release key (which never leaves that machine) and publishes the
 # draft. Drafts are invisible to /releases/latest, so no install sees the release before it is signed.
@@ -13,7 +14,11 @@ permissions:
   contents: write
 
 jobs:
+  acceptance:
+    uses: ./.github/workflows/acceptance.yml
+
   release:
+    needs: acceptance
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

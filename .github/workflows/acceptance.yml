@@ -1,0 +1,35 @@
+# The Docker acceptance suites, one job per group of scripts/ci-acceptance.mjs (each starts its own Servify).
+# Called by CI (every push and pull request) and by the Release workflow, whose draft release waits for all of them.
+name: Acceptance
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, features, api, auth, special, migrate, servers]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.0.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Docker
+        run: docker version --format 'server {{.Server.Version}}' && docker compose version
+      - name: Suites (${{ matrix.group }})
+        run: node scripts/ci-acceptance.mjs ${{ matrix.group }}
