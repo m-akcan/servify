@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, features, api, auth, special, migrate, servers]
+        group: [core, features, api, auth, special, migrate, servers, extra, upgrade]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -32,4 +32,6 @@ jobs:
       - name: Docker
         run: docker version --format 'server {{.Server.Version}}' && docker compose version
       - name: Suites (${{ matrix.group }})
+        env:
+          GH_TOKEN: ${{ github.token }} # the upgrade group lists the published releases
         run: node scripts/ci-acceptance.mjs ${{ matrix.group }}
