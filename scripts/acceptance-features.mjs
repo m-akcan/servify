@@ -2273,7 +2273,7 @@ async function registryLoginChecks(P) {
     rmSync(pushCfg, { recursive: true, force: true });
   });
   check('the registry refuses anonymous requests', !!(await waitFor(async () => (await fetch(`http://${host}/v2/`).catch(() => null))?.status === 401, 30_000, 'registry')));
-  const push = (from) => sh(`docker tag ${from} ${ref} && docker push -q ${ref} && docker rmi ${ref}`);
+  const push = (from) => sh(`(docker image inspect ${from} >/dev/null 2>&1 || docker pull -q ${from}) && docker tag ${from} ${ref} && docker push -q ${ref} && docker rmi ${ref}`);
   push('alpine:3.20');
   const logOf = async (depId) => (await api('GET', `/deployments/${depId}/logs`)).map((l) => (typeof l === 'string' ? l : l.text ?? l.line ?? '')).join('\n');
   const settle = (depId) => waitFor(async () => ['active', 'failed'].includes((await api('GET', `/deployments/${depId}`)).status) && api('GET', `/deployments/${depId}`), 180_000, 'deployment');
@@ -5027,7 +5027,12 @@ async function main() {
     await api('PATCH', `/services/${sl.id}`, { sleepAfterMinutes: 1 });
     const asleep = await waitFor(async () => (await api('GET', `/services/${sl.id}`)).status === 'sleeping', 30_000, 'asleep');
     check('an idle service goes to sleep', !!asleep);
-    const reps = (await api('GET', `/services/${sl.id}/metrics?seconds=10`)).replicas;
+    // "sleeping" is shown as the stop begins; the container itself takes a moment to stop.
+    const stopped = await waitFor(async () => {
+      const r = (await api('GET', `/services/${sl.id}/metrics?seconds=10`)).replicas;
+      return r.length === 1 && r[0].dockerState !== 'running' && r;
+    }, 20_000, 'sleeper stopped');
+    const reps = stopped || (await api('GET', `/services/${sl.id}/metrics?seconds=10`)).replicas;
     check('its containers are stopped, not removed', reps.length === 1 && reps[0].dockerState !== 'running', JSON.stringify(reps.map((r) => r.dockerState)));
     await sleep(3000);
     check('and it stays asleep (no restarts, no crash)', (await api('GET', `/services/${sl.id}`)).status === 'sleeping');

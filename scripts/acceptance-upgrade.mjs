@@ -448,7 +448,11 @@ async function main() {
   supervise(oldDir);
   check(`${from} starts on the data ${current} wrote`, !!(await healthy(from)), log.slice(-1500));
   check(`${from}: signing in works`, await signIn());
-  const p = await api('GET', `/projects/${project.id}`).catch((e) => ({ error: e.message }));
+  // Like any fresh start, it takes the running containers over first ("deploying" for a moment).
+  const p = (await waitFor(async () => {
+    const x = await api('GET', `/projects/${project.id}`);
+    return x.services?.length === 2 && x.services.every((s) => s.status === 'running') && x;
+  }, 90_000, `${from}: services running`)) ?? (await api('GET', `/projects/${project.id}`).catch((e) => ({ error: e.message })));
   check(`${from}: the project and its services read back`, p.services?.length === 2 && p.services.every((s) => s.status === 'running'), JSON.stringify(p.error ?? p.services?.map((s) => s.status)));
   const w = await api('GET', `/services/${web.id}`).catch(() => null);
   check(`${from}: the secret still reads back`, w?.env?.API_SECRET === secret);
