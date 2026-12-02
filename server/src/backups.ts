@@ -548,16 +548,27 @@ export async function deleteBackup(actor: Actor, backupId: string) {
 
 /** Postgres ≥13: make DROP DATABASE succeed even if a client reconnected in the meantime. */
 function forceDrops() {
-  let carry = '';
+  // Bytes in, bytes out: decoding the stream as text would mangle a character split between two chunks (any UTF-8
+  // character outside ASCII, at the chunk sizes a download delivers) and every byte of a dump that isn't UTF-8 — and
+  // one mangled line fails a whole table's COPY. latin1 maps each byte to one character and back, so only the DROP
+  // DATABASE lines change.
+  const DROP = /^DROP DATABASE IF EXISTS (.+);$/gm;
+  let carry: Buffer = Buffer.alloc(0);
   return new Transform({
-    transform(chunk, _enc, cb) {
-      const text = carry + chunk.toString('utf8');
-      const lines = text.split('\n');
-      carry = lines.pop() ?? '';
-      cb(null, lines.map((l) => l.replace(/^DROP DATABASE IF EXISTS (.+);$/, 'DROP DATABASE IF EXISTS $1 WITH (FORCE);')).join('\n') + '\n');
+    transform(chunk: Buffer, _enc, cb) {
+      const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const end = buf.lastIndexOf(0x0a);
+      if (end < 0) {
+        carry = buf;
+        return cb();
+      }
+      carry = Buffer.from(buf.subarray(end + 1));
+      const done = buf.subarray(0, end + 1);
+      if (!done.includes('DROP DATABASE IF EXISTS ')) return cb(null, done);
+      cb(null, Buffer.from(done.toString('latin1').replace(DROP, 'DROP DATABASE IF EXISTS $1 WITH (FORCE);'), 'latin1'));
     },
     flush(cb) {
-      cb(null, carry);
+      cb(null, carry.length && /^DROP DATABASE IF EXISTS .+;$/.test(carry.toString('latin1')) ? Buffer.from(carry.toString('latin1').replace(DROP, 'DROP DATABASE IF EXISTS $1 WITH (FORCE);'), 'latin1') : carry);
     },
   });
 }
@@ -795,6 +806,12 @@ async function runRestore(actor: Actor, svc: Service, b: BackupRecord) {
       const r = await cli(svc, ['exec', '-i', rep.containerId, 'sh', '-c', RESTORE[b.method]], { stdin: input });
       if (r.code !== 0) throw new Error(`replaying the dump failed (exit ${r.code}): ${r.stderr.slice(-400)}`);
       await src.done();
+      // psql goes on after an error (a full-cluster dump always has a few harmless ones), so it exits 0 even when a
+      // table's data was refused: any other error means the data is incomplete.
+      if (b.method === 'pg_dumpall') {
+        const errors = r.stderr.split('\n').filter((l) => /ERROR:/.test(l) && !EXPECTED_PG_ERRORS.test(l));
+        if (errors.length) throw new Error(`replaying the dump reported ${errors.length} error${errors.length === 1 ? '' : 's'}: ${errors.slice(0, 3).join(' | ').slice(0, 400)}`);
+      }
     }
     const rec = backupsTable.get(b.id);
     if (rec) {
@@ -959,6 +976,11 @@ async function estimateSize(name: string, nodeId: string | null | undefined, met
   return n;
 }
 
+/** In a recovery drill, off-site destinations are read-only: a safety backup goes to this machine instead. */
+function drillLocal(d: Destination | undefined | null) {
+  return d && d.type !== 'local' && inDrill() ? destinationById('local') : d;
+}
+
 /**
  * Make sure a recent backup of the service's data exists before `what` (e.g. "deploying nginx:1.27"): reuse one, or —
  * when the policy allows — take one now. Throws SafetyBackupError when there is none and none can be taken (nothing
@@ -974,7 +996,7 @@ export async function ensureSafetyBackup(svc: Service, opts: { purpose: SafetyPu
     const fresh = servicesTable.get(svc.id) ?? svc;
     const method = backupMethod(fresh);
     if (!method) return { status: 'nothing' as const, message: `${fresh.name} has no data to back up` };
-    const d = destinationById(fresh.backup?.destinationId ?? 'local');
+    const d = drillLocal(destinationById(fresh.backup?.destinationId ?? 'local'));
     if (!d) throw new SafetyBackupError(`no safety backup: ${fresh.name}'s backup destination no longer exists — choose another one in its Backups tab`);
     const recent = recentBackup(fresh, policy.maxAgeHours);
     if (recent) {
@@ -1011,7 +1033,7 @@ export async function ensureVolumeSafetyBackup(v: VolumeRecord, opts: { actor: A
   const policy = safetyPolicy(last, 'delete');
   if (policy.mode === 'off') return { status: 'off', message: `safety backups are off for ${last?.name ?? 'its service'}` };
   return lock.run(v.id, async () => {
-    const d = destinationById(last?.backup?.destinationId ?? 'local');
+    const d = drillLocal(destinationById(last?.backup?.destinationId ?? 'local'));
     if (!d) throw new SafetyBackupError(`no safety backup: the backup destination of ${last?.name ?? 'its service'} no longer exists`);
     const since = policy.maxAgeHours > 0 ? Date.now() - policy.maxAgeHours * 3_600_000 : Infinity;
     const recent = backupsTable

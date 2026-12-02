@@ -438,10 +438,13 @@ async function drillDockerConflict(): Promise<string | null> {
   const { volumesTable } = await import('./db.ts');
   const original = drill()?.from.instance;
   const theirs = original ? await docker.listContainers([`servify.instance=${original}`]).catch(() => []) : [];
-  const names = new Set((await docker.listVolumes().catch(() => [])).map((v: { Name: string }) => v.Name));
+  const { INSTANCE_ID, LABEL } = await import('./engine.ts');
+  // Volumes this drill copy made itself (an earlier, interrupted try) are its own to restore into.
+  const names = new Set((await docker.listVolumes().catch(() => [])).filter((v) => v.Labels?.[LABEL.instance] !== INSTANCE_ID).map((v) => v.Name));
   const clash = volumesTable.all().filter((v) => (!v.nodeId || v.nodeId === 'local') && names.has(v.dockerName));
   if (!theirs.length && !clash.length) return null;
-  return `this Docker also holds the original Servify (${theirs.length ? `${theirs.length} of its container${theirs.length === 1 ? '' : 's'}` : `the volume${clash.length === 1 ? '' : 's'} ${clash.slice(0, 3).map((v) => v.dockerName).join(', ')}`}): restoring here would overwrite its data. Run the drill on another machine or Docker`;
+  if (theirs.length) return `this Docker also runs the original Servify (${theirs.length} of its container${theirs.length === 1 ? '' : 's'}): restoring here would overwrite its data. Run the drill on another machine or Docker`;
+  return `this Docker already has volume${clash.length === 1 ? '' : 's'} with the same name${clash.length === 1 ? '' : 's'} (${clash.slice(0, 3).map((v) => v.dockerName).join(', ')}${clash.length > 3 ? ', …' : ''}): restoring here would overwrite ${clash.length === 1 ? 'it' : 'them'}. Run the drill on another machine or Docker (DOCKER_HOST)`;
 }
 
 export async function runRecovery(actor: Actor, only?: string[]) {
@@ -475,20 +478,23 @@ export async function runRecovery(actor: Actor, only?: string[]) {
         saveRecovery(st);
         svc.stopped = false;
         servicesTable.put(svc);
-        const dep = ops.deployService(actor, svc.id) as { id: string } | { deployment?: { id: string } };
+        // No safety backup: the volumes on this machine are new and empty, and their data comes from the restore below.
+        // (One would be the newest off-site backup — an empty one — and, in a drill, can't be uploaded at all.)
+        const dep = ops.deployService(actor, svc.id, 'manual', { skipSafetyBackup: true }) as { id: string } | { deployment?: { id: string } };
         const depId = (dep as any).id ?? (dep as any).deployment?.id;
         for (let i = 0; i < 900; i++) {
           const d = depId ? deploymentsTable.get(depId) : null;
           if (d && ['active', 'failed', 'cancelled', 'superseded', 'removed'].includes(d.status)) {
-            if (d.status !== 'active') throw new Error(`the deploy ${d.status}`);
+            if (d.status !== 'active') throw new Error(`the deploy ${d.status}${d.error ? `: ${d.error}` : ''}`);
             break;
           }
           await new Promise((r) => setTimeout(r, 2000));
         }
-        // Volumes: the newest successful backup of this service on an off-site destination (local ones died with the old disk).
+        // Volumes: the newest successful backup of this service on an off-site destination (local ones died with the old
+        // disk), made by the old machine — never one made here since the restore.
         const latest = backupsTable
           .all('WHERE service_id = ?', svc.id)
-          .filter((b: any) => b.status === 'succeeded' && b.destinationId && b.destinationId !== 'local')
+          .filter((b: any) => b.status === 'succeeded' && b.destinationId && b.destinationId !== 'local' && (b.createdAt ?? 0) < st.restoredAt)
           .sort((a: any, b: any) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0] as any;
         if (latest && svc.volumes.length) {
           item.state = 'restoring';

@@ -443,18 +443,22 @@ async function streamingBackupChecks(P) {
   const pg = (await api('POST', `/projects/${P.id}/services`, { templateId: 'postgres', name: 'pg-stream' })).service;
   await running(P.id, 'pg-stream');
   await waitFor(async () => (await exec(pg.id, 'pg_isready -q -U postgres')).exitCode === 0, 60_000, 'postgres ready');
-  await exec(pg.id, `psql -U postgres -d app -c "create table kept(v text); insert into kept select 'row' || g from generate_series(1, 5000) g;"`);
+  // Text that is almost all multi-byte UTF-8 (about 600 kB): the download's chunk boundaries land inside characters,
+  // which the restore must pass through byte for byte (it once mangled them, and one mangled line refuses a whole table).
+  await exec(pg.id, `psql -U postgres -d app -c "create table kept(v text); insert into kept select 'row' || g from generate_series(1, 5000) g; create table wide(id uuid primary key default gen_random_uuid(), t text); insert into wide(t) select repeat('äöü€ß—', 20) || g from generate_series(1, 1000) g;"`);
+  const wideSum = (await exec(pg.id, `psql -U postgres -d app -tAc "select md5(string_agg(t, ',' order by t)) from wide"`)).output.trim();
   const pb = await api('POST', `/services/${pg.id}/backups`, { destinationId: s3.id });
   check('a Postgres dump streams to S3 with a checksum and its image', pb.status === 'succeeded' && /^[0-9a-f]{64}$/.test(pb.sha256 ?? '') && !!pb.image, `${pb.status} ${pb.error ?? ''} ${pb.image ?? ''}`);
   const pt = await api('POST', `/backups/${pb.id}/test?wait=1`);
   check('a test restore loads it into a throwaway postgres and queries it', pt.test?.status === 'passed' && /throwaway PostgreSQL \d+.* container: \d+ databases, [1-9]\d* tables/.test(pt.test.message), JSON.stringify(pt.test));
   check('…and removes that container', scratchLeft() === '', scratchLeft());
-  await exec(pg.id, 'psql -U postgres -d app -c "drop table kept;"');
+  await exec(pg.id, 'psql -U postgres -d app -c "drop table kept; drop table wide;"');
   await api('POST', `/backups/${pb.id}/restore`);
   await sleep(1500);
   await waitFor(async () => !(await api('GET', `/services/${pg.id}`)).restoring, 240_000, 'restore');
   check('…and restores from S3', (await exec(pg.id, 'psql -U postgres -d app -tAc "select count(*) from kept"')).output.trim() === '5000');
-
+  const wideBack = (await exec(pg.id, `psql -U postgres -d app -tAc "select count(*) || ' ' || md5(string_agg(t, ',' order by t)) from wide"`)).output.trim();
+  check('…with multi-byte text intact, byte for byte', wideSum.length === 32 && wideBack === `1000 ${wideSum}`, `${wideBack} vs 1000 ${wideSum}`);
   // ── Scheduled test restores (on the backup schedule's settings).
   check('an invalid test restore schedule is refused', (await api('PATCH', `/services/${pg.id}`, { backup: { testSchedule: 'nope' } }).then(() => 'ok', (e) => String(e.message))).includes('→ 400'));
   await api('PATCH', `/services/${pg.id}`, { backup: { enabled: true, schedule: '0 3 * * *', destinationId: s3.id, testSchedule: '* * * * *' } });

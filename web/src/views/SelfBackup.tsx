@@ -118,7 +118,7 @@ export function SelfBackup({ destinations }: { destinations: { id?: string; name
                 </div>
               ) : (
                 <div className="faint" style={{ fontSize: 12.5, marginTop: 2 }}>
-                  Create it first and keep it in your password manager, apart from the backups.
+                  Create it first and keep it in your password manager, apart from the backups, together with the access keys of the bucket they go to (Servify can't give those back once this machine is gone).
                 </div>
               )}
             </div>
