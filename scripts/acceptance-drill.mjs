@@ -225,7 +225,7 @@ async function main() {
 
   console.log('\n▸ the drill refuses a Docker that also holds the original');
   const shared = await err(api('POST', '/recovery/run', {}));
-  check('recovery is refused while the original’s containers are on this Docker', /409/.test(shared) && /also holds the original Servify/.test(shared), shared);
+  check('recovery is refused while the original’s containers are on this Docker', /409/.test(shared) && /also runs the original Servify/.test(shared), shared);
 
   // "The machine is lost": its containers and volumes go.
   for (const c of docker('ps', '-aq', '--filter', `label=servify.instance=${instanceA}`)) spawnSync('docker', ['rm', '-f', c]);

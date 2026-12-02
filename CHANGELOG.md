@@ -2,7 +2,7 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
-## 0.8.9 — 2026-12-02
+## 0.8.10 — 2026-12-02
 
 The first real recovery drill (a Servify brought back from its off-site backup on another machine) found these. Update before you ever need to restore.
 
@@ -21,6 +21,10 @@ The first real recovery drill (a Servify brought back from its off-site backup o
 
 - Keep the bucket's access keys in your password manager together with the recovery key: Servify keeps them only inside itself, so without them a dead machine's backups can't be downloaded. The Servify backup page says so too.
 - Images that exist only on the old machine can't be pulled on the new one, and host folders come back only if the new machine has them: [Backing up Servify itself](https://m-akcan.github.io/servify/docs/backups.html#backing-up-servify-itself).
+
+## 0.8.9 — not published
+
+Its release tests caught a drill check still expecting an old error message; it was never published. Everything planned for it is in 0.8.10.
 
 ## 0.8.8 — 2026-11-30
 
