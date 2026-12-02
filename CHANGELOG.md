@@ -2,6 +2,26 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.9 — 2026-12-02
+
+The first real recovery drill (a Servify brought back from its off-site backup on another machine) found these. Update before you ever need to restore.
+
+### Restores
+
+- **A Postgres restore could leave a table empty and still report success.** The restore passed the dump through a filter that read it as text in pieces, and a character outside ASCII (an umlaut, say) split between two pieces of a download came out mangled. Postgres then refused that table's whole data, and the restore carried on. The filter now passes the dump through byte for byte, and a restore that Postgres reports an error for (other than the harmless ones every full dump causes) fails and says so, with the safety backup from just before to go back to. Backups themselves were never affected, only restoring them, and MySQL/MariaDB and MongoDB restores never went through that filter.
+
+### Recovery
+
+- **Bringing services back after `servify recover` no longer takes a safety backup first.** The new machine's volumes are empty until the restore that follows. In a real recovery that safety backup was uploaded and then became the newest off-site backup, so a service whose last nightly backup was more than a day old came back with an empty database. Recovery now also restores only backups the old machine made.
+- A failed step in the recovery list says why (*pull failed: …*, *health check timed out …*), not just "the deploy failed".
+- In a drill, a deploy's safety backup goes to the drill machine, like a restore's. Before, the deploy failed because the off-site destination is read-only there.
+- A drill refuses a Docker that has volumes with the same names as the original (a development copy of the same app, for example) with a message that says so. Volumes the drill made itself in an earlier attempt no longer count.
+
+### Docs
+
+- Keep the bucket's access keys in your password manager together with the recovery key: Servify keeps them only inside itself, so without them a dead machine's backups can't be downloaded. The Servify backup page says so too.
+- Images that exist only on the old machine can't be pulled on the new one, and host folders come back only if the new machine has them: [Backing up Servify itself](https://m-akcan.github.io/servify/docs/backups.html#backing-up-servify-itself).
+
 ## 0.8.8 — 2026-11-30
 
 ### Recovery drills
