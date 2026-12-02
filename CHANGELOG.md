@@ -2,7 +2,7 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
-## 0.8.10 — 2026-12-02
+## 0.8.11 — 2026-12-02
 
 The first real recovery drill (a Servify brought back from its off-site backup on another machine) found these. Update before you ever need to restore.
 
@@ -17,14 +17,22 @@ The first real recovery drill (a Servify brought back from its off-site backup o
 - In a drill, a deploy's safety backup goes to the drill machine, like a restore's. Before, the deploy failed because the off-site destination is read-only there.
 - A drill refuses a Docker that has volumes with the same names as the original (a development copy of the same app, for example) with a message that says so. Volumes the drill made itself in an earlier attempt no longer count.
 
+### Security
+
+- `cross-spawn` (used by the MCP SDK) updated to 7.1.2 for a critical advisory (GHSA-ghv9-86vm-4v8m: command injection when spawning batch files, which only happens on Windows).
+
 ### Docs
 
 - Keep the bucket's access keys in your password manager together with the recovery key: Servify keeps them only inside itself, so without them a dead machine's backups can't be downloaded. The Servify backup page says so too.
 - Images that exist only on the old machine can't be pulled on the new one, and host folders come back only if the new machine has them: [Backing up Servify itself](https://m-akcan.github.io/servify/docs/backups.html#backing-up-servify-itself).
 
+## 0.8.10 — not published
+
+Its release check refused a dependency with a critical advisory published that day; it was never published. Everything planned for it is in 0.8.11.
+
 ## 0.8.9 — not published
 
-Its release tests caught a drill check still expecting an old error message; it was never published. Everything planned for it is in 0.8.10.
+Its release tests caught a drill check still expecting an old error message; it was never published. Everything planned for it is in 0.8.11.
 
 ## 0.8.8 — 2026-11-30
 
