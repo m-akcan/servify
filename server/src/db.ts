@@ -7,7 +7,11 @@ import { config } from './config.ts';
 import { sealJson, openJson, isSealed, open as openSealed } from './crypto.ts';
 
 export const db = new DatabaseSync(config.dbPath);
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+// synchronous = NORMAL: in WAL mode a commit no longer waits for the disk (only checkpoints do). A power cut can lose
+// the last moments of writes but can't corrupt the file; with FULL (the default) every log flush waited for the disk,
+// and behind a slow disk's backlog the API hung for minutes. journal_size_limit: shrink the WAL back after a
+// checkpoint instead of keeping it at the biggest size it ever reached.
+db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 67108864; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
 
 // ───────────────────────────── schema record ─────────────────────────────
 /**

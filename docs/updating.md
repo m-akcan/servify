@@ -8,7 +8,7 @@ Updates, rolling back, signed releases, and what 1.x keeps compatible.
 
 1. downloads the release's signed manifest and checks its signature, then downloads the package and checks its size and SHA-256 against the manifest, before anything is unpacked (see *Signed releases* below);
 2. unpacks it next to the install folder (`<install>.next`) and runs the new version's self-test (`servify selftest`);
-3. saves a copy of the database (`VACUUM INTO`, in `~/.servify/updates/`);
+3. saves a copy of the database in `~/.servify/updates/`: everything except container logs, the access log and metrics, which are most of the file on a busy install and which a rollback can do without (since 0.8.12; before, the whole file, which on a slow disk could stall the machine for minutes);
 4. swaps the folders (the old one stays as `<install>.prev`) and exits, so the service manager starts the new version.
 
 The new version has two minutes to serve the dashboard and reach Docker. If it crashes or misses that three times in a row, Servify puts the previous folder and the database copy back and starts the old version (a start that fails only because Docker isn't running doesn't count) (the new one is kept as `<install>.failed` for a look). Either way you get a notification (`servify.update`).
@@ -17,7 +17,7 @@ It needs **Start at login** to be on (something has to start Servify again) and 
 
 ### Rolling back, and which versions read your data
 
-An update that doesn't start properly is undone by itself (above): the previous folder **and the database copy from before the switch** go back, so the old version sees exactly the data it left.
+An update that doesn't start properly is undone by itself (above): the previous folder **and the database copy from before the switch** go back, so the old version sees exactly the data it left (apart from the logs, access log and metrics, which start again from that moment).
 
 Going back by hand later — starting an older release on data a newer one has used — works as long as the older one can read that data. The database records which Servify last changed it and the oldest schema that can still read it. A Servify that is too old for the data **refuses to start before it writes anything**, and says what to do: start the newer version again, or put back a database copy from before the change (`~/.servify/updates/` holds the copy each update takes; `~/.servify/schema-backups/` the one taken when a version first makes the data unreadable for older ones). Most changes keep older versions reading the data; a release that doesn't says so in its notes. Releases up to 0.8.3 don't have this check.
 

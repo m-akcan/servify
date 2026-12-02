@@ -28,7 +28,7 @@ import { createGunzip, createGzip } from 'node:zlib';
 import { z } from 'zod';
 import { config } from './config.ts';
 import { masterKeyBytes } from './crypto.ts';
-import { db, kv, services as servicesTable, projects as projectsTable } from './db.ts';
+import { kv, services as servicesTable, projects as projectsTable } from './db.ts';
 import { recordActivity, SYSTEM, bus } from './events.ts';
 import { notify } from './notify.ts';
 import { s3Delete, s3Upload } from './s3.ts';
@@ -39,6 +39,7 @@ import { tarEnd, tarHeader, tarPad } from './tar.ts';
 import { HttpError, id as newId } from './util.ts';
 import type { Actor } from './events.ts';
 import { drill, inDrill, refuseInDrill } from './drill.ts';
+import { slimSnapshot } from './dbsnapshot.ts';
 
 // ───────────────────────────── settings and runs ─────────────────────────────
 
@@ -288,8 +289,8 @@ async function doBackup(trigger: SelfBackupRun['trigger']): Promise<SelfBackupRu
     if (!d) throw new Error('the backup destination no longer exists');
     mkdirSync(tmp, { recursive: true });
     const snapshot = join(tmp, 'servify.db');
-    // VACUUM INTO writes a consistent copy while Servify keeps running (and leaves out free pages).
-    db.exec(`VACUUM INTO '${snapshot.replace(/'/g, "''")}'`);
+    // A consistent copy while Servify keeps running, without logs, the access log and metrics (see dbsnapshot.ts).
+    slimSnapshot(config.dbPath, snapshot);
 
     const created = new Date(run.at);
     const stamp = created.toISOString().replace(/[:.]/g, '-').replace(/-\d{3}Z$/, 'Z');

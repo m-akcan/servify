@@ -2,6 +2,19 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.12 — 2026-12-02
+
+On a server with a slow disk (one spinning hard disk), updating Servify stalled the whole machine for about 25 minutes, and Servify's own API stopped answering for a few of them. These fix that.
+
+### Updates and Servify's backup
+
+- **The update's rollback copy and Servify's own backup no longer copy logs, the access log and metrics.** Both wrote the whole database: 1.2 GB on that server, nearly all of it container logs and their search index, every update and every night. They now copy everything else (13 MB there, in a fraction of a second) with the same schema, the logs tables empty. After a rollback, logs and metrics start again from that moment. Servify's backup was already described as leaving logs and metrics out; now it does. This takes effect from the update after this one: the update to 0.8.12 is still copied by the version you are running.
+
+### Database
+
+- **A busy disk no longer holds up Servify's API.** Every write to Servify's database waited until it was on the disk; behind a slow disk's backlog each one took seconds. Writes now wait for the disk only at checkpoints, as SQLite recommends with a write-ahead log (a power cut can lose the last moments of writes, but can't damage the database).
+- The write-ahead log file shrinks back after a checkpoint, instead of staying at the largest size it ever reached (480 MB on that server).
+
 ## 0.8.11 — 2026-12-02
 
 The first real recovery drill (a Servify brought back from its off-site backup on another machine) found these. Update before you ever need to restore.

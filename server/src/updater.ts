@@ -28,6 +28,9 @@ import { flushAccessLog } from './accesslog.ts';
 import { restoresRunning } from './backups.ts';
 import { checkAsset, manifestName, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES, packageName, signatureName, signingSelfTest, trustedKeys, verifyReleaseManifest, type ReleaseManifest } from './releasesig.ts';
 
+/** The snapshot code, loaded by the child process that writes the rollback copy. */
+const SNAPSHOT_MODULE = new URL('./dbsnapshot.ts', import.meta.url).href;
+
 // The release check is part of `servify selftest` (which imports this file): the pinned keys must load and the
 // verifier must accept a good signature and refuse a bad one, or this version can't update itself safely.
 signingSelfTest();
@@ -404,12 +407,13 @@ export async function installUpdate(actor: Actor, wanted?: string | null): Promi
       rmSync(staging, { recursive: true, force: true });
       throw new HttpError(500, `the new version failed its self-test — nothing was changed: ${(test.stderr || test.stdout || '').trim().slice(-400)}`);
     }
-    // 3. Snapshot the database, so a rollback also undoes what the new version's start changed in it.
-    // In a child process: on a big database this takes a while, and the router keeps serving meanwhile.
+    // 3. Snapshot the database, so a rollback also undoes what the new version's start changed in it. Without logs,
+    // the access log and metrics (dbsnapshot.ts): those are most of the file, and a rollback can do without them.
+    // In a child process: the router keeps serving meanwhile.
     const snapshot = join(work, `servify-${config.version}.db`);
     const snap = await runAsync(
       process.execPath,
-      ['--disable-warning=ExperimentalWarning', '-e', "const { DatabaseSync } = require('node:sqlite'); const [db, to] = process.argv.slice(1); new DatabaseSync(db).exec(`VACUUM INTO '${to.replaceAll(\"'\", \"''\")}'`)", config.dbPath, snapshot],
+      ['--disable-warning=ExperimentalWarning', '-e', "const [m, db, to] = process.argv.slice(1); import(m).then((s) => s.slimSnapshot(db, to)).catch((e) => { console.error(e?.message ?? e); process.exit(1); })", SNAPSHOT_MODULE, config.dbPath, snapshot],
       { timeoutMs: 10 * 60_000 },
     );
     if (snap.code !== 0 || !existsSync(snapshot)) throw new HttpError(500, `saving a copy of the database failed — nothing was changed: ${snap.stderr.trim().slice(-300)}`);
