@@ -2117,7 +2117,25 @@ async function spikeRuleChecks() {
   check('a bots-only 4xx storm (200 scanner hits a minute): no alert', r.opens.length === 0);
   r = run(30, (i) => (i >= 5 ? { upstream: 230, humans: 30, h4: 18, pathsH4: { '/checkout': 15, '/cart': 3 }, lat: lat(50, 80) } : { upstream: 230, humans: 30, h4: 1, lat: lat(50, 80) }), { baseline: { ...base, rateH4: 0.03 } });
   const cl = r.notices.find((n) => n.type === 'open');
-  check('people getting 4xx: one alert naming the paths, bots not counted', r.opens.length === 1 && cl?.event === 'traffic.errors' && r.opens[0].spike.kind === 'client' && /bots not counted/.test(cl.message) && /\/checkout \(\d+\)/.test(cl.message), cl?.message);
+  check('people getting 4xx: one alert naming the paths, bots not counted', r.opens.length === 1 && cl?.event === 'traffic.errors' && r.opens[0].spike.kind === 'client' && /bots and vulnerability scans not counted/.test(cl.message) && /\/checkout \(\d+\)/.test(cl.message), cl?.message);
+
+  // Scanners with a browser's user agent: probe paths, and one client collecting many 4xx without coming from a page.
+  const probes = ['/.env', '/api/.env', '/.git/config', '/.aws/credentials', '/phpinfo.php', '/info.php?x=1', '/wp-login.php', '/wp-admin/setup-config.php', '/cgi-bin/luci', '/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php', '/backup.sql', '/index.php~', '/actuator/env', '/%2eenv'];
+  const notProbes = ['/', '/checkout', '/.well-known/acme-challenge/x', '/.well-known/security.txt', '/assets/app.js', '/blog/php-tips', '/docs/env-vars', '/api/v1/users'];
+  check('probe paths (/.env, /phpinfo.php, /wp-login.php …) are recognized', probes.every((p) => R.isProbePath(p)), probes.filter((p) => !R.isProbePath(p)).join(' '));
+  check('…and ordinary paths (.well-known included) are not', notProbes.every((p) => !R.isProbePath(p)), notProbes.filter((p) => R.isProbePath(p)).join(' '));
+  const scanMinute = () => ({ ...R.emptyMinute(0), upstream: 37, humans: 37, h4: 36, pathsH4: { '/admin': 12, '/login': 12, '/backup': 12 } });
+  let mm = scanMinute();
+  const out = R.dropScanners(mm, [{ n: 36, paths: { '/admin': 12, '/login': 12, '/backup': 12 } }, { n: 2, paths: {} }]);
+  check('a client with 36 4xx in a minute and no Referer is a scan: taken out of people and the top paths', out === 36 && mm.h4 === 0 && mm.humans === 1 && Object.keys(mm.pathsH4).length === 0, JSON.stringify(mm));
+  mm = scanMinute();
+  check('…one with fewer than 10 is a person and stays', R.dropScanners(mm, [{ n: 9, paths: { '/admin': 9 } }]) === 0 && mm.h4 === 36, JSON.stringify(mm));
+  r = run(30, (i) => {
+    const m = i >= 5 ? scanMinute() : { upstream: 37, humans: 37, h4: 0, lat: lat(20, 80) };
+    if (i >= 5) R.dropScanners(m, [{ n: 36, paths: m.pathsH4 && { ...m.pathsH4 } }]);
+    return { ...m, lat: lat(20, 80) };
+  });
+  check('a scan with a browser user agent: no "visitors get errors" alert', r.opens.length === 0, JSON.stringify(r.notices.map((n) => n.title)));
 
   // The container goes away: the router's own 502s. One "unreachable" alert, not errors + slow + unreachable.
   r = run(40, (i) => (i < 10 || i >= 20 ? ok(60) : i < 12 ? { upstream: 30, humans: 30, s5: 20, lat: lat(30, 9000), down: 30 } : { down: 60 }), { baseline: { ...base, rate5: 0.002, p95: 120 } });

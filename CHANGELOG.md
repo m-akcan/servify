@@ -2,6 +2,12 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.13 — 2026-12-03
+
+### Traffic alerts
+
+- **Vulnerability scans no longer raise "visitors get errors".** A scanner that sends a browser's user agent and asks for `/.env`, `/phpinfo.php`, `/wp-login.php` and dozens of similar paths got a 404 for each, and those were counted as people hitting errors ("97% of visitors get errors … top paths /phpinfo.php, /info.php"). Now a 4xx on a path only a scan asks for is counted as a bot, and so is every 4xx of a client that collects 10 or more in a minute without coming from a page. People following a broken link, and pages with missing images, still raise the alert. The alert says *bots and vulnerability scans not counted*.
+
 ## 0.8.12 — 2026-12-02
 
 On a server with a slow disk (one spinning hard disk), updating Servify stalled the whole machine for about 25 minutes, and Servify's own API stopped answering for a few of them. These fix that.

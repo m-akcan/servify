@@ -6,7 +6,10 @@
  * - errors: the share of the service's own answers that were 5xx, over a sliding window, above the configured share
  *   (or well above the service's usual share), with enough requests and errors that 2 failures out of 3 requests at
  *   night don't page anyone;
- * - client: 4xx answers to people (bots, crawlers and scanners left out) well above the usual share;
+ * - client: 4xx answers to people (bots, crawlers and scanners left out) well above the usual share. Scanners often send
+ *   a browser's user agent, so two more things leave them out: a 4xx on a path only a vulnerability scan asks for
+ *   (/.env, /phpinfo.php, /wp-login.php …, isProbePath) and a client that collects many 4xx answers in a minute without
+ *   coming from a page (dropScanners);
  * - slow: p95 latency above the configured line and well above usual, for several minutes;
  * - down: the router itself couldn't reach the container (its own 502/503). That one supersedes the others: one clear
  *   alert instead of three.
@@ -40,6 +43,51 @@ export type Minute = {
   paths5: Record<string, number>;
   pathsH4: Record<string, number>;
 };
+
+/**
+ * Paths only a vulnerability scan asks for: dotfiles (/.env, /.git/config, /.aws/credentials; not /.well-known/),
+ * script files of other stacks (.php, .asp, .jsp, .cgi …), backup copies (.sql, .bak, ~) and well-known admin and
+ * exploit paths (/wp-login.php, /phpmyadmin, /cgi-bin, /vendor/phpunit, /actuator …). Only a 4xx answer to one of
+ * these counts as a scan: a PHP site serving its own .php pages answers 200 and is counted as usual.
+ */
+const PROBE_RE =
+  /(^|\/)\.(?!well-known(\/|$))[^/]|\.(php\d?|phtml|asp|aspx|ashx|jsp|cgi|cfm|sql|bak|old|swp)$|~$|(^|\/)(wp-admin|wp-login|wp-content|wp-includes|xmlrpc|wordpress|phpmyadmin|pma|myadmin|cgi-bin|vendor\/phpunit|actuator|server-status|hnap1|boaform|_ignition|telescope)(\/|\.|$)/i;
+export function isProbePath(raw: string): boolean {
+  const q = raw.search(/[?#]/);
+  let p = q >= 0 ? raw.slice(0, q) : raw;
+  try {
+    p = decodeURIComponent(p);
+  } catch {}
+  return PROBE_RE.test(p);
+}
+
+/** One client's 4xx answers in a minute that didn't come from a page (no Referer): what dropScanners looks at. */
+export type ClientTally = { n: number; paths: Record<string, number> };
+/** A client with this many such answers in one minute is scanning, not browsing. */
+export const SCAN_MIN = 10;
+
+/**
+ * Take scanning clients out of a finished minute: their 4xx answers come off `humans`, `h4` and the top paths. A
+ * person following a broken link gets one or two 404s, and a page with missing images sends its address along
+ * (Referer), so neither is affected. Returns how many answers were taken out.
+ */
+export function dropScanners(m: Minute, clients: Iterable<ClientTally>, min = SCAN_MIN): number {
+  let dropped = 0;
+  for (const c of clients) {
+    if (c.n < min) continue;
+    const n = Math.min(c.n, m.h4);
+    m.h4 -= n;
+    m.humans = Math.max(0, m.humans - n);
+    dropped += n;
+    for (const [path, k] of Object.entries(c.paths)) {
+      const key = path in m.pathsH4 ? path : '(other)';
+      if (!(key in m.pathsH4)) continue;
+      m.pathsH4[key] -= k;
+      if (m.pathsH4[key] <= 0) delete m.pathsH4[key];
+    }
+  }
+  return dropped;
+}
 
 export const emptyMinute = (t: number): Minute => ({ t, upstream: 0, s5: 0, bots5: 0, down: 0, humans: 0, h4: 0, lat: [], paths5: {}, pathsH4: {} });
 
@@ -183,7 +231,7 @@ function describe(kind: Kind, name: string, f: Figures, usual: number | null, wi
       return {
         title: `${name}: ${pct(f.rate)} of visitors get errors`,
         message:
-          `${name}: ${pct(f.rate)} of requests from people got a 4xx answer in the last ${windowLabel} (${f.n} of ${f.of}; bots not counted)` +
+          `${name}: ${pct(f.rate)} of requests from people got a 4xx answer in the last ${windowLabel} (${f.n} of ${f.of}; bots and vulnerability scans not counted)` +
           (usual != null ? `, usually ${pct(usual)}` : '') +
           paths(f.paths) +
           '. A broken link or a missing page after a deploy is the usual cause.',

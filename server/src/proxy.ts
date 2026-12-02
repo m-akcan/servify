@@ -196,7 +196,7 @@ function trackAccess(req: http.IncomingMessage, res: http.ServerResponse, svc: S
   (req as any)[ACCESS] = off ? null : a;
   if (!off) (res as any)[ACCESS] = a;
   res.once('close', () => {
-    noteRequest(svc.id, res.headersSent ? res.statusCode : 499, performance.now() - a.t0, off ? null : (req.url ?? ''), one(req.headers['user-agent']), (res as any)[ROUTER]);
+    noteRequest(svc.id, res.headersSent ? res.statusCode : 499, performance.now() - a.t0, off ? null : (req.url ?? ''), one(req.headers['user-agent']), (res as any)[ROUTER], { url: req.url ?? '', ip: clientIpOf(req), referer: !!req.headers.referer });
     if (off) return;
     recordAccess({
       serviceId: svc.id,

@@ -21,7 +21,7 @@ import { bus, recordActivity, SYSTEM } from './events.ts';
 import { isBot } from './accesslog.ts';
 import { persistPaused } from './diskguard.ts';
 import type { Service } from './types.ts';
-import { evaluate, newState, emptyMinute, thresholds, countsTowardUsual, type Baseline, type Minute, type ServiceState, type Spike, type SpikeConfig, type SpikeEvent } from './spikerules.ts';
+import { evaluate, newState, emptyMinute, thresholds, isProbePath, dropScanners, type ClientTally, countsTowardUsual, type Baseline, type Minute, type ServiceState, type Spike, type SpikeConfig, type SpikeEvent } from './spikerules.ts';
 
 export const SPIKE_UNIT_MS = Number(process.env.SERVIFY_SPIKE_UNIT_MS) || 60_000;
 const RING = 30;
@@ -37,6 +37,9 @@ const HOUR = 3600_000;
 export type RouterTag = 'expected' | 'down' | 'gate';
 
 let current = new Map<string, Minute>();
+/** This minute's 4xx answers to people without a Referer, per service and client address (dropScanners). */
+let clients = new Map<string, Map<string, ClientTally>>();
+const CLIENT_CAP = 2000;
 const rings = new Map<string, Minute[]>();
 const states = new Map<string, ServiceState>();
 const baselines = new Map<string, { at: number; b: Baseline }>();
@@ -51,8 +54,12 @@ function addPath(m: Record<string, number>, raw: string) {
   else m['(other)'] = (m['(other)'] ?? 0) + 1;
 }
 
-/** One finished request through the router. Cheap and never throws (it runs in a socket 'close' listener). */
-export function noteRequest(serviceId: string, status: number, ms: number, path: string | null, ua: string, tag?: RouterTag) {
+/**
+ * One finished request through the router. Cheap and never throws (it runs in a socket 'close' listener). `path` is
+ * null when the service's access log is off (its paths aren't kept); `client` still tells scans apart: the request's
+ * URL, the client's address and whether it came from a page (a Referer).
+ */
+export function noteRequest(serviceId: string, status: number, ms: number, path: string | null, ua: string, tag?: RouterTag, client?: { url: string; ip: string; referer: boolean }) {
   try {
     if (tag === 'expected' || tag === 'gate') return;
     let m = current.get(serviceId);
@@ -62,15 +69,27 @@ export function noteRequest(serviceId: string, status: number, ms: number, path:
       return;
     }
     m.upstream++;
-    const bot = isBot(ua);
+    const is4xx = status >= 400 && status < 500 && status !== 499;
+    // A 4xx on /.env, /phpinfo.php … is a vulnerability scan, whatever browser it claims to be.
+    const bot = isBot(ua) || (is4xx && isProbePath(client?.url ?? path ?? ''));
     if (!bot) m.humans++;
     if (status >= 500) {
       m.s5++;
       if (bot) m.bots5++;
       if (path != null) addPath(m.paths5, path);
-    } else if (!bot && status >= 400 && status !== 499) {
+    } else if (!bot && is4xx) {
       m.h4++;
       if (path != null) addPath(m.pathsH4, path);
+      if (client?.ip && !client.referer) {
+        let per = clients.get(serviceId);
+        if (!per) clients.set(serviceId, (per = new Map()));
+        let c = per.get(client.ip);
+        if (!c && per.size < CLIENT_CAP) per.set(client.ip, (c = { n: 0, paths: {} }));
+        if (c) {
+          c.n++;
+          if (path != null) addPath(c.paths, path);
+        }
+      }
     }
     if (status === 499) return; // the visitor left: not a latency of the service
     if (m.lat.length < LAT_CAP) m.lat.push(ms);
@@ -210,8 +229,12 @@ function apply(svc: Service, events: SpikeEvent[]) {
 export function spikeTick(now = Date.now()) {
   const closed = current;
   current = new Map();
+  const tallies = clients;
+  clients = new Map();
   for (const [sid, m] of closed) {
     m.t = now;
+    const per = tallies.get(sid);
+    if (per) dropScanners(m, per.values());
     let r = rings.get(sid);
     if (!r) rings.set(sid, (r = []));
     r.push(m);
@@ -292,6 +315,7 @@ export function startSpikeAlerts() {
   bus.subscribe((ev) => {
     if (ev.type === 'service.deleted') {
       current.delete(ev.serviceId);
+      clients.delete(ev.serviceId);
       rings.delete(ev.serviceId);
       states.delete(ev.serviceId);
       baselines.delete(ev.serviceId);
