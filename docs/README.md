@@ -1,6 +1,7 @@
 # Servify documentation
 
 - **[Getting started](getting-started.md)**: Install Servify, deploy a first service, the command line and the canvas.
+- **[Features](features.md)**: Everything Servify does, in detail: deploying, scaling, jobs, data, HTTPS, monitoring and agents.
 - **[Deploying](deploying.md)**: Git, images, pushes, previews, Compose, variables, config and env files, volumes and databases.
 - **[Domains and routing](networking.md)**: HTTPS, custom domains, automatic DNS, ports, external routes, redirects, access control and maintenance pages.
 - **[Monitoring and alerts](monitoring.md)**: Notifications, traffic alerts, uptime checks, status pages, log search and low disk space.

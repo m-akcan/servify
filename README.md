@@ -1,99 +1,137 @@
 <p align="center">
-  <img src="web/public/favicon.svg" width="64" height="64" alt="" />
+  <img src="web/public/favicon.svg" width="72" height="72" alt="" />
 </p>
 
 <h1 align="center">Servify</h1>
 
 <p align="center">
-  A private, local-first platform for running your services.<br/>
-  Deploy from GitHub, Docker images, local folders or templates · scale behind a built-in load balancer · let agents drive it over MCP.
+  <b>Your own Railway, on your own machine.</b><br/>
+  Deploy, scale and watch your services from one live canvas, and let AI agents drive it over MCP.
 </p>
 
----
+<p align="center">
+  <a href="https://github.com/m-akcan/servify/releases/latest"><img src="https://img.shields.io/github/v/release/m-akcan/servify?color=d4f04a&label=release" alt="Latest release" /></a>
+  <a href="https://github.com/m-akcan/servify/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/m-akcan/servify/ci.yml?branch=master&label=tests" alt="Tests" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license" /></a>
+  <img src="https://img.shields.io/badge/MCP-ready-8a63d2" alt="MCP ready" />
+</p>
 
-Servify is a self-hosted PaaS in the spirit of Railway and Coolify, built to be **simpler**, to run **entirely on your machine**, and to be **as usable by AI agents as by people**. You get a live canvas of your services with real traffic flowing between them, zero-downtime deploys, replicas behind a load balancer, and an MCP server so Claude (or any MCP client) can deploy, scale and debug for you.
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> ·
+  <a href="https://m-akcan.github.io/servify/docs/"><b>Documentation</b></a> ·
+  <a href="docs/features.md"><b>All features</b></a> ·
+  <a href="CHANGELOG.md"><b>Changelog</b></a>
+</p>
 
-- **Local-first & private.** Binds to `127.0.0.1`. SQLite in `~/.servify`. No telemetry, no accounts, no cloud. Fonts are bundled.
-- **Any source.** Docker image · git repository (GitHub shorthand, private repos with a token, `/tree/branch/dir` links) · a folder on your disk · one-click templates (Postgres, Redis, MySQL, MongoDB, MinIO, n8n, Uptime Kuma, Ollama…).
-- **Zero-config builds.** Uses your Dockerfile, or detects Node (npm/pnpm/yarn/bun, Next.js, static SPAs like Vite), Python (FastAPI/Flask/Django), Go, Rust, Deno, Ruby (Rack), PHP or plain static sites and generates one. Builds with BuildKit.
-- **Replicas + load balancing.** Turn the replica stepper and Servify starts more containers and balances across them — round-robin, least-connections, IP-hash or random — with active health checks, transparent retries, WebSocket support and an L4 TCP proxy for databases. A replica that fails its health check is taken out of rotation; one that keeps running but stays stuck (deadlocked, out of connections, answering 500 forever) is **restarted** once it has failed for 2 minutes after its startup grace (for a service with data that hasn't passed a check since it started, at least `SERVIFY_UPGRADE_GRACE_SECONDS`: migrations, WAL replay) — at most 3 times an hour, each further restart waiting longer (2 more minutes of failing before the second, 4 before the third …), then Servify stops, marks the service as needing attention and notifies once (the *Service down* notification). Counting starts over once it has been healthy for 10 minutes, or with a deploy. Each restart is in the activity log, the service's logs and a notification. Never restarted this way: services being deployed, backed up or restored, asleep or just woken, cron jobs, workers, and PostgreSQL cluster members (the cluster fails over from an unreachable primary itself; a stuck standby is shown in the cluster panel to rebuild). Replicas on another server count only while it is connected and answering — an unreachable server is never a hung replica. On by default; per service under **Settings → Health checks** (`healthcheck.autoRestart` / `restartAfterSec` in the API and MCP `update_service`).
-- **Zero-downtime deploys.** New replicas start alongside the old ones, must pass health checks, then traffic switches and old replicas drain. A failed deploy never touches what's running — except for services that can't run two versions side by side (a shared volume, published ports, one volume per replica): there the old replica stops first, and if the new one fails Servify starts the old version again and says so in the notification. Before a new image starts on such a service's data, Servify makes sure a recent backup exists (see [Safety backups](docs/backups.md#safety-backups)), and the first start after an image change may take up to 10 minutes before it counts as unhealthy (data migrations; `SERVIFY_UPGRADE_GRACE_SECONDS`, 0 = only the service's own startup grace). One-click rollback to any previous image.
-- **Registry images are pulled, or the deploy fails.** A deploy pulls a registry image when it is `:latest` or not on the server yet (an image update always pulls). If that pull fails — no credentials, not found, registry unreachable — the deployment fails with a short reason (`pull failed: unauthorized — no credentials for ghcr.io`), the running version stays and the failed-deploy notification fires; it never quietly deploys an older copy. For private registries add a login under **Settings → Registry logins** (registry host, username, token; see [Deploy from GHCR](docs/deploying.md#deploy-from-github-container-registry-ghcr)). The token is encrypted at rest and never returned by the API (`GET/POST /api/settings/registries`, `DELETE /api/settings/registries/:id`, `POST /api/settings/registries/:id/test`, owner only). It is used for pulls on this machine and on remote servers, where it goes to that server's Docker for each pull only (in the pull request through the agent tunnel; nothing is stored there), and for image update checks. Servify also reads a `docker login` made on this machine by the user it runs as, the way the docker CLI does (`~/.docker/config.json` or `$DOCKER_CONFIG`: `credHelpers`, `credsStore`, `auths`). Servify passes that one only to this machine's Docker and uses it for update checks. On a remote server only the docker CLI retry after a failed pull (this machine's `docker`, pointed at that server) passes the CLI's own login along, as before. A dashboard login wins over a docker one for the same registry. Logins are never written to logs or messages. To deploy the copy already on the server while a registry is down, use **Deploy cached image** on the failed deployment (`POST /api/services/:id/deploy {"useCachedImage": true}`, or `useCachedImage` on `deploy_service`). Restarts, rollbacks, crash recovery and scaling reuse the image on the server and never need the registry; images that only exist on the server (built there, or tagged locally under a plain name like `myapp:latest`) are used as they are. On Docker's containerd image store Servify can only tell a local-only `:latest` image from a registry one by asking Docker Hub, which works for plain names like `myapp` but not for `owner/name` (it looks like a private repository) or while Docker Hub is unreachable — give such images a fixed tag.
-- **Self-healing.** A desired-state reconciler re-creates crashed or deleted replicas, backs off on crash loops, and re-adopts everything after a restart.
-- **Wire services visually.** Drag from a service's ⊕ port onto another ("this one uses that one") to add the right reference — `DATABASE_URL=${{ postgres.DATABASE_URL }}`, `AMQP_URL` for RabbitMQ, `REDIS_URL` — and deploy in one click. Drop it on empty canvas instead: from an app, add a database, cache, queue or storage it uses (created there, connected, and the app redeployed once it's up); from a database or queue, start a new service that uses it. Dashed edges show every dependency.
-- **Built-in test traffic.** Fire 10–150 req/s through the load balancer from the dashboard (or the `load_test` MCP tool) and watch it spread across replicas or trigger autoscaling.
-- **Cron jobs.** Give a service a schedule (`*/15 * * * *`, `@daily`, …) and it runs as a one-off container on time, with run history, exit codes, output and a "Run now" button. Schedules are read in the server's local time, or in a time zone you give the job (`Europe/Berlin`, `UTC`). When clocks change, a job set for a fixed time runs once: not twice in the repeated hour, and right after the skipped hour if its time fell inside it.
-  - **Missed runs.** A start missed while Servify wasn't running (stopped, updating, the machine asleep), or while the job's server was offline, can run once, late, after Servify is back. It runs only while that is within half the time to the next run, at most 24 h: a daily job catches up for 12 h, an hourly one for 30 min, and an every-minute job never. Several missed starts still give one run, and never a run when the regular one is due that minute anyway. A start that did happen never runs again, across restarts and clock changes. This is off by default, because a job may not be safe to run late or twice (mails, billing). Turn it on per job under **Settings → Schedule → Catch up missed runs** (`scheduleCatchUp` in the API and MCP `update_service`). Catch-up runs are marked *catch-up* in the run history (`catchUp: { dueAt, missed }`).
-  - **Skipped runs** are in the history too, with the reason and the time (status `skipped`, `reason`): the previous run still going, the server offline, or runs missed while Servify wasn't running and not caught up. Several skips in a row for the same reason share one record (`skipCount`, first and last time).
-  - **Failures** notify on the first failed run, then stay quiet while the job keeps failing. A reminder goes out every 24 h (Settings → Notifications → *Jobs and backups that keep failing*; `alerts.failureRemindHours`, 0 = never), and one *recovered* notice when a run succeeds again. Every run is still recorded. The job shows *failing since …* (`cron.failing` on the service), and that state survives a restart, so a restart doesn't notify again.
-- **Backups.** Download any service's volume as a tarball in one click.
-- **Console.** Run one-off commands (migrations, diagnostics) inside any replica.
-- **Infrastructure as code.** Export a project as `servify.json`, import it anywhere — or let an agent write one and create a whole stack in a single call.
-- **Autoscaling** on requests/s or CPU, **variable references** (`${{ postgres.DATABASE_URL }}`), persistent **volumes**, **custom domains**, resource limits, **git auto-deploy**, live **logs** across replicas, **metrics**, an **activity** audit trail.
-- **HTTPS.** Automatic Let's Encrypt certificates for custom domains (HTTP-01, renewal, backoff, HTTP→HTTPS redirect), plus a private local CA so every app is also served at `https://<service>.<project>.localhost:8443`.
-- **Deploy on push.** Signed GitHub, GitLab and Gitea/Forgejo webhooks deploy the moment you push; per-service deploy hook URLs for CI.
-- **Notifications.** Slack, Discord, Telegram, ntfy, email (SMTP) and signed webhooks for failed deploys, services going down/recovering, failed cron jobs, backups and certificates. A cron job, scheduled backup or test restore that keeps failing notifies once, reminds every 24 h, and says when it recovers.
-- **Backups & restore.** Scheduled or one-click backups — consistent dumps for Postgres, MySQL/MariaDB and MongoDB, volume archives for everything else — to this machine, a folder or any S3-compatible bucket (AWS, R2, B2, MinIO…). Restores take a safety backup first; so do new images on a service's data and deleting volumes, reusing the nightly backup when there is one.
-- **Environments & PR previews.** Copy a project into `staging` (own URLs, fresh data, optional branch), and get a `pr-<n>` environment for every same-repo pull request, deleted when it closes.
-- **Docker Compose import.** Paste a `docker-compose.yml`; services, variables (`.env` interpolation), volumes, replicas and limits carry over, compose hostnames keep working, and unsafe settings are refused with a warning.
-- **History.** Runtime logs and metrics are kept for 7 days in SQLite — they survive redeploys and restarts, and can be searched, filtered by deployment and charted up to a week back.
-- **PostgreSQL clusters.** A primary and streaming standbys, each on its own volume, with synchronous replication, automatic fenced failover, one-click switchover, and separate write (`DATABASE_URL`) and read (`DATABASE_READ_URL`) addresses.
-- **Per-replica volumes.** Give each replica its own volume so software that replicates itself can scale; deploys roll one replica at a time.
-- **Runs in the background.** `servify service install` starts it at login (launchd) or with your session/boot (systemd).
-- **Updates itself.** Settings → General → Check for updates installs a new release and restarts; if the new version can't start, it goes back to the previous one, database included.
-- **Volumes you can move.** Volumes are first-class: create them, attach them to a service, detach them (the data stays, as a card on the canvas), drag them onto another service, rename and delete them. Sizes are shown live.
-- **Move a service to another project.** **Move to project…** (in a service's menu or its Settings) moves it to another project or a new one, without recreating it. It keeps its id, deploy history, variables (secrets included), custom domains, volumes (the same data, nothing is copied), backup schedule and history, job runs, logs and metrics. A running service restarts briefly on the new project's private network. First Servify lists what would stop working: services left behind that use it (`${{ svc.VAR }}` or its host name), services it uses the same way, missing shared variables, and its generated URL, which changes with the project. If its name is taken there, it moves under another name. Services in environments or previews can't move, and neither can database clusters or volumes shared with other services. Agents use `move_service_to_project` (with `dry_run` first), and the API is `POST /api/services/:id/move-project` (`dryRun`, `force`, `name`).
-- **Secrets encrypted at rest** (AES-256-GCM) with a master key you control.
-- **A command line.** `servify up` uploads the folder you're in, builds and deploys it and follows the build; `link`, `deploy`, `logs -f`, `run` (a local command with the service's variables), `exec`, `status`, `open`.
-- **Database browser.** A Data tab on Postgres and MySQL/MariaDB services: databases, tables, rows (sorted, paged, NULLs shown as such) and a SQL box that is read-only until you allow writes (a guard against accidents, not a permission boundary — anyone with write access can switch it) — using the client inside the container, nothing to install or expose.
-- **Pre-deploy commands, build arguments and targets.** Run migrations in a one-off container before the new version starts (a failure keeps the old one); pass `--build-arg`s and pick a Dockerfile stage.
-- **Shared variables** per project (and per environment), referenced as `${{ shared.NAME }}`, with secrets masked.
-- **Watch paths** for monorepos: a push only deploys the services whose folders it touched.
-- **Image updates.** Registry images are checked for a newer image under the same tag and for newer tags (the same major and the next one), with one-click updates and opt-in automatic ones. Uses manifest HEAD requests, which don't count against Docker Hub's pull limit. A service running a pinned local copy can be pointed back at its registry image without a restart (`POST /api/services/:id/track-image`), but only when the registry tag is byte-identical to what runs.
-  Builds (git, local folder, upload) are checked the same way for the **base image** of their Dockerfile: the `FROM` of the last stage (or of the build target), following `FROM <earlier stage>` back to an image, with `ARG` defaults before the first `FROM` and the service's build arguments filled in (`ARG NEXTCLOUD_TAG=35.0.3` + `FROM nextcloud:${NEXTCLOUD_TAG}` → `nextcloud:35.0.3`). The ref and the digest the build used are recorded on the deployment when it builds. The service then reports newer tags (same major and next major) and a newer image published under the same tag, notified once (`image.update`, e.g. "Base image nextcloud:35.0.3 → 35.0.4, 36.0.1 (next major) available"). That digest comes from BuildKit's log, or from the local base image for the classic builder. `FROM scratch`, digest-pinned refs, tags that depend on unset variables (`TARGETARCH`) and generated (zero-config) Dockerfiles aren't checked. Builds never update by themselves. **Update** (`POST /api/services/:id/update-image`) pulls the base into the server's image store, so later plain builds use it too, then rebuilds with `--pull`. A plain build reuses the base already on the server. A failed pull fails the update, and the running version stays. With a `tag` it first sets the build argument the whole tag comes from (`BASE_TAG=1.1`, backing up a service with data first). A tag written into the Dockerfile itself has to be changed there. A build deployed before this existed has no recorded base until it is deployed once more.
-- **Access log.** The router records every HTTP request to a service (WebSocket upgrades and redirects too): time, host, method, path and query, status, bytes, duration, referrer, user agent and replica — without IP addresses. Visitors are told apart by a key hashed from the IP, the user agent and a random salt that changes every UTC day and is only ever kept in memory (never in the database or its backups), so they can be counted per day, and once the day is over its keys can't be traced back to an address. A restart starts a new salt, so someone who visits before and after one counts twice that day. A daily summary gives requests and unique visitors with crawlers and AI bots (GPTBot, ClaudeBot, PerplexityBot…) apart from people, plus top pages, referrers, UTM sources and user agents. Kept for 7 days, on by default, switchable per service; readable with a read-only token.
-- **Traffic board.** One page (Traffic in the top bar) shows Servify's router with a string to every project that's reachable from outside. Strings thicken and fill with moving dots as requests flow, turn red on server errors, and run dashed for TCP-only routes. Each project shows its domains, live requests per second, a one-minute sparkline and the last 24 hours (requests, people, errors), busiest first. Beside it, a live feed lists requests across all projects as they arrive: status, host and path, the project, where the visitor came from, and bot names.
-- **App sleeping.** An HTTP service can stop after a while without requests and wake on the next one (about a second for a small app).
-- **Usage alerts** when a server's disk, memory or CPU stays high, and again when it's back to normal.
-- **Traffic alerts** when a service suddenly fails many requests, gets slow or can't be reached, compared with its own usual figures, and again when it's back to normal (see [Traffic alerts](docs/monitoring.md#traffic-alerts)).
-- **Agent access.** Scoped API tokens, a REST API and an MCP server (Streamable HTTP + stdio) with 52 tools. Everything an agent does is attributed to its token.
+<p align="center">
+  <img src="docs/images/canvas.gif" alt="The Servify canvas: requests flow from the edge router into a load-balanced web tier and an API, which use Postgres and Redis" width="100%" />
+</p>
+
+Servify is a self-hosted platform in the spirit of Railway and Coolify: simpler, **entirely on your machine**, and **as easy for AI agents to use as for people**. No accounts, no cloud, no telemetry.
+
+## What you get
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>🚀 Deploy anything</h3>
+      A GitHub repo, a Docker image, a folder on your disk, a <code>docker-compose.yml</code> or a one-click template. No Dockerfile? Servify detects Node, Python, Go, Rust, Ruby, PHP and more.
+    </td>
+    <td width="33%" valign="top">
+      <h3>⚖️ Scale with one click</h3>
+      Replicas behind a built-in load balancer, autoscaling, zero-downtime deploys with health checks, one-click rollback, and self-healing when a container crashes or hangs.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🤖 Built for agents</h3>
+      An MCP server with 50+ tools and scoped API tokens. Ask Claude to deploy, scale, read logs or debug a failing service; everything it does is attributed to its token.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>📈 See everything</h3>
+      A live traffic board, metrics and searchable logs kept for 7 days, an access log without IP addresses, plus traffic, uptime and resource alerts to Slack, Discord, Telegram, ntfy or email.
+    </td>
+    <td valign="top">
+      <h3>💾 Backups built in</h3>
+      Consistent dumps for Postgres, MySQL and MongoDB, volume archives for everything else, to disk or any S3 bucket. Restores take a safety backup first, and Servify backs itself up too.
+    </td>
+    <td valign="top">
+      <h3>🔒 Yours, and private</h3>
+      Runs on your laptop or home server, SQLite in <code>~/.servify</code>, secrets encrypted at rest, automatic HTTPS for your domains. Add more servers, and Servify updates itself with signed releases.
+    </td>
+  </tr>
+</table>
+
+## A look around
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/service.webp" alt="A service panel with request, latency, CPU and memory figures, the replica stepper and load-balancing strategy" />
+      <p align="center"><b>Replicas and load balancing.</b> Turn the stepper, pick a strategy, fire test traffic and watch it spread.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/traffic.webp" alt="The traffic board: the router connected to four projects by strings of moving requests, next to a live request feed" />
+      <p align="center"><b>Traffic board.</b> Every request through the router, live, per project, with people and bots told apart.</p>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <img src="docs/images/metrics.webp" alt="Metrics charts for requests, latency, CPU and memory over the last 15 minutes" />
+      <p align="center"><b>Metrics and alerts.</b> Sampled every second, kept for a week, with alerts when a service misbehaves.</p>
+    </td>
+    <td valign="top">
+      <img src="docs/images/agents.webp" alt="The Agents page with the MCP endpoint, a Claude Code setup command and the list of tools agents get" />
+      <p align="center"><b>Agents and API.</b> Connect Claude Code with one command, then just ask.</p>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/canvas-light.webp" alt="The same canvas in the light theme" width="80%" /><br/>
+  <sub>Light theme included.</sub>
+</p>
 
 ## Quick start
 
-Requirements: **Node.js 22.18+** and a running **Docker** (Docker Desktop, OrbStack, Colima, Rancher Desktop or plain dockerd). Servify finds the socket via `DOCKER_HOST`, your current `docker context`, or the usual paths.
+You need **Node.js 22.18+** and a running **Docker** (Docker Desktop, OrbStack, Colima, Rancher Desktop or plain dockerd).
 
 ```bash
-git clone <this repo> servify && cd servify
+git clone https://github.com/m-akcan/servify.git && cd servify
 pnpm install
 pnpm build
 pnpm start
 ```
 
-Open **http://localhost:7700**, choose an owner password, and hit **Try the demo** for a ready-made stack (load-balanced web tier, an API built from a local folder, Redis and Postgres) — or create a project and deploy your own. Apps are served at
-`http://<service>.<project>.localhost:8080` — `*.localhost` resolves to your machine in every modern browser and in curl, so there's nothing to configure.
+Open **http://localhost:7700**, choose an owner password and hit **Try the demo**: a load-balanced web tier, an API built from a local folder, Redis and Postgres, running in about a minute. Apps are served at `http://<service>.<project>.localhost:8080`, with nothing to configure.
 
-More in [Getting started](docs/getting-started.md): the command line, running Servify in Docker, and starting it at login.
+From there:
+
+- **Deploy from your terminal:** `servify up` in any project folder builds and deploys it.
+- **Connect an agent:** create a token under **Agents** and add the MCP server to Claude Code with the command shown there.
+- **Run it for real:** `servify service install` starts Servify at login or boot. See [Getting started](docs/getting-started.md) for servers, HTTPS and running Servify in Docker.
 
 ## Documentation
 
-The full documentation is in [`docs/`](docs/README.md), and as a site at **https://m-akcan.github.io/servify/docs/**.
+| | |
+|---|---|
+| **[Getting started](docs/getting-started.md)** | Install, first deploy, the command line and the canvas |
+| **[Features](docs/features.md)** | Everything Servify does, in detail |
+| **[Deploying](docs/deploying.md)** | Git, images, pushes, previews, Compose, variables, volumes and databases |
+| **[Domains and routing](docs/networking.md)** | HTTPS, custom domains, automatic DNS, ports, redirects and access control |
+| **[Monitoring and alerts](docs/monitoring.md)** | Notifications, traffic alerts, uptime checks, status pages and log search |
+| **[Backups and restore](docs/backups.md)** | Service backups, safety backups and backing up Servify itself |
+| **[Servers and migration](docs/servers.md)** | More servers, signing in from the internet, bringing existing containers in |
+| **[Team members and agents](docs/team-and-agents.md)** | Team members, API tokens, the REST API and MCP |
+| **[Android app](docs/android.md)** | The phone app, its updates and push alerts |
+| **[Updating](docs/updating.md)** | Updates, rolling back and signed releases |
+| **[Security](docs/security.md)** | Container hardening and how Servify protects itself |
+| **[Configuration](docs/configuration.md)** | Every setting and environment variable |
+| **[Development](docs/development.md)** | Working on Servify itself |
+| **[Troubleshooting](docs/troubleshooting.md)** | What to do when something doesn't work |
 
-- **[Getting started](docs/getting-started.md)**: Install Servify, deploy a first service, the command line and the canvas.
-- **[Deploying](docs/deploying.md)**: Git, images, pushes, previews, Compose, variables, config and env files, volumes and databases.
-- **[Domains and routing](docs/networking.md)**: HTTPS, custom domains, automatic DNS, ports, external routes, redirects, access control and maintenance pages.
-- **[Monitoring and alerts](docs/monitoring.md)**: Notifications, traffic alerts, uptime checks, status pages, log search and low disk space.
-- **[Backups and restore](docs/backups.md)**: Service backups, safety backups and backing up Servify itself.
-- **[Servers and migration](docs/servers.md)**: More servers, signing in from the internet, and bringing existing containers in.
-- **[Team members and agents](docs/team-and-agents.md)**: Team members, API tokens and their scopes, the REST API and MCP.
-- **[Android app](docs/android.md)**: The phone app, its updates and push alerts.
-- **[Updating](docs/updating.md)**: Updates, rolling back, signed releases, and what 1.x keeps compatible.
-- **[Security](docs/security.md)**: Container hardening and how Servify protects itself.
-- **[Configuration](docs/configuration.md)**: Every setting and environment variable, and how Servify works inside.
-- **[Development](docs/development.md)**: Working on Servify itself: tests and the release process.
-- **[Troubleshooting](docs/troubleshooting.md)**: what to do when something doesn't work.
-
-What changed in each release: [CHANGELOG.md](CHANGELOG.md). How to report a security problem: [SECURITY.md](SECURITY.md).
+The documentation is also a website: **https://m-akcan.github.io/servify/docs/**. Report security problems as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)
