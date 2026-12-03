@@ -2,6 +2,12 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.14 — 2026-12-03
+
+### Access control
+
+- **Hidden files are blocked at the router.** Scanners ask for `/.env`, `/.git/config`, `/.aws/credentials`, `/backup.sql` and hundreds of similar addresses every day, and apps that answer every path with their homepage gave them a 200. Now Servify answers any path with a hidden file or folder in it (also nested, like `/app/.env`, and percent-encoded) and editor or backup leftovers (`*.sql`, `*.bak`, `*.old`, `*.orig`, `*.save`, `*.swp`, `*~`) with a 404 itself; the app never sees them and a sleeping service isn't woken. `/.well-known/` always gets through. On by default for every HTTP service; **Settings → Access control → Block hidden files** (or `serveHiddenFiles: true`) turns it off for an app that really serves such files.
+
 ## 0.8.13 — 2026-12-03
 
 ### Traffic alerts

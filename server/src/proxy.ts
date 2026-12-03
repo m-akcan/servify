@@ -23,7 +23,7 @@ import { getSettings } from './settings.ts';
 import { recordAccess } from './accesslog.ts';
 import { noteRequest, type RouterTag } from './spikes.ts';
 import { isProbe, PROBE_HEADER, statusPageForDomain, statusPageForPath } from './uptimeshared.ts';
-import { compiledFor, cachedAccess, httpGate, ipGate, hookGate, hookFailed, compileRules, matches, normalizeIp, isPrivateIp, noteUntrustedProxy, parseRule, type Denial, type IpMatcher, type CompiledAccess } from './access.ts';
+import { compiledFor, cachedAccess, httpGate, isHiddenPath, ipGate, hookGate, hookFailed, compileRules, matches, normalizeIp, isPrivateIp, noteUntrustedProxy, parseRule, type Denial, type IpMatcher, type CompiledAccess } from './access.ts';
 
 type Upstream = ReturnType<typeof upstreamsFor>[number];
 
@@ -334,6 +334,13 @@ function deny(req: http.IncomingMessage, res: http.ServerResponse, d: Denial) {
   sendHtml(res, d.status, { 'content-type': 'text/html; charset=utf-8', ...d.headers }, page(d.status, escapeHtml(d.title), escapeHtml(d.message)));
 }
 
+/** The router's own 404 for a hidden file (isHiddenPath): the same small page for every such path. */
+function notFound(req: http.IncomingMessage, res: http.ServerResponse) {
+  req.resume();
+  tagRouter(res, 'gate');
+  sendHtml(res, 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }, page(404, 'Not found', 'There is nothing at this address.'));
+}
+
 const REASONS: Record<number, string> = { 401: 'Unauthorized', 403: 'Forbidden', 429: 'Too Many Requests' };
 function denyRaw(socket: net.Socket, d: Denial) {
   const body = `${d.title}: ${d.message}\n`;
@@ -564,6 +571,8 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     }
     return deny(req, res, gate);
   }
+  // Hidden and backup files (/.env, /.git/…) never reach the service unless it asks for them: scanners get a 404.
+  if (!probe && !isChallenge && svc.protocol === 'http' && !svc.serveHiddenFiles && isHiddenPath(req.url ?? '/')) return notFound(req, res);
   if (!probe && !isChallenge && maintenanceActive(svc) && !maintenanceBypass(svc, clientIpOf(req))) return sendMaintenance(res, svc);
   if (svc.source.type === 'redirect') {
     count(svc.id, null, 0, false);

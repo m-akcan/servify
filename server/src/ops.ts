@@ -61,6 +61,7 @@ export function serializeService(s: Service, view: View = { revealSecrets: true 
   out.tcpAddress = s.publicTcpPort ? `${config.proxyHost === '0.0.0.0' ? 'localhost' : config.proxyHost}:${s.publicTcpPort}` : null;
   out.pendingChanges = pendingChanges(s);
   out.accessLog = s.accessLog !== false;
+  out.serveHiddenFiles = s.serveHiddenFiles === true;
   // Access rules without the password hash (kept apart from the record anyway), and what may defeat them.
   out.access = publicAccess(s);
   out.accessWarnings = accessWarnings(s);
@@ -599,6 +600,7 @@ export const updateServiceInput = z.object({
   buildTarget: z.string().max(64).nullable().optional().describe('Multi-stage build target'),
   sleepAfterMinutes: z.number().int().min(1).max(1440).nullable().optional().describe('HTTP services: stop after this many idle minutes; the next request starts it again (takes a few seconds)'),
   accessLog: z.boolean().optional().describe('HTTP services: record the router access log (requests, referrers, user agents; no IPs). On by default; takes effect immediately'),
+  serveHiddenFiles: z.boolean().optional().describe('HTTP services: pass hidden and backup files (/.env, /.git/..., *.sql, *.bak) on to the service. Off by default: the router answers them with a 404 so vulnerability scanners never reach the app. /.well-known/ is always passed on'),
   trafficAlerts: z
     .object({
       muted: z.boolean().optional().describe('No error-spike alerts for this service'),
@@ -842,6 +844,7 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
   if (patch.imageAutoUpdate !== undefined) set('imageAutoUpdate', patch.imageAutoUpdate, 'image auto-update');
   if (patch.pullOnDeploy !== undefined) set('pullOnDeploy', patch.pullOnDeploy, 'pull before every deploy');
   if (patch.accessLog !== undefined) set('accessLog', patch.accessLog, 'access log');
+  if (patch.serveHiddenFiles !== undefined) set('serveHiddenFiles', patch.serveHiddenFiles || undefined, 'serving hidden files');
   if (patch.trafficAlerts !== undefined) {
     const t: Record<string, unknown> = patch.trafficAlerts === null ? {} : { ...(svc.trafficAlerts ?? {}), ...patch.trafficAlerts };
     for (const k of Object.keys(t)) if (t[k] === null || t[k] === undefined || (k === 'muted' && t[k] === false)) delete t[k];
@@ -1673,7 +1676,7 @@ export async function duplicateService(actor: Actor, serviceId: string) {
   const r = await createService(actor, src.projectId, input, { trustedPath: true }); // the same folder as the original
   if (s.type === 'upload' && s.uploadId) copyUpload(src.id, r.service.id, s);
   copyServiceFiles(src.id, r.service.id); // config files come along (sealed as they are)
-  await updateService(actor, r.service.id, { volumes: portableMounts(actor, src.nodeId, structuredClone(src.volumes), []).map(({ volumeId, ...v }) => v), healthcheck: src.healthcheck, strategy: src.strategy, secretKeys: src.secretKeys, resources: src.resources, schedule: src.schedule ?? null, scheduleTz: src.scheduleTz ?? null, scheduleCatchUp: src.scheduleCatchUp ?? null, cmd: src.cmd ?? null, entrypoint: src.entrypoint ?? null, buildArgs: src.buildArgs ?? null, buildTarget: src.buildTarget ?? null, watchPaths: src.watchPaths ?? null, preDeployCommand: src.preDeployCommand ?? null, imageAutoUpdate: src.imageAutoUpdate ?? false, pullOnDeploy: src.pullOnDeploy ?? false, accessLog: src.accessLog !== false, trafficAlerts: src.trafficAlerts ?? null, ...(src.sleepAfterMinutes ? { sleepAfterMinutes: src.sleepAfterMinutes } : {}) }, { quiet: true });
+  await updateService(actor, r.service.id, { volumes: portableMounts(actor, src.nodeId, structuredClone(src.volumes), []).map(({ volumeId, ...v }) => v), healthcheck: src.healthcheck, strategy: src.strategy, secretKeys: src.secretKeys, resources: src.resources, schedule: src.schedule ?? null, scheduleTz: src.scheduleTz ?? null, scheduleCatchUp: src.scheduleCatchUp ?? null, cmd: src.cmd ?? null, entrypoint: src.entrypoint ?? null, buildArgs: src.buildArgs ?? null, buildTarget: src.buildTarget ?? null, watchPaths: src.watchPaths ?? null, preDeployCommand: src.preDeployCommand ?? null, imageAutoUpdate: src.imageAutoUpdate ?? false, pullOnDeploy: src.pullOnDeploy ?? false, accessLog: src.accessLog !== false, serveHiddenFiles: src.serveHiddenFiles === true, trafficAlerts: src.trafficAlerts ?? null, ...(src.sleepAfterMinutes ? { sleepAfterMinutes: src.sleepAfterMinutes } : {}) }, { quiet: true });
   const svc = servicesTable.get(r.service.id)!;
   if (src.templateId) {
     svc.templateId = src.templateId;
@@ -1708,7 +1711,7 @@ export type ProjectSpec = {
 
 const SPEC_KEYS = [
   'name', 'icon', 'templateId', 'source', 'protocol', 'port', 'replicas', 'strategy', 'healthcheck', 'autoscale',
-  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'portHandoff', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'capAdd', 'capDrop', 'noNewPrivileges', 'readOnlyRootfs', 'tmpfs', 'cluster', 'x', 'y',
+  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'portHandoff', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'serveHiddenFiles', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'capAdd', 'capDrop', 'noNewPrivileges', 'readOnlyRootfs', 'tmpfs', 'cluster', 'x', 'y',
 ] as const;
 
 /**
@@ -1826,6 +1829,7 @@ export async function importProject(actor: Actor, spec: ProjectSpec, opts: { dep
       imageAutoUpdate: raw.imageAutoUpdate ?? false,
       pullOnDeploy: raw.pullOnDeploy ?? false,
       accessLog: raw.accessLog !== false,
+      serveHiddenFiles: raw.serveHiddenFiles === true,
       trafficAlerts: raw.trafficAlerts ?? null,
       sleepAfterMinutes: raw.sleepAfterMinutes ?? null,
       preDeployCommand: raw.preDeployCommand ?? null,

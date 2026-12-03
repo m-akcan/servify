@@ -224,6 +224,11 @@ export interface Service {
   pullOnDeploy?: boolean;
   /** Record the router's HTTP access log for this service (on unless set to false; no IPs, only a daily-salted visitor key). */
   accessLog?: boolean;
+  /**
+   * Pass hidden files and backup files (/.env, /.git/…, *.sql, *.bak, see access.ts isHiddenPath) on to the service.
+   * Off (unset) = the router answers them with a 404 itself; /.well-known/ is never affected.
+   */
+  serveHiddenFiles?: boolean;
   /** Router access control: IP allow/deny lists, basic auth, rate limit (unset = open to anyone). */
   access?: AccessControl | null;
   /** Error-spike alerts for this service: muted, or its own lines (unset fields = the instance settings). */

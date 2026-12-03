@@ -40,6 +40,8 @@ export type PublicAccess = {
 
 export type ServiceView = Omit<Service, 'access'> & {
   access?: PublicAccess | null;
+  /** Hidden and backup files are passed on to the app instead of a router 404. */
+  serveHiddenFiles?: boolean;
   /** What may defeat the access rules (an untrusted proxy in front, a TCP port that skips basic auth…). */
   accessWarnings?: string[];
   url: string | null;

@@ -518,3 +518,29 @@ export function importAccess(svc: Service, raw: any): AccessControl | null {
   }
   return Object.keys(next).length ? next : null;
 }
+
+// ───────────────────────────── hidden files ─────────────────────────────
+
+/**
+ * Paths no website serves on purpose, which vulnerability scanners try by the thousand: any hidden file or folder
+ * (/.env, /.git/config, /app/.env, /.aws/credentials, /.DS_Store …, but not /.well-known/, which certificates and
+ * CalDAV need) and editor or backup leftovers (*.sql, *.bak, *.old, *.orig, *.save, *.swp, *~). Unless a service
+ * opts out (serveHiddenFiles), the router answers these with a 404 itself.
+ */
+const HIDDEN_RE = /(^|\/)\.(?!well-known(\/|$))[^/]|\.(sql|bak|old|orig|save|swp)$|~$/i;
+export function isHiddenPath(raw: string): boolean {
+  const q = raw.search(/[?#]/);
+  let p = q >= 0 ? raw.slice(0, q) : raw;
+  // Decode until stable (at most a few rounds), so /%2eenv and /%252eenv are caught too.
+  for (let i = 0; i < 3; i++) {
+    let d: string;
+    try {
+      d = decodeURIComponent(p);
+    } catch {
+      break;
+    }
+    if (d === p) break;
+    p = d;
+  }
+  return HIDDEN_RE.test(p.replace(/\\/g, '/'));
+}

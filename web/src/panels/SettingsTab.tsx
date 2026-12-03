@@ -1138,6 +1138,13 @@ function AccessControl({ service: s }: { service: ServiceView }) {
             )}
             <Switch checked={!!rate} onChange={(v) => void save({ rateLimit: v ? { requests: 120, perSeconds: 60 } : null })} />
           </div>
+          <div className="setting-row">
+            <div className="grow">
+              <div className="title">Block hidden files</div>
+              <div className="desc">Scanners try addresses like /.env, /.git/config and backup.sql thousands of times a day. Servify answers those with a 404 itself so they never reach the app. /.well-known/ always gets through. Turn this off only if the app really serves such files.</div>
+            </div>
+            <Switch checked={!s.serveHiddenFiles} onChange={(v) => void patch(s.id, { serveHiddenFiles: !v })} />
+          </div>
         </>
       )}
       <div className="faint" style={{ fontSize: 12 }}>
