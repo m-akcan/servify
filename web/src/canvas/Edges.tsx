@@ -54,6 +54,8 @@ export function EdgesLayer({ edges, highlight, draft }: { edges: EdgeSpec[]; hig
         if (!a || !b) return null;
         const segs = e.route ? routeTo(e.route, b) : null;
         const bz = segs ? { p0: segs[0].p0, p1: segs[0].p1, p2: segs[segs.length - 1].p2, p3: segs[segs.length - 1].p3 } : connect(a, b);
+        // A routed edge's label sits on its last stretch, next to its target.
+        const lab = segs ? { x: (segs[segs.length - 1].p0.x + bz.p3.x) / 2, y: (segs[segs.length - 1].p0.y + bz.p3.y) / 2 } : { x: (bz.p0.x + bz.p3.x) / 2, y: (bz.p0.y + bz.p3.y) / 2 };
         const d = segs ? routePath(segs) : bezierPath(bz);
         const hl = highlight && (e.from === highlight || e.to === highlight);
         const gid = `g-${e.id}`;
@@ -77,7 +79,7 @@ export function EdgesLayer({ edges, highlight, draft }: { edges: EdgeSpec[]; hig
               markerEnd={e.kind === 'ref' ? 'url(#arrow)' : undefined}
             />
             {e.label && (
-              <EdgeLabel x={(bz.p0.x + bz.p3.x) / 2} y={(bz.p0.y + bz.p3.y) / 2} label={e.label} />
+              <EdgeLabel x={lab.x} y={lab.y} label={e.label} />
             )}
           </g>
         );

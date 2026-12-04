@@ -664,6 +664,15 @@ function MapCanvas({ data, blocks, routeProject, routeService, tab }: { data: Ma
   }, [blocks, openIds, deep, router]);
   const hasIngress = edges.some((e) => e.kind === 'ingress');
 
+  // A click on a block (not the end of a drag) zooms into it; until its services are mostly in, the block takes the click.
+  const zoomBlockClick = useCallback(
+    (b: Block) => {
+      if (Date.now() - panMovedAt.current < 80) return;
+      zoomToBlock(b);
+    },
+    [zoomToBlock],
+  );
+
   const onNodeMenu = useCallback(
     (id: string, x: number, y: number) => {
       const hit = indexRef.current.get(id);
@@ -693,11 +702,11 @@ function MapCanvas({ data, blocks, routeProject, routeService, tab }: { data: Ma
         <Particles edges={edges} getCamera={getCamera} subscribeCamera={subscribeCamera} />
         <div className="world" ref={worldRef}>
           {blocks.map((b) => (
-            <ProjectBlock key={b.p.project.id} block={b} open={openIds.has(b.p.project.id)} onZoom={zoomToBlock} />
+            <ProjectBlock key={b.p.project.id} block={b} open={openIds.has(b.p.project.id) && deep} onZoom={zoomBlockClick} />
           ))}
           <EdgesLayer edges={edges} highlight={selected?.id ?? null} />
           <RouterBlock rect={router} proxyPort={data.proxyPort} blocks={blocks} visible={hasIngress} />
-          <div className="map-nodes">
+          <div className={`map-nodes ${deep ? '' : 'faded'}`}>
             {blocks.map((b) =>
               openIds.has(b.p.project.id)
                 ? placed.get(b.p.project.id)!.map((s, i) => (

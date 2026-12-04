@@ -1021,3 +1021,6 @@
     display: none;
   }
 }
+.map-nodes.faded {
+  pointer-events: none;
+}
