@@ -61,6 +61,8 @@ export type DevicePush = {
   lastCheckAt: number | null;
   health: { ts: number; ok: boolean; problem: string | null; fix: string | null; failures: number; lastOkTs: number | null } | null;
   eventChoices: string[];
+  /** The server's names for its events (newer servers); falls back to EVENT_LABELS. */
+  eventLabels?: Record<string, string>;
   defaultEvents: string[];
   vapidPublicKey: string;
   latestId: number;
@@ -215,18 +217,29 @@ export function onLaunchTarget(fn: () => void): () => void {
   return () => pendingSubs.delete(fn);
 }
 
+/** Names for alert types, for servers too old to send their own (eventLabels). */
 export const EVENT_LABELS: Record<string, string> = {
-  'deploy.failed': 'A deploy failed',
   'deploy.succeeded': 'A deploy worked',
+  'deploy.failed': 'A deploy failed',
   'service.crashed': 'A service crashed or is unreachable',
   'service.recovered': 'A service is healthy again',
   'job.failed': 'A scheduled job failed',
-  'backup.failed': 'A backup or restore failed',
   'backup.succeeded': 'A backup worked',
+  'backup.failed': 'A backup or restore failed',
+  'selfbackup.failed': 'Servify’s own backup failed',
   'cert.failed': 'A certificate could not be issued',
   'preview.ready': 'A preview is ready',
   'server.usage': 'Disk, memory or CPU alert',
   'image.update': 'An image update is available',
   'servify.update': 'Servify was updated',
   'auth.failed': 'Failed sign-ins',
+  'traffic.errors': 'A service suddenly fails many requests',
+  'traffic.slow': 'A service suddenly gets slow',
+  'traffic.recovered': 'Traffic is back to normal',
+  'monitor.down': 'A site or port is down',
+  'monitor.up': 'A site or port is back up',
+  'monitor.cert_expiring': 'A certificate expires soon',
+  'envfile.drift': 'An env file differs from its variables',
+  'dns.problem': 'Automatic DNS has a problem',
+  'volume.growth': 'A volume is growing fast',
 };

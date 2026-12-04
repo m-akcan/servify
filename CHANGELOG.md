@@ -2,6 +2,12 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.15 — 2026-12-04
+
+### Android app 0.3.3
+
+- **Every alert type has a proper name in the app's alert settings.** Types added after the app was built (traffic alerts, uptime checks, Servify's own backup, env files, automatic DNS, volume growth) showed as raw codes like `traffic.slow`. The app now knows them all, and Servify sends the names along with the list, so alert types added later show up named without an app update.
+
 ## 0.8.14 — 2026-12-03
 
 ### Access control

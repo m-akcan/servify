@@ -47,6 +47,33 @@ export const NOTIFY_EVENTS = [
 ] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
+/** How each event is named to people (the phone app's alert settings use these, so new events need no app update). */
+export const NOTIFY_EVENT_LABELS: Record<NotifyEvent, string> = {
+  'deploy.succeeded': 'A deploy worked',
+  'deploy.failed': 'A deploy failed',
+  'service.crashed': 'A service crashed or is unreachable',
+  'service.recovered': 'A service is healthy again',
+  'job.failed': 'A scheduled job failed',
+  'backup.succeeded': 'A backup worked',
+  'backup.failed': 'A backup or restore failed',
+  'selfbackup.failed': 'Servify’s own backup failed',
+  'cert.failed': 'A certificate could not be issued',
+  'preview.ready': 'A preview is ready',
+  'server.usage': 'Disk, memory or CPU alert',
+  'image.update': 'An image update is available',
+  'servify.update': 'Servify was updated',
+  'auth.failed': 'Failed sign-ins',
+  'traffic.errors': 'A service suddenly fails many requests',
+  'traffic.slow': 'A service suddenly gets slow',
+  'traffic.recovered': 'Traffic is back to normal',
+  'monitor.down': 'A site or port is down',
+  'monitor.up': 'A site or port is back up',
+  'monitor.cert_expiring': 'A certificate expires soon',
+  'envfile.drift': 'An env file differs from its variables',
+  'dns.problem': 'Automatic DNS has a problem',
+  'volume.growth': 'A volume is growing fast',
+};
+
 const channelSchema = z.object({
   id: z.string().optional(),
   name: z.string().min(1).max(60),

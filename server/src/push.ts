@@ -20,7 +20,7 @@ import { createECDH, createHash, createPrivateKey, createPublicKey, generateKeyP
 import { db, kv, tokensTable, projects as projectsTable, services as servicesTable } from './db.ts';
 import { seal, open as openSealed } from './crypto.ts';
 import { config } from './config.ts';
-import { getSettings, NOTIFY_EVENTS, type NotifyEvent } from './settings.ts';
+import { getSettings, NOTIFY_EVENTS, NOTIFY_EVENT_LABELS, type NotifyEvent } from './settings.ts';
 import { HttpError } from './util.ts';
 
 // ───────────────────────────── inbox ─────────────────────────────
@@ -234,6 +234,7 @@ export function devicePushState(id: string) {
     lastCheckAt: d?.lastCheckAt ?? null,
     health: loadHealth()[id] ?? null,
     eventChoices: [...NOTIFY_EVENTS],
+    eventLabels: NOTIFY_EVENT_LABELS,
     defaultEvents: DEFAULT_PUSH_EVENTS,
     vapidPublicKey: vapid().publicKey,
     latestId: latestAlertId(),

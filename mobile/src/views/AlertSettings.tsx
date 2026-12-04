@@ -231,7 +231,7 @@ export function AlertSettings() {
                   onClick={() => void setEvents(checked ? state!.events.filter((e) => e !== ev) : [...state!.events, ev])}
                 >
                   <div className="grow title" style={{ fontWeight: 450 }}>
-                    {EVENT_LABELS[ev] ?? ev}
+                    {state!.eventLabels?.[ev] ?? EVENT_LABELS[ev] ?? ev}
                   </div>
                   <span className="switch" aria-checked={checked} />
                 </button>
