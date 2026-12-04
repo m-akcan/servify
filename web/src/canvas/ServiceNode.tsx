@@ -27,6 +27,8 @@ type Props = {
   getMulti: () => Set<string>;
   onToggleMulti: (id: string) => void;
   index: number;
+  /** The map: no dragging or connecting; a click selects, a drag pans the map underneath. */
+  readOnly?: boolean;
 };
 
 function sourceLine(s: ServiceView) {
@@ -107,7 +109,7 @@ function DeployTicker({ service, latest }: { service: ServiceView; latest: Deplo
   );
 }
 
-export const ServiceNode = memo(function ServiceNode({ service: s, replicas, latest, selected, getCamera, onSelect, onOpenMenu, onMoved, onDragState, onStartConnect, onFocusNode, connectTarget, inMulti, getMulti, onToggleMulti, index, volumes }: Props) {
+export const ServiceNode = memo(function ServiceNode({ service: s, replicas, latest, selected, getCamera, onSelect, onOpenMenu, onMoved, onDragState, onStartConnect, onFocusNode, connectTarget, inMulti, getMulti, onToggleMulti, index, volumes, readOnly }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const deckRef = useRef<HTMLDivElement>(null);
   const group = useRef<SpringGroup<'x' | 'y' | 'lift' | 'appear'> | null>(null);
@@ -170,6 +172,7 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
+    if (readOnly) return;
     if ((e.target as HTMLElement).closest('button, a, input')) return;
     e.stopPropagation();
     const el = e.currentTarget as HTMLElement;
@@ -260,6 +263,7 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
       data-tone={tone}
       data-status={s.status}
       onPointerDown={onPointerDown}
+      onClick={readOnly ? (e) => !(e.target as HTMLElement).closest('button, a, input') && onSelect(s.id) : undefined}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -271,7 +275,7 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
       }}
       data-node-id={s.id}
     >
-      <button
+      {!readOnly && <button
         className="node-port"
         aria-label={`Connect ${s.name} to another service`}
         title="Drag onto another service to reference its variables"
@@ -282,7 +286,7 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
         }}
       >
         <Icon name="plus" size={10} stroke={2.4} />
-      </button>
+      </button>}
       <div className="node-deck" ref={deckRef} aria-hidden>
         <span />
         <span />

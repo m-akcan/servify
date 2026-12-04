@@ -252,7 +252,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </>
         ) : (
           <button className={`crumb ${route.name === 'home' ? 'active' : ''}`} onClick={() => navigate('/')}>
-            {route.name === 'agents' ? 'Agents & API' : route.name === 'servers' ? 'Servers' : route.name === 'traffic' ? 'Traffic' : route.name === 'uptime' ? 'Uptime' : route.name === 'logs' ? 'Logs' : route.name === 'settings' ? 'Settings' : 'Projects'}
+            {route.name === 'agents' ? 'Agents & API' : route.name === 'servers' ? 'Servers' : route.name === 'traffic' ? 'Traffic' : route.name === 'map' ? 'Map' : route.name === 'uptime' ? 'Uptime' : route.name === 'logs' ? 'Logs' : route.name === 'settings' ? 'Settings' : 'Projects'}
           </button>
         )}
         <div className="spacer" />
@@ -265,6 +265,12 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="topbar-right">
           <Tooltip label={connected ? 'Live — connected to Servify' : 'Reconnecting…'} side="bottom">
             <span className={`conn ${connected ? 'on' : ''}`} />
+          </Tooltip>
+          <Tooltip label="Map — every project on one canvas, with live requests" side="bottom">
+            <button className={`btn btn-ghost btn-sm ${route.name === 'map' ? 'active' : ''}`} onClick={() => navigate('/map')}>
+              <Icon name="grid" size={15} />
+              Map
+            </button>
           </Tooltip>
           <Tooltip label="Traffic — every request through the router, live" side="bottom">
             <button className={`btn btn-ghost btn-sm ${route.name === 'traffic' ? 'active' : ''}`} onClick={() => navigate('/traffic')}>

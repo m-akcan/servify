@@ -6,6 +6,7 @@ export type Route =
   | { name: 'agents' }
   | { name: 'servers' }
   | { name: 'traffic' }
+  | { name: 'map'; project?: string; service?: string; tab?: string }
   | { name: 'uptime'; monitor?: string }
   | { name: 'logs' }
   | { name: 'settings'; section?: string };
@@ -16,6 +17,7 @@ function parse(path: string): Route {
   if (parts[0] === 'agents') return { name: 'agents' };
   if (parts[0] === 'servers') return { name: 'servers' };
   if (parts[0] === 'traffic') return { name: 'traffic' };
+  if (parts[0] === 'map') return { name: 'map', project: parts[1], service: parts[2], tab: parts[3] };
   if (parts[0] === 'uptime') return { name: 'uptime', monitor: parts[1] };
   if (parts[0] === 'logs') return { name: 'logs' };
   if (parts[0] === 'settings') return { name: 'settings', section: parts[1] };
@@ -53,4 +55,10 @@ export function projectPath(project: string, service?: string, tab?: string) {
   if (service) p += `/${encodeURIComponent(service)}`;
   if (service && tab) p += `/${tab}`;
   return p;
+}
+
+/** The map (every project on one canvas), optionally with a service's panel open. */
+export function mapPath(project?: string, service?: string, tab?: string) {
+  if (!project || !service) return '/map';
+  return `/map/${encodeURIComponent(project)}/${encodeURIComponent(service)}${tab ? `/${tab}` : ''}`;
 }

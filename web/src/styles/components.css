@@ -322,6 +322,7 @@
     color-mix(in srgb, var(--hue) 14%, #fff);
 }
 :root[data-theme='light'] .node-rps,
+:root[data-theme='light'] .map-block-rate:not(.err),
 :root[data-theme='light'] .ingress-stats b {
   color: #5a7200;
 }

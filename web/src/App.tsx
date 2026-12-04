@@ -14,6 +14,7 @@ import { Shortcuts } from './components/Shortcuts.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
 import { ServersView } from './views/Servers.tsx';
 import { TrafficView } from './views/Traffic.tsx';
+import { MapView } from './views/Map.tsx';
 import { UptimeView } from './views/Uptime.tsx';
 import { LogsView } from './views/Logs.tsx';
 import { MoveProjectDialogHost } from './lib/moveproject.tsx';
@@ -47,6 +48,7 @@ export function App() {
         {route.name === 'agents' && <AgentsView />}
         {route.name === 'servers' && <ServersView />}
         {route.name === 'traffic' && <TrafficView />}
+        {route.name === 'map' && <MapView project={route.project} service={route.service} tab={route.tab} />}
         {route.name === 'uptime' && <UptimeView monitorId={route.monitor} />}
         {route.name === 'logs' && <LogsView />}
         {route.name === 'settings' && <SettingsView section={route.section} />}

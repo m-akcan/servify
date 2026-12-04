@@ -212,6 +212,31 @@ export function projectSnapshot(projectId: string, view: View = { revealSecrets:
   };
 }
 
+/**
+ * The map (every project on one canvas): each project with its services as the canvas shows them, their replicas,
+ * reference edges and latest deployment. Secrets stay masked: the map never shows variables.
+ */
+export function mapSnapshot(inReach: (projectId: string) => boolean) {
+  const view: View = { revealSecrets: false };
+  const projects = projectsTable.all('ORDER BY created_at ASC').filter((p) => inReach(p.id));
+  return {
+    proxyPort: config.proxyPort,
+    projects: projects.map((project) => {
+      const svcs = servicesTable.all('WHERE project_id = ? ORDER BY created_at ASC', project.id);
+      const replicas: Record<string, Replica[]> = {};
+      const latest: Record<string, ReturnType<typeof serializeDeployment> | null> = {};
+      const edges: { from: string; to: string }[] = [];
+      for (const s of svcs) {
+        replicas[s.id] = replicasOf(s.id);
+        const d = deploymentsTable.all('WHERE service_id = ? ORDER BY created_at DESC LIMIT 1', s.id)[0];
+        latest[s.id] = d ? serializeDeployment(d, view) : null;
+        for (const t of referencedServices(s, svcs)) edges.push({ from: s.id, to: t });
+      }
+      return { project: publicProject(project, view), services: svcs.map((s) => serializeService(s, view)), replicas, latest, edges };
+    }),
+  };
+}
+
 export function createProject(actor: Actor, input: { name: string; color?: string }): Project {
   const name = input.name?.trim();
   assert(name, 400, 'project name is required');

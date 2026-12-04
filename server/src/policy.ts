@@ -115,6 +115,8 @@ export const ROUTE_POLICIES: Record<string, Policy> = {
   // Lists that return only what the token reaches.
   'GET /projects': { level: 'read', filtered: true },
   'GET /activity': { level: 'read', filtered: true },
+  // The map: every project in reach with its services (secrets masked).
+  'GET /map': { level: 'read', filtered: true },
   'GET /events': { level: 'read', filtered: true, query: { project: 'project' } },
   'GET /access-log/recent': { level: 'read', filtered: true },
   'GET /access-log/totals': { level: 'read', filtered: true },

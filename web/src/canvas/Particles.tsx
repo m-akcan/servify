@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { ticker, reducedMotion } from '../motion/spring.ts';
-import { registry, connect, bezierAt, type Camera, type Bezier } from './geometry.ts';
+import { registry, connect, routeTo, routeAt, type Camera, type Bezier } from './geometry.ts';
 import { traffic } from '../lib/store.ts';
 import type { EdgeSpec } from './Edges.tsx';
 
@@ -43,7 +43,16 @@ export function Particles({ edges, getCamera, subscribeCamera }: { edges: EdgeSp
 
     const rateFor = (e: EdgeSpec): { rate: number; errFrac: number } => {
       if (e.kind === 'ingress') {
-        const t = traffic.data[e.to];
+        let t = traffic.data[e.to];
+        if (e.ids) {
+          let rps = 0;
+          let errors = 0;
+          for (const id of e.ids) {
+            rps += traffic.data[id]?.rps ?? 0;
+            errors += traffic.data[id]?.errors ?? 0;
+          }
+          t = { rps, errors, p95: 0, replicas: {} };
+        }
         if (!t || t.rps <= 0.01) return { rate: 0, errFrac: 0 };
         // Perceptual scale: a trickle is visible, a flood doesn't saturate.
         return { rate: Math.min(26, 1.2 + Math.log2(1 + t.rps) * 3.2), errFrac: t.rps > 0 ? Math.min(1, t.errors / t.rps) : 0 };
@@ -57,13 +66,13 @@ export function Particles({ edges, getCamera, subscribeCamera }: { edges: EdgeSp
       const W = canvas.width;
       const H = canvas.height;
       ctx.clearRect(0, 0, W, H);
-      const curves = new Map<string, Bezier>();
+      const curves = new Map<string, Bezier[]>();
       let anyRate = false;
       for (const e of edgesRef.current) {
         const a = registry.rects.get(e.from);
         const b = registry.rects.get(e.to);
         if (!a || !b) continue;
-        curves.set(e.id, connect(a, b));
+        curves.set(e.id, e.route ? routeTo(e.route, b) : [connect(a, b)]);
         const { rate, errFrac } = rateFor(e);
         if (rate <= 0) continue;
         anyRate = true;
@@ -96,7 +105,7 @@ export function Particles({ edges, getCamera, subscribeCamera }: { edges: EdgeSp
         const alpha = Math.min(1, p.t * 6, (1 - p.t) * 6) * (kind === 'ref' ? 0.45 : 1);
         for (let k = 3; k >= 0; k--) {
           const tt = Math.max(0, p.t - k * 0.018);
-          const pt = bezierAt(bz, tt);
+          const pt = routeAt(bz, tt);
           const sx = pt.x * cam.z + cam.x;
           const sy = pt.y * cam.z + cam.y;
           const r = p.size * Math.max(0.55, Math.min(1.4, cam.z)) * (1 - k * 0.2);
@@ -107,7 +116,7 @@ export function Particles({ edges, getCamera, subscribeCamera }: { edges: EdgeSp
           ctx.fill();
         }
         // soft glow on the head
-        const head = bezierAt(bz, p.t);
+        const head = routeAt(bz, p.t);
         const hx = head.x * cam.z + cam.x;
         const hy = head.y * cam.z + cam.y;
         ctx.globalAlpha = alpha * 0.18;

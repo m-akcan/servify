@@ -638,6 +638,7 @@ api.get('/system', async (c) => {
 
 api.get('/projects', (c) => c.json(ops.listProjects().filter((p) => inReach(c.get('principal'), p.id))));
 api.post('/projects', async (c) => c.json(ops.createProject(actor(c), await jsonBody(c)), 201));
+api.get('/map', (c) => c.json(ops.mapSnapshot((id) => inReach(c.get('principal'), id))));
 api.get('/projects/:id', (c) => c.json(ops.projectSnapshot(c.req.param('id'), view(c))));
 api.patch('/projects/:id', async (c) => c.json(ops.updateProject(actor(c), c.req.param('id'), await jsonBody(c))));
 api.delete('/projects/:id', async (c) => {

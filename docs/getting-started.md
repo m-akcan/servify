@@ -85,6 +85,17 @@ The dashboard is a hand-built infinite canvas (no diagram library):
 
 The **Edge** node is the built-in router. Glowing particles flow from it into each service at a rate driven by real requests per second; each replica's LED pip brightens with the share of traffic it receives. Dashed edges are variable references between services. Stacked cards behind a node show its replicas.
 
+### The map: every project at once
+
+**Map** in the top bar puts all your projects on one canvas, with the same gestures (pan, pinch or ⌘ + scroll to zoom, <kbd>F</kbd> to show everything, <kbd>0</kbd> · <kbd>+</kbd>/<kbd>−</kbd>).
+
+![The map: the Edge router on the left, its lines running along the gaps between rows of project blocks, with requests flowing into the busy ones](images/map.webp)
+
+- **Zoomed out**, each project is one block: its name, how many services are running, the live requests per second and a dot per service in its status colour (a red or amber border when something is failing or degraded).
+- **Zoom in** on a project (or click it) and the block opens into its services, laid out exactly as on the project's own canvas, with their live cards, replicas and dependency edges. Services can't be moved or connected here; do that on the project canvas (the ↗ button on each block, or *Open project canvas* in a service's menu).
+- **Requests** flow from the Edge router to every project that is reachable from outside, along the gaps between the rows so lines never cross another project, and on into each public service once a project is open. It is the same live traffic as the Traffic board and the project canvas.
+- **Click a service** to open its usual panel (logs, metrics, deployments, variables…) right on the map; <kbd>Esc</kbd> or a click on empty space closes it.
+
 ## Start at login
 
 **Settings → General → Start Servify at login.** Servify then starts in the background when you log in (a launchd agent on macOS, a systemd user service on Linux) and restarts if it crashes. Turning it on while Servify is running takes effect at your next login; turning it off never stops the running Servify. Logs go to `~/.servify/logs/servify.log` (kept to about 20 MB; the older part moves to `servify.log.1`). The same from a terminal:

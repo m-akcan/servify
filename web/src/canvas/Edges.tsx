@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { registry, connect, bezierPath, INGRESS_ID, type Rect } from './geometry.ts';
+import { registry, connect, bezierPath, routeTo, routePath, INGRESS_ID, type Rect, type Bezier } from './geometry.ts';
 import type { ServiceView } from '../lib/types.ts';
 import { Spring, springs } from '../motion/spring.ts';
 import { useTraffic, traffic } from '../lib/store.ts';
 import { num } from '../lib/format.ts';
 import { Icon } from '../components/Icon.tsx';
 
-export type EdgeSpec = { id: string; from: string; to: string; kind: 'ingress' | 'ref'; label?: string; active: boolean };
+/** `ids`: an ingress edge into a group (a project block on the map) carries the traffic of these services. */
+/** `route` (the map): the edge follows these curves, then bends into its target (see routeTo), instead of a direct curve. */
+export type EdgeSpec = { id: string; from: string; to: string; kind: 'ingress' | 'ref'; label?: string; active: boolean; ids?: string[]; route?: Bezier[] };
 
 /** Hook: re-render on registry changes, coalesced to one render per frame. */
 function useRegistryVersion() {
@@ -50,8 +52,9 @@ export function EdgesLayer({ edges, highlight, draft }: { edges: EdgeSpec[]; hig
         const a = registry.rects.get(e.from);
         const b = registry.rects.get(e.to);
         if (!a || !b) return null;
-        const bz = connect(a, b);
-        const d = bezierPath(bz);
+        const segs = e.route ? routeTo(e.route, b) : null;
+        const bz = segs ? { p0: segs[0].p0, p1: segs[0].p1, p2: segs[segs.length - 1].p2, p3: segs[segs.length - 1].p3 } : connect(a, b);
+        const d = segs ? routePath(segs) : bezierPath(bz);
         const hl = highlight && (e.from === highlight || e.to === highlight);
         const gid = `g-${e.id}`;
         return (

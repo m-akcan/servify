@@ -806,3 +806,218 @@
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   animation: fade-in 160ms var(--ease-out);
 }
+
+/* ───────────── the map: every project on one canvas ───────────── */
+.map-canvas {
+  --inv: 1;
+  --detail: 0;
+}
+.map-canvas .node {
+  cursor: pointer;
+}
+.map-canvas.panning .node {
+  cursor: grabbing;
+}
+.map-nodes {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: var(--detail);
+}
+.map-block {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: calc(var(--r-xl) * var(--inv));
+  cursor: zoom-in;
+}
+.map-block.open {
+  cursor: default;
+}
+.map-block-card,
+.map-block-frame {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+/* Far out: a solid card. Zooming in, it fades to a frame around the project's services. */
+.map-block-card {
+  background: var(--bg-1);
+  border: calc(1px * var(--inv)) solid var(--line-2);
+  box-shadow: var(--shadow-2);
+  opacity: calc(1 - var(--detail) * 0.92);
+  transition: border-color var(--t-base);
+}
+.map-block:not(.open):hover .map-block-card {
+  border-color: var(--line-3);
+}
+.map-block[data-tone='err'] .map-block-card {
+  border-color: color-mix(in srgb, var(--err) 55%, transparent);
+}
+.map-block[data-tone='warn'] .map-block-card {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+.map-block.live .map-block-card {
+  box-shadow: var(--shadow-2), 0 0 0 calc(1px * var(--inv)) color-mix(in srgb, var(--signal) 28%, transparent);
+}
+.map-block-frame {
+  border: calc(1.5px * var(--inv)) dashed var(--line-3);
+  opacity: var(--detail);
+}
+/* Text keeps its size on screen: the face is laid out at screen scale and scaled up by 1 / zoom. */
+.map-block-scale {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(100% / var(--inv));
+  height: calc(100% / var(--inv));
+  transform: scale(var(--inv));
+  transform-origin: 0 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--r-xl);
+}
+.map-block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 6px 0 24px; /* clear of the line that enters an open block down its left margin */
+  flex-shrink: 0;
+  min-width: 0;
+}
+.map-block-name {
+  font-size: var(--fs-14);
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+}
+.map-block-count {
+  font-size: var(--fs-11);
+  flex-shrink: 0;
+}
+.map-block-rate {
+  font-size: var(--fs-12);
+  font-family: var(--font-mono);
+  color: var(--signal);
+  flex-shrink: 0;
+}
+.map-block-rate.err {
+  color: var(--err);
+}
+.map-block-open {
+  flex-shrink: 0;
+}
+.map-block-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+  padding: 4px 12px 12px 24px;
+  font-size: var(--fs-12);
+  opacity: max(0, 1 - var(--detail) * 2);
+  min-height: 0;
+  overflow: hidden;
+}
+.map-block.open .map-block-body {
+  pointer-events: none;
+}
+.map-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.map-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--idle);
+}
+.map-chip[data-tone='ok'] .map-dot {
+  background: var(--ok);
+}
+.map-chip[data-tone='warn'] .map-dot {
+  background: var(--warn);
+}
+.map-chip[data-tone='err'] .map-dot {
+  background: var(--err);
+}
+.map-chip[data-tone='build'] .map-dot {
+  background: var(--build);
+}
+.map-hint {
+  top: 20px;
+  font-size: var(--fs-12);
+  transition: right var(--t-slow) var(--ease-out);
+  pointer-events: none;
+}
+/* Lines and labels keep their weight on screen when the map is zoomed out. */
+.map-canvas .edge-line {
+  stroke-width: calc(1.4px * var(--inv));
+}
+.map-canvas .edge-halo {
+  stroke-width: calc(6px * var(--inv));
+}
+.map-router {
+  cursor: default;
+}
+.map-router.quiet {
+  opacity: 0.6;
+}
+.map-router .map-block-card {
+  opacity: 1;
+}
+.map-router-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 14px 12px;
+  font-size: var(--fs-12);
+}
+.map-router-rate {
+  font-family: var(--font-mono);
+  color: var(--text-2);
+}
+.map-router-rate b {
+  font-size: var(--fs-20);
+  color: var(--text);
+  font-weight: 600;
+}
+.map-router.live .map-router-rate b {
+  color: var(--signal);
+}
+:root[data-theme='light'] .map-router.live .map-router-rate b {
+  color: #5a7200;
+}
+.map-block-body .map-block-rate {
+  flex-basis: 100%;
+  font-size: var(--fs-13);
+}
+.map-block-scale {
+  container-type: size;
+}
+/* Small on screen: just the name (and the rate). */
+@container (max-width: 170px) {
+  .map-block-count,
+  .map-block-open {
+    display: none;
+  }
+  .map-block-head {
+    padding-right: 10px;
+  }
+}
+@container (max-height: 64px) {
+  .map-chip {
+    display: none;
+  }
+}

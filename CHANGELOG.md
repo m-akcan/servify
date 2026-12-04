@@ -2,6 +2,13 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.16 — 2026-12-04
+
+### The map
+
+- **Every project on one canvas.** A new page, **Map** in the top bar, shows all your projects at once in the style of the project canvas. Zoomed out, each project is a block with its name, its running services, a status dot per service and its live requests per second. Zoom in on one (or click it) and it opens smoothly into its services, laid out as on its own canvas, with the same live cards. Click a service to open its usual panel right on the map; the ↗ on each block opens the full project canvas. Requests flow from the Edge router into each project that is reachable from outside, along the gaps between the rows so lines never cross another project, and on into each public service once a project is open. It uses the same live traffic as the Traffic board, works in the light and dark theme, and stays smooth with dozens of projects (a project's services are only drawn while it is open and on screen). See [The map](docs/getting-started.md#the-map-every-project-at-once).
+- **API:** `GET /api/map` returns every project the caller can reach with its services (secrets masked), replicas, latest deployments and reference edges. Read access; tokens limited to some projects only see theirs.
+
 ## 0.8.15 — 2026-12-04
 
 ### Android app 0.3.3
