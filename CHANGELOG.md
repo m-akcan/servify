@@ -2,6 +2,12 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.17 — 2026-12-05
+
+### Fixes
+
+- **The router no longer stalls once an hour while old logs are cleaned up** ([#6](https://github.com/m-akcan/servify/issues/6)). The hourly cleanups of container logs, the access log and metrics ran as one long database job on Servify's main thread, so on a slow disk the router stopped answering for 16–99 s (sometimes a 503) every hour at the same minute. They now delete a few hundred rows at a time with short pauses in between, so requests keep being served while they run: deleting 250,000 old log lines blocks the router for at most about a quarter of a second at a time instead of the whole run. The three cleanups also run 20 minutes apart instead of in the same minute, find the services to clean up without scanning whole tables, and log how long each run took (`[logs] cleanup removed … longest step … ms`). `SERVIFY_RETENTION_PAUSE_MS` (default 30) sets the pause between steps.
+
 ## 0.8.16 — 2026-12-04
 
 ### The map

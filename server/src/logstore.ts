@@ -21,6 +21,8 @@ import { allRuntime } from './engine.ts';
 import { bus } from './events.ts';
 import { persistPaused, noteSkipped } from './diskguard.ts';
 import type { Replica } from './types.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { inSteps, addRun, emptyRun, serviceIdsIn, hourly, type RunReport } from './retention.ts';
 
 export type LogLine = { ts: number; replica: number; deploymentId: string; stream: 'stdout' | 'stderr'; text: string };
 
@@ -305,45 +307,48 @@ function sync() {
   }
 }
 
-/** Lines past the retention (age, and count per service) are deleted: returns how many. */
-export function pruneLogs(): number {
+/** Lines deleted per step: each one also comes out of the trigram search index, the expensive part on a slow disk. */
+const PRUNE_STEP = 300;
+
+/**
+ * Lines past the retention (age, and count per service) are deleted, a few hundred per step with pauses in between,
+ * so the router keeps serving while it runs (retention.ts).
+ */
+export async function pruneLogs(): Promise<RunReport> {
   flushLogs();
   const cutoff = Date.now() - RETENTION_DAYS * 86400_000;
-  let n = 0;
-  const svcIds = (db.prepare('SELECT DISTINCT service_id AS s FROM logs').all() as { s: string }[]).map((r) => r.s);
-  const old = db.prepare('SELECT id FROM logs WHERE service_id = ? AND ts < ?');
-  for (const s of svcIds) n += deleteIds((old.all(s, cutoff) as { id: number }[]).map((r) => r.id));
-  const svcs = db.prepare('SELECT service_id, COUNT(*) AS n FROM logs GROUP BY service_id HAVING n > ?').all(MAX_LINES) as { service_id: string }[];
-  for (const s of svcs) {
-    const ids = db.prepare('SELECT id FROM logs WHERE service_id = ? AND id < (SELECT id FROM logs WHERE service_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)').all(s.service_id, s.service_id, MAX_LINES) as { id: number }[];
-    n += deleteIds(ids.map((r) => r.id));
+  const older = db.prepare(`SELECT id FROM logs WHERE service_id = ? AND ts < ? LIMIT ${PRUNE_STEP}`);
+  // The newest MAX_LINES lines of a service end at this timestamp; anything older goes (walks the service_id, ts index).
+  const capTs = db.prepare('SELECT ts FROM logs WHERE service_id = ? ORDER BY ts DESC LIMIT 1 OFFSET ?');
+  let report = emptyRun();
+  for (const s of serviceIdsIn('logs')) {
+    const cap = capTs.get(s, MAX_LINES) as { ts: number } | undefined;
+    const before = cap ? Math.max(cutoff, cap.ts) : cutoff;
+    report = addRun(report, await inSteps(() => deleteIds((older.all(s, before) as { id: number }[]).map((r) => r.id))));
+    await sleep(PAUSE_BETWEEN_SERVICES);
   }
   if (fts && gaps.length) {
     const lo = (db.prepare('SELECT MIN(id) AS m FROM logs').get() as { m: number | null }).m;
     gaps = lo == null ? [] : gaps.filter((g) => g[1] >= lo).map(([a, b]) => [Math.max(a, lo), b] as Gap);
     saveGaps();
   }
-  return n;
+  return report;
 }
-
-function retention() {
-  try {
-    pruneLogs();
-  } catch (e) {
-    console.error('[logs] retention failed:', (e as Error).message);
-  }
-  if (dropped) {
-    console.warn(`[logs] dropped ${dropped} lines under load`);
-    dropped = 0;
-  }
-}
+const PAUSE_BETWEEN_SERVICES = 30;
 
 export function startLogCollector() {
   initSearchIndex();
   setInterval(flushLogs, 500);
   setInterval(sync, 5000);
-  setInterval(retention, 3600_000);
-  setTimeout(retention, 60_000);
+  // First a minute after start, then hourly; the access log and metrics clean up 20 and 40 minutes later.
+  hourly('logs', 60_000, async () => {
+    const r = await pruneLogs();
+    if (dropped) {
+      console.warn(`[logs] dropped ${dropped} lines under load`);
+      dropped = 0;
+    }
+    return r;
+  });
   setTimeout(backfillLoop, 5_000).unref?.();
   bus.subscribe((ev) => {
     if (ev.type === 'replicas') sync();

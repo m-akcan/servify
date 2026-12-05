@@ -21,6 +21,7 @@ import { db, services as servicesTable } from './db.ts';
 import { bus } from './events.ts';
 import { persistPaused, noteSkipped } from './diskguard.ts';
 import { HttpError } from './util.ts';
+import { inSteps, addRun, emptyRun, serviceIdsIn, hourly, type RunReport } from './retention.ts';
 
 const RETENTION_DAYS = Number(process.env.SERVIFY_ACCESS_LOG_RETENTION_DAYS ?? process.env.SERVIFY_LOG_RETENTION_DAYS ?? 7);
 const MAX_ROWS = Number(process.env.SERVIFY_ACCESS_LOG_MAX_ROWS ?? 1_000_000);
@@ -167,29 +168,35 @@ export function flushAccessLog() {
   }
 }
 
-/** Rows past the retention (age, and count per service) are deleted: returns how many. */
-export function pruneAccessLog(): number {
+/**
+ * Rows past the retention (age, and count per service) are deleted in small steps with pauses in between, so the
+ * router keeps serving while it runs (retention.ts).
+ */
+export async function pruneAccessLog(): Promise<RunReport> {
   flushAccessLog();
-  let n = Number(db.prepare('DELETE FROM access_log WHERE ts < ?').run(Date.now() - RETENTION_DAYS * 86400_000).changes);
-  const big = db.prepare('SELECT service_id, COUNT(*) AS n FROM access_log GROUP BY service_id HAVING n > ?').all(MAX_ROWS) as { service_id: string }[];
-  for (const s of big) {
-    n += Number(db.prepare('DELETE FROM access_log WHERE service_id = ? AND id < (SELECT id FROM access_log WHERE service_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)').run(s.service_id, s.service_id, MAX_ROWS).changes);
+  const cutoff = Date.now() - RETENTION_DAYS * 86400_000;
+  const del = db.prepare('DELETE FROM access_log WHERE id IN (SELECT id FROM access_log WHERE service_id = ? AND ts < ? LIMIT 2000)');
+  const capTs = db.prepare('SELECT ts FROM access_log WHERE service_id = ? ORDER BY ts DESC LIMIT 1 OFFSET ?');
+  let report = emptyRun();
+  for (const s of serviceIdsIn('access_log')) {
+    const cap = capTs.get(s, MAX_ROWS) as { ts: number } | undefined;
+    const before = cap ? Math.max(cutoff, cap.ts) : cutoff;
+    report = addRun(report, await inSteps(() => Number(del.run(s, before).changes)));
   }
-  return n;
+  return report;
 }
 
-function retention() {
-  pruneAccessLog();
+function retention(): Promise<RunReport> {
   if (dropped) {
     console.warn(`[access-log] dropped ${dropped} records under load`);
     dropped = 0;
   }
+  return pruneAccessLog();
 }
 
 export function startAccessLog() {
   setInterval(flushAccessLog, 1000).unref();
-  setInterval(retention, 3600_000).unref();
-  setTimeout(retention, 90_000).unref();
+  hourly('access-log', 21 * 60_000, retention);
   bus.subscribe((ev) => {
     if (ev.type === 'service.deleted') {
       flushAccessLog();

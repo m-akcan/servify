@@ -198,18 +198,19 @@ async function main() {
   // rollbacks, leftover build checkouts, and log/metric/access-log rows past their retention. Never volumes or backups.
   onProtectCleanup(async () => {
     const steps: string[] = [];
-    const rows = (fn: () => number, what: string) => {
+    const rows = async (fn: () => number | Promise<number | { removed: number }>, what: string) => {
       try {
-        const n = fn();
+        const r = await fn();
+        const n = typeof r === 'number' ? r : r.removed;
         if (n) steps.push(`${n.toLocaleString('en')} ${what} past retention deleted`);
       } catch (e) {
         steps.push(`${what}: ${(e as Error).message}`);
       }
     };
-    rows(pruneLogs, 'log lines');
-    rows(pruneMetrics, 'metric rows');
-    rows(pruneAccessLog, 'access-log rows');
-    rows(pruneUptime, 'uptime check rows');
+    await rows(pruneLogs, 'log lines');
+    await rows(pruneMetrics, 'metric rows');
+    await rows(pruneAccessLog, 'access-log rows');
+    await rows(pruneUptime, 'uptime check rows');
     try {
       const freed = removeStaleBuildDirs();
       if (freed) steps.push(`${Math.round(freed / 1024 ** 2)} MB of leftover build checkouts removed`);

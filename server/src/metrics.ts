@@ -5,6 +5,7 @@ import { bus } from './events.ts';
 import { services as servicesTable, db } from './db.ts';
 import { persistPaused, noteSkipped } from './diskguard.ts';
 import type { ServiceMetricsPoint } from './types.ts';
+import { inSteps, addRun, emptyRun, serviceIdsIn, hourly, type RunReport } from './retention.ts';
 
 const HISTORY = 900; // 15 minutes at 1s
 const history = new Map<string, ServiceMetricsPoint[]>();
@@ -121,9 +122,13 @@ async function pollStats() {
 
 let currentBucket = 0;
 
-/** Rows past the retention are deleted: returns how many. */
-export function pruneMetrics(): number {
-  return Number(db.prepare('DELETE FROM metrics WHERE t < ?').run(Date.now() - RETENTION_DAYS * 86400_000).changes);
+/** Rows past the retention are deleted, in small steps with pauses in between (retention.ts). */
+export async function pruneMetrics(): Promise<RunReport> {
+  const cutoff = Date.now() - RETENTION_DAYS * 86400_000;
+  const del = db.prepare('DELETE FROM metrics WHERE rowid IN (SELECT rowid FROM metrics WHERE service_id = ? AND t < ? LIMIT 5000)');
+  let report = emptyRun();
+  for (const s of serviceIdsIn('metrics')) report = addRun(report, await inSteps(() => Number(del.run(s, cutoff).changes)));
+  return report;
 }
 
 export function startMetrics() {
@@ -169,7 +174,7 @@ export function startMetrics() {
       currentBucket = bucket;
     }
   }, 1000);
-  setInterval(pruneMetrics, 3600_000);
+  hourly('metrics', 41 * 60_000, pruneMetrics);
   bus.subscribe((ev) => {
     if (ev.type === 'service.deleted') {
       history.delete(ev.serviceId);
