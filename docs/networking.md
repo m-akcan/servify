@@ -4,7 +4,7 @@ HTTPS, custom domains, automatic DNS, ports, external routes, redirects, access 
 
 ## HTTPS and custom domains
 
-Add a domain to an HTTP service (Settings → Networking), point its DNS at this machine, and turn on **Settings → HTTPS**. Servify answers the HTTP-01 challenge on its router, stores the certificate (private key encrypted), renews it 30 days before expiry and redirects HTTP to HTTPS. Before asking the CA it checks that the domain really reaches this Servify, and failures back off (5 min → 24 h) so you never hit Let's Encrypt rate limits.
+Add a domain to an HTTP service (Settings → Networking), point its DNS at this machine, and turn on **Settings → HTTPS**. Servify answers the HTTP-01 challenge on its router, stores the certificate (private key encrypted), renews it 30 days before expiry and redirects HTTP to HTTPS. Before asking the CA it checks that the domain really reaches this Servify, over IPv4 and IPv6 separately: Let's Encrypt tries a domain's IPv6 address (AAAA record) first, so an AAAA record that points at another machine (often the home router itself, when only IPv4 port 80 is forwarded) fails every attempt, and the error says so. Failures back off (5 min → 24 h) so you never hit Let's Encrypt rate limits, and the same failure is alerted once, not on every retry.
 
 For public certificates the router must be reachable on ports 80 and 443:
 

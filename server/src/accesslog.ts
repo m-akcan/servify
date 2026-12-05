@@ -74,7 +74,7 @@ const BOT_NAMES = [
   'Go-http-client', 'node-fetch', 'axios', 'okhttp', 'Java', 'libwww-perl', 'Scrapy', 'HeadlessChrome',
 ];
 const BOT_NAME_RE = new RegExp(BOT_NAMES.map((n) => n.replace(/[-.]/g, '\\$&')).join('|'), 'i');
-const BOT_RE = /bot\b|bot\/|crawl|spider|slurp|scrape|fetcher|preview|monitor|uptime|headless|python|curl|wget|go-http|node-fetch|axios|okhttp|java\/|libwww|httpx|aiohttp|GPTBot|OAI-SearchBot|ChatGPT|Claude|anthropic|Perplexity|Bytespider|CCBot|Google-Extended|GoogleOther|meta-externalagent|facebookexternalhit|cohere|Diffbot/i;
+const BOT_RE = /bot\b|bot\/|crawl|spider|slurp|scrape|scanner|fetcher|preview|monitor|uptime|headless|python|curl|wget|go-http|node-fetch|axios|okhttp|java\/|libwww|httpx|aiohttp|GPTBot|OAI-SearchBot|ChatGPT|Claude|anthropic|Perplexity|Bytespider|CCBot|Google-Extended|GoogleOther|meta-externalagent|facebookexternalhit|cohere|Diffbot/i;
 
 /** Crawlers, AI agents, uptime checks and HTTP libraries (and clients that send no user agent) are not people. */
 export function isBot(ua: string): boolean {

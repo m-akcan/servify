@@ -11,6 +11,7 @@ import * as x509 from '@peculiar/x509';
 import acme from 'acme-client';
 import tls from 'node:tls';
 import http from 'node:http';
+import { lookup } from 'node:dns/promises';
 import { networkInterfaces } from 'node:os';
 import { webcrypto, X509Certificate, randomBytes, createPrivateKey, createPublicKey } from 'node:crypto';
 import { certsTable, kv, services as servicesTable, projects as projectsTable } from './db.ts';
@@ -164,23 +165,49 @@ function save(r: CertRecord) {
   }
 }
 
-/** Before spending a CA attempt, check that port 80 for this name actually reaches us. */
+/** Fetch a challenge token from one address of `host` over port 80. */
+function fetchToken(address: string, family: number, host: string, token: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const req = http.get({ host: address, family, port: 80, path: `/.well-known/acme-challenge/${token}`, headers: { host }, timeout: 8000 }, (res) => {
+      let b = '';
+      res.on('data', (c) => (b += c));
+      res.on('end', () => resolve(b));
+    });
+    req.on('timeout', () => req.destroy(new Error('timed out')));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Before spending a CA attempt, check that port 80 for this name actually reaches us, over IPv4 and IPv6 separately:
+ * Let's Encrypt tries the IPv6 address (AAAA record) first and only falls back to IPv4 when IPv6 can't connect at
+ * all. So an AAAA record that reaches another machine (often the router itself, when only IPv4 is forwarded) fails
+ * every attempt even though the domain works in a browser over IPv4.
+ */
 async function selfCheck(host: string): Promise<string | null> {
+  let addrs: { address: string; family: number }[];
+  try {
+    addrs = await lookup(host, { all: true });
+  } catch (e) {
+    return `could not look up ${host} (${(e as Error).message}). Point the domain's DNS at this machine`;
+  }
+  const v4 = addrs.find((a) => a.family === 4);
+  const v6 = addrs.find((a) => a.family === 6);
   const token = `servify-probe-${randomBytes(8).toString('hex')}`;
   challenges.set(token, token);
   try {
-    const body = await new Promise<string>((resolve, reject) => {
-      const req = http.get({ host, port: 80, path: `/.well-known/acme-challenge/${token}`, timeout: 8000 }, (res) => {
-        let b = '';
-        res.on('data', (c) => (b += c));
-        res.on('end', () => resolve(b));
-      });
-      req.on('timeout', () => req.destroy(new Error('timed out')));
-      req.on('error', reject);
-    });
-    return body.trim() === token ? null : `http://${host}/ answered, but not from this Servify — check the DNS record`;
-  } catch (e) {
-    return `could not reach http://${host}/ (${(e as Error).message}). Point the domain's DNS at this machine and forward port 80 to the Servify router`;
+    const probe = async (a: { address: string; family: number }) => {
+      try {
+        return (await fetchToken(a.address, a.family, host, token)).trim() === token ? 'ok' : 'other';
+      } catch (e) {
+        return (e as Error).message || 'unreachable';
+      }
+    };
+    const [r6, r4] = await Promise.all([v6 ? probe(v6) : null, v4 ? probe(v4) : null]);
+    if (r6 === 'other') return `http://${host}/ over IPv6 answered, but not from this Servify: the domain's IPv6 address (AAAA record) points at another machine, often the router itself, and Let's Encrypt tries IPv6 first. Point the AAAA record at this machine, or remove it`;
+    if (r6 === 'ok' || r4 === 'ok') return null; // an IPv6 address that can't connect at all is skipped by the CA too
+    if (r4 === 'other') return `http://${host}/ answered, but not from this Servify — check the DNS record`;
+    return `could not reach http://${host}/ (${r4 ?? r6}). Point the domain's DNS at this machine and forward port 80 to the Servify router`;
   } finally {
     challenges.delete(token);
   }
@@ -207,6 +234,7 @@ async function issue(host: string, opts: { skipCheck?: boolean } = {}) {
     error: null,
     createdAt: now,
   };
+  const lastError = rec.error;
   rec.lastAttemptAt = now;
   rec.attempts++;
   if (rec.status !== 'issued') rec.status = 'pending';
@@ -255,7 +283,8 @@ async function issue(host: string, opts: { skipCheck?: boolean } = {}) {
     rec.nextAttemptAt = Date.now() + Math.min(24 * 3600_000, 5 * 60_000 * 2 ** Math.min(8, rec.attempts - 1));
     save(rec);
     console.error(`[certs] ${host}: ${msg}`);
-    notify({ event: 'cert.failed', level: 'error', title: `Certificate for ${host} failed`, message: msg.slice(0, 400), dedupeKey: `cert:${host}`, dedupeMs: 6 * 3600_000 });
+    // The same failure again (a DNS record still pointing elsewhere) is told once; the Certificates page keeps showing it.
+    if (msg.slice(0, 500) !== lastError) notify({ event: 'cert.failed', level: 'error', title: `Certificate for ${host} failed`, message: msg.slice(0, 400), dedupeKey: `cert:${host}`, dedupeMs: 6 * 3600_000 });
   } finally {
     inflight.delete(host);
   }

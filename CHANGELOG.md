@@ -2,6 +2,15 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.18 — 2026-12-06
+
+### Fixes
+
+- **The router no longer waits for the disk when the database is written** (follow-up to [#6](https://github.com/m-akcan/servify/issues/6)). After 0.8.17 the hourly cleanups still held the router for up to 9 s per step on a busy hard drive. The cause was SQLite's checkpoints: every few megabytes written, the write that crossed the line copied the write-ahead log back into the database file and waited for the disk, on Servify's main thread. A background thread with its own connection now does that every 2 s, alongside requests, so neither the cleanups nor everyday writes stall the router; the log stays bounded as before. If the thread fails, SQLite goes back to checkpointing in line. `SERVIFY_CHECKPOINT_EVERY_MS` (default 2000, `0` = off) sets the interval.
+- **Fewer false "visitors get errors" alerts from scans.** Scans spread over many addresses send only a few requests from each, with a browser's user agent, so the 10-per-minute rule didn't catch them. Now the 4xx answers of a client that got nothing but errors in that minute without coming from a page (no Referer) are left out too. A person following a broken link from another site, someone who also got normal pages, and a 4xx on the home page itself still count. User agents with "scanner" in them are treated as bots.
+- **Certificates: an IPv6 address that points elsewhere is named, and alerted once.** Let's Encrypt tries a domain's IPv6 address (AAAA record) first. When it points at another machine, typically the home router when only IPv4 port 80 is forwarded, every attempt failed with a vague "answered, but not from this Servify" and a new alert every day. The pre-check now tests IPv4 and IPv6 separately and says which record is wrong, and a failure that repeats unchanged is alerted only once (the Certificates page keeps showing it).
+- **Env files on added servers:** when Docker on that server couldn't start the small helper container that reads the file, the alert said the file "doesn't exist". It now says what actually failed.
+
 ## 0.8.17 — 2026-12-05
 
 ### Fixes

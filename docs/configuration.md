@@ -28,6 +28,7 @@ Every setting and environment variable, and how Servify works inside.
 | `SERVIFY_LOG_SEARCH_INDEX` | on | `off` drops the search index for logs (saves disk; search scans instead) |
 | `SERVIFY_ACCESS_LOG_RETENTION_DAYS` / `SERVIFY_ACCESS_LOG_MAX_ROWS` | `7` / `1000000` | HTTP access log history per service |
 | `SERVIFY_RETENTION_PAUSE_MS` | `30` | Pause between the small steps of the hourly log, access-log and metrics cleanups (they run 20 minutes apart, a few hundred rows per step, so the router keeps answering while they run). Raise it on a very slow disk. |
+| `SERVIFY_CHECKPOINT_EVERY_MS` | `2000` | How often a background thread copies the database's write-ahead log back into the database file (a SQLite checkpoint). Doing it there means the router never waits for the disk; `0` turns it off and SQLite checkpoints in line again. |
 | `SERVIFY_METRICS_RETENTION_DAYS` | `7` | Metrics history |
 | `SERVIFY_JOB_MAX_SECONDS` | `3600` | Cron runs are killed after this |
 | `SERVIFY_CATCHUP_WINDOW_MINUTES` | half the interval, max. 24 h | Replaces the catch-up window of every schedule (jobs with catch-up on, scheduled backups and test restores): how late a missed start may still run |

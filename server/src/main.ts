@@ -30,6 +30,7 @@ import { startScheduler } from './cronjobs.ts';
 import { handleGitWebhook, handleDeployHook, MAX_HOOK_BODY } from './hooks.ts';
 import { startCertificates } from './certs.ts';
 import { startBackups } from './backups.ts';
+import { startCheckpointer } from './checkpointer.ts';
 import { startLogCollector, flushLogs, pruneLogs } from './logstore.ts';
 import { startAccessLog, flushAccessLog, pruneAccessLog } from './accesslog.ts';
 import { startEnvironments } from './envs.ts';
@@ -188,6 +189,8 @@ async function main() {
   // A recovery drill (drill.ts): off-site destinations are read-only for every caller, whatever asks.
   setS3ReadOnly(() => (inDrill() ? 'this is a recovery drill: off-site backup destinations are read-only, so the real Servify’s backups aren’t touched' : null));
   if (inDrill()) console.log(`\n  ⚠ Recovery drill (restored ${new Date(drill()!.since).toISOString().slice(0, 16)} from ${drill()!.from.host ?? 'a backup'}): nothing here reaches outside — off-site backups are read-only; no scheduled backups or jobs, DNS, certificates, notifications, git polling or update checks.\n`);
+  // WAL checkpoints in a background thread, so the router never waits for the disk (checkpointer.ts).
+  startCheckpointer();
   const proxyPort = await startProxy();
   await startEngine();
   startMetrics();

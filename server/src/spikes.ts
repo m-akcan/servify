@@ -40,6 +40,8 @@ let current = new Map<string, Minute>();
 /** This minute's 4xx answers to people without a Referer, per service and client address (dropScanners). */
 let clients = new Map<string, Map<string, ClientTally>>();
 const CLIENT_CAP = 2000;
+/** This minute's clients (by address) that got a normal answer, per service: a client in here isn't scanning. */
+let okClients = new Map<string, Set<string>>();
 const rings = new Map<string, Minute[]>();
 const states = new Map<string, ServiceState>();
 const baselines = new Map<string, { at: number; b: Baseline }>();
@@ -73,6 +75,11 @@ export function noteRequest(serviceId: string, status: number, ms: number, path:
     // A 4xx on /.env, /phpinfo.php … is a vulnerability scan, whatever browser it claims to be.
     const bot = isBot(ua) || (is4xx && isProbePath(client?.url ?? path ?? ''));
     if (!bot) m.humans++;
+    if (!bot && status < 400 && client?.ip) {
+      let ok = okClients.get(serviceId);
+      if (!ok) okClients.set(serviceId, (ok = new Set()));
+      if (ok.size < CLIENT_CAP) ok.add(client.ip);
+    }
     if (status >= 500) {
       m.s5++;
       if (bot) m.bots5++;
@@ -88,6 +95,7 @@ export function noteRequest(serviceId: string, status: number, ms: number, path:
         if (c) {
           c.n++;
           if (path != null) addPath(c.paths, path);
+          if (/^\/?(?:[?#]|$)/.test(client.url)) c.root = (c.root ?? 0) + 1;
         }
       }
     }
@@ -231,10 +239,19 @@ export function spikeTick(now = Date.now()) {
   current = new Map();
   const tallies = clients;
   clients = new Map();
+  const oks = okClients;
+  okClients = new Map();
   for (const [sid, m] of closed) {
     m.t = now;
     const per = tallies.get(sid);
-    if (per) dropScanners(m, per.values());
+    if (per) {
+      // A client that also got a normal page this minute is browsing; one that got only errors may be scanning.
+      // Past the cap the set is incomplete, so nobody is judged by it then.
+      const ok = oks.get(sid);
+      const full = !!ok && ok.size >= CLIENT_CAP;
+      for (const [ip, c] of per) c.ok = full ? undefined : !!ok?.has(ip);
+      dropScanners(m, per.values());
+    }
     let r = rings.get(sid);
     if (!r) rings.set(sid, (r = []));
     r.push(m);
@@ -316,6 +333,7 @@ export function startSpikeAlerts() {
     if (ev.type === 'service.deleted') {
       current.delete(ev.serviceId);
       clients.delete(ev.serviceId);
+      okClients.delete(ev.serviceId);
       rings.delete(ev.serviceId);
       states.delete(ev.serviceId);
       baselines.delete(ev.serviceId);

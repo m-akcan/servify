@@ -81,7 +81,11 @@ async function readRemote(node: string, p: string): Promise<string> {
       });
       await d.startContainer(cid);
     } catch (e) {
-      throw new HttpError(400, `${root} doesn't exist on ${nodeName(node)} (${(e as Error).message})`);
+      // Only a missing bind source means the folder is gone; anything else is Docker on that server failing to start
+      // the helper (a busy or restarting daemon), not a problem with the file.
+      const msg = (e as Error).message;
+      if (/bind source path does not exist|no such file or directory/i.test(msg)) throw new HttpError(400, `${root} doesn't exist on ${nodeName(node)} (${msg})`);
+      throw new HttpError(503, `couldn't start the helper container that reads ${root} on ${nodeName(node)} (${msg})`);
     }
     const target = rel ? `/r/${rel}` : '/r';
     const script = `p="$1"; [ -e "$p" ] || { echo missing >&2; exit 3; }; real=$(realpath "$p"); case "$real" in /r|/r/*) ;; *) echo outside >&2; exit 3;; esac; [ -f "$real" ] || { echo notfile >&2; exit 3; }; size=$(stat -c %s "$real"); [ "$size" -le ${ENV_FILE_MAX} ] || { echo "big $size" >&2; exit 3; }; cat "$real"`;

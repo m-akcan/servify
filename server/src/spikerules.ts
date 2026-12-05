@@ -61,25 +61,37 @@ export function isProbePath(raw: string): boolean {
   return PROBE_RE.test(p);
 }
 
-/** One client's 4xx answers in a minute that didn't come from a page (no Referer): what dropScanners looks at. */
-export type ClientTally = { n: number; paths: Record<string, number> };
+/**
+ * One client's 4xx answers in a minute that didn't come from a page (no Referer): what dropScanners looks at. `ok`:
+ * whether the same client got any normal (non-4xx) answer from the service that minute (unset: not known); `root`:
+ * how many of the 4xx were for the home page itself.
+ */
+export type ClientTally = { n: number; paths: Record<string, number>; ok?: boolean; root?: number };
 /** A client with this many such answers in one minute is scanning, not browsing. */
 export const SCAN_MIN = 10;
 
 /**
  * Take scanning clients out of a finished minute: their 4xx answers come off `humans`, `h4` and the top paths. A
- * person following a broken link gets one or two 404s, and a page with missing images sends its address along
- * (Referer), so neither is affected. Returns how many answers were taken out.
+ * client is scanning when it collects `min` or more such answers in the minute, or when it got nothing but errors
+ * without coming from a page (`ok` false): scans spread over many addresses send only a few requests from each, all
+ * to addresses that don't exist. A person following a broken link from another site sends a Referer, a page with
+ * missing images does too, and someone browsing gets normal pages as well, so none of them is affected; nor is a
+ * 4xx on the home page itself (a site that is broken for everyone still alerts). Returns how many answers were
+ * taken out.
  */
 export function dropScanners(m: Minute, clients: Iterable<ClientTally>, min = SCAN_MIN): number {
   let dropped = 0;
   for (const c of clients) {
-    if (c.n < min) continue;
-    const n = Math.min(c.n, m.h4);
+    const scanning = c.n >= min;
+    if (!scanning && c.ok !== false) continue;
+    const keepRoot = scanning ? 0 : (c.root ?? 0);
+    const n = Math.min(c.n - keepRoot, m.h4);
+    if (n <= 0) continue;
     m.h4 -= n;
     m.humans = Math.max(0, m.humans - n);
     dropped += n;
     for (const [path, k] of Object.entries(c.paths)) {
+      if (keepRoot && path === '/') continue;
       const key = path in m.pathsH4 ? path : '(other)';
       if (!(key in m.pathsH4)) continue;
       m.pathsH4[key] -= k;
