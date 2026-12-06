@@ -118,7 +118,8 @@ const GROUPS = {
     {
       name: 'restarts',
       auth: 'password',
-      env: { SERVIFY_RESTART_AFTER_SECONDS: '6', SERVIFY_RESTART_BACKOFF_SECONDS: '3', SERVIFY_RESTART_MAX: '3', SERVIFY_RESTART_RESET_SECONDS: '12', SERVIFY_RESTART_CHECK_MS: '1000' },
+      // Not shorter: the backoff check compares waits, and below these the restart's own jitter outweighs the doubling.
+      env: { SERVIFY_RESTART_AFTER_SECONDS: '10', SERVIFY_RESTART_BACKOFF_SECONDS: '5', SERVIFY_RESTART_MAX: '3', SERVIFY_RESTART_RESET_SECONDS: '20' },
       suites: [{ name: 'restarts', script: F, only: 'restarts' }],
     },
   ],
