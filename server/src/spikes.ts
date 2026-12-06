@@ -94,7 +94,7 @@ export function noteRequest(serviceId: string, status: number, ms: number, path:
         if (!c && per.size < CLIENT_CAP) per.set(client.ip, (c = { n: 0, paths: {} }));
         if (c) {
           c.n++;
-          if (path != null) addPath(c.paths, path);
+          addPath(c.paths, client.url); // also with the access log off: dropScanners compares addresses
           if (/^\/?(?:[?#]|$)/.test(client.url)) c.root = (c.root ?? 0) + 1;
         }
       }

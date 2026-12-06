@@ -2,6 +2,12 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.19 — 2026-12-06
+
+### Fixes
+
+- **Spread-out scans no longer set off "visitors get errors".** Some scans come from dozens of addresses, each asking for one or two probe addresses (`/mgmt/tm/util/bash`, `/appsettings.json`, `/config/database.yml` …) with a browser's user agent, and many of them also fetch the home page first, so 0.8.18's "nothing but errors" rule didn't catch them and a low-traffic site still alerted. Now a single request without a Referer for an address that no other client got an error on that minute is left out as well. A page several visitors miss, one person reloading a broken page, a broken link from another site (it carries a Referer) and a 4xx on the home page itself still count.
+
 ## 0.8.18 — 2026-12-06
 
 ### Fixes

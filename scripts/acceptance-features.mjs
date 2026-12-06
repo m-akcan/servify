@@ -2130,6 +2130,12 @@ async function spikeRuleChecks() {
   check('a client with 36 4xx in a minute and no Referer is a scan: taken out of people and the top paths', out === 36 && mm.h4 === 0 && mm.humans === 1 && Object.keys(mm.pathsH4).length === 0, JSON.stringify(mm));
   mm = scanMinute();
   check('…one with fewer than 10 is a person and stays', R.dropScanners(mm, [{ n: 9, paths: { '/admin': 9 } }]) === 0 && mm.h4 === 36, JSON.stringify(mm));
+  mm = { ...R.emptyMinute(0), upstream: 9, humans: 9, h4: 6, pathsH4: { '/mgmt/tm/util/bash': 1, '/appsettings.json': 1, '/config/database.yml': 1, '/old-page': 3 } };
+  R.dropScanners(mm, [{ n: 1, paths: { '/mgmt/tm/util/bash': 1 }, ok: true }, { n: 1, paths: { '/appsettings.json': 1 }, ok: true }, { n: 1, paths: { '/config/database.yml': 1 }, ok: true }, { n: 1, paths: { '/old-page': 1 }, ok: true }, { n: 2, paths: { '/old-page': 2 }, ok: true }]);
+  check('a scan spread over many addresses that also got the home page is taken out; a page several visitors miss stays', mm.h4 === 3 && JSON.stringify(mm.pathsH4) === '{"/old-page":3}', JSON.stringify(mm));
+  mm = { ...R.emptyMinute(0), upstream: 3, humans: 3, h4: 3, pathsH4: { '/': 3 } };
+  R.dropScanners(mm, [{ n: 3, paths: { '/': 3 }, ok: false, root: 3 }]);
+  check('…and a home page that answers 4xx always counts', mm.h4 === 3, JSON.stringify(mm));
   r = run(30, (i) => {
     const m = i >= 5 ? scanMinute() : { upstream: 37, humans: 37, h4: 0, lat: lat(20, 80) };
     if (i >= 5) R.dropScanners(m, [{ n: 36, paths: m.pathsH4 && { ...m.pathsH4 } }]);

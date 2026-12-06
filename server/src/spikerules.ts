@@ -71,31 +71,51 @@ export type ClientTally = { n: number; paths: Record<string, number>; ok?: boole
 export const SCAN_MIN = 10;
 
 /**
- * Take scanning clients out of a finished minute: their 4xx answers come off `humans`, `h4` and the top paths. A
- * client is scanning when it collects `min` or more such answers in the minute, or when it got nothing but errors
- * without coming from a page (`ok` false): scans spread over many addresses send only a few requests from each, all
- * to addresses that don't exist. A person following a broken link from another site sends a Referer, a page with
- * missing images does too, and someone browsing gets normal pages as well, so none of them is affected; nor is a
- * 4xx on the home page itself (a site that is broken for everyone still alerts). Returns how many answers were
- * taken out.
+ * Take scans out of a finished minute: their 4xx answers come off `humans`, `h4` and the top paths. Only answers that
+ * didn't come from a page (no Referer) are looked at, and of those, a client's are taken out when
+ * - it collected `min` or more in the minute (one machine scanning), or
+ * - it got nothing but errors that minute (`ok` false): scans spread over many addresses send only a few requests
+ *   from each, or
+ * - it asked once for an address no other client got an error on that minute: the rest of a spread-out scan, whose
+ *   machines also fetch the home page and get a normal answer, but each probe a different address once (a person
+ *   reloading a broken page asks for it again).
+ * A page that is really broken shows up from several visitors on the same address, or with a Referer (a page with
+ * missing images, a broken link from another site), so it still counts, and so does a 4xx on the home page itself
+ * (a site broken for everyone). Returns how many answers were taken out.
  */
 export function dropScanners(m: Minute, clients: Iterable<ClientTally>, min = SCAN_MIN): number {
+  const list = [...clients];
+  const askers = new Map<string, number>();
+  for (const c of list) for (const p of Object.keys(c.paths)) askers.set(p, (askers.get(p) ?? 0) + 1);
+  const lone = (p: string) => p !== '/' && p !== '(other)' && askers.get(p) === 1;
   let dropped = 0;
-  for (const c of clients) {
-    const scanning = c.n >= min;
-    if (!scanning && c.ok !== false) continue;
-    const keepRoot = scanning ? 0 : (c.root ?? 0);
-    const n = Math.min(c.n - keepRoot, m.h4);
-    if (n <= 0) continue;
+  const take = (n: number) => {
+    n = Math.min(n, m.h4);
     m.h4 -= n;
     m.humans = Math.max(0, m.humans - n);
     dropped += n;
-    for (const [path, k] of Object.entries(c.paths)) {
-      if (keepRoot && path === '/') continue;
-      const key = path in m.pathsH4 ? path : '(other)';
-      if (!(key in m.pathsH4)) continue;
-      m.pathsH4[key] -= k;
-      if (m.pathsH4[key] <= 0) delete m.pathsH4[key];
+  };
+  const off = (path: string, k: number) => {
+    const key = path in m.pathsH4 ? path : '(other)';
+    if (!(key in m.pathsH4)) return;
+    m.pathsH4[key] -= k;
+    if (m.pathsH4[key] <= 0) delete m.pathsH4[key];
+  };
+  for (const c of list) {
+    if (c.n >= min) {
+      take(c.n);
+      for (const [p, k] of Object.entries(c.paths)) off(p, k);
+    } else if (c.ok === false) {
+      take(c.n - (c.root ?? 0));
+      for (const [p, k] of Object.entries(c.paths)) if (p !== '/') off(p, k);
+    } else {
+      let n = 0;
+      for (const [p, k] of Object.entries(c.paths))
+        if (k === 1 && lone(p)) {
+          n += k;
+          off(p, k);
+        }
+      if (n) take(n);
     }
   }
   return dropped;
