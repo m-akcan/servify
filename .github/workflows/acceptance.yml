@@ -17,7 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, features, api, auth, special, migrate, servers, extra, upgrade, recovery]
+        # Slowest first, so they start first when the 20-job limit queues some.
+        group: [features-a, servers, api, cron-catchup, features-b, backups, restarts, migrate, special, auth, upgrade, recovery, cron-runs, core, extra]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

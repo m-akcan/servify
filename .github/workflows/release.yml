@@ -1,9 +1,14 @@
-# On a version tag (v1.2.3): run the Docker acceptance suites (acceptance.yml), check that the tag matches package.json,
+# On a version tag (v1.2.3): make sure the Docker acceptance suites (acceptance.yml) passed for this commit, check that the tag matches package.json,
 # build and test the package the updater installs and create a DRAFT GitHub release with it and its checksum. A failing
 # suite means no draft, so the release can't be published. Nothing is published here and no signing key is used:
 # the maintainer runs scripts/publish-release.mjs on their own machine, which rebuilds the tag, compares the result
 # with this package, signs a manifest with the release key (which never leaves that machine) and publishes the
 # draft. Drafts are invisible to /releases/latest, so no install sees the release before it is signed.
+#
+# The tag is usually pushed together with master, whose CI run already runs every suite on the same commit: this
+# workflow waits for that run and uses its result instead of running the suites a second time (which also kept
+# both runs queueing for GitHub's 20 parallel jobs). Without a CI run for the commit (a tag on another commit, or
+# one that touched only site/), or when that run was cancelled, it runs the suites itself.
 name: Release
 
 on:
@@ -12,13 +17,52 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
+  ci:
+    name: CI result for this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      passed: ${{ steps.wait.outputs.passed }}
+    steps:
+      - id: wait
+        name: Wait for master's CI run of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=master&per_page=5"
+          for i in $(seq 1 240); do
+            run=$(gh api "$url" -q '.workflow_runs | sort_by(.created_at) | last | select(. != null) | "\(.status) \(.conclusion) \(.html_url)"')
+            if [ -z "$run" ]; then
+              # The push of master can arrive a little after the tag's: give it a minute to show up.
+              if [ "$i" -ge 6 ]; then echo "No CI run for $GITHUB_SHA on master: the suites run here."; echo "passed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+            else
+              set -- $run
+              if [ "$1" = completed ]; then
+                case "$2" in
+                  success) echo "CI passed for this commit: $3"; echo "passed=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                  cancelled|skipped) echo "CI for this commit ended $2 ($3): the suites run here."; echo "passed=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                  *) echo "::error::CI for this commit ended $2: $3 — fix it and tag a new version"; exit 1 ;;
+                esac
+              fi
+              echo "CI for this commit is $1 ($3)…"
+            fi
+            sleep 10
+          done
+          echo "::error::CI for this commit didn't finish within 40 minutes"; exit 1
+
   acceptance:
+    needs: ci
+    if: needs.ci.outputs.passed != 'true'
     uses: ./.github/workflows/acceptance.yml
 
   release:
-    needs: acceptance
+    needs: [ci, acceptance]
+    # Either master's CI passed for this commit, or the suites passed here.
+    if: ${{ !cancelled() && needs.ci.result == 'success' && (needs.ci.outputs.passed == 'true' || needs.acceptance.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

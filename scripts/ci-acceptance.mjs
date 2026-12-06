@@ -66,7 +66,9 @@ const UPGRADE_FLOOR = 'v0.7.0';
  */
 const GROUPS = {
   core: [{ name: 'core', auth: 'password', suites: [{ name: 'core', script: 'scripts/acceptance.mjs', token: true }] }],
-  features: [{ name: 'features (full run)', auth: 'password', suites: [{ name: 'features', script: F }] }],
+  // The full run in two halves; FEATURES_SKIP_COVERED leaves out what the backups, special and restarts groups run.
+  'features-a': [{ name: 'features (first half)', auth: 'password', env: { FEATURES_SKIP_COVERED: '1' }, suites: [{ name: 'features-a', script: F, only: 'features-a' }] }],
+  'features-b': [{ name: 'features (second half)', auth: 'password', env: { FEATURES_SKIP_COVERED: '1' }, suites: [{ name: 'features-b', script: F, only: 'features-b' }] }],
   api: [
     {
       name: 'api',
@@ -95,9 +97,9 @@ const GROUPS = {
       suites: [{ name: 'gitstatus', script: F, only: 'gitstatus' }],
     },
     { name: 'volume-growth', auth: 'password', env: { SERVIFY_VOLUME_POLL_MS: '2000', SERVIFY_VOLUME_SAMPLE_MS: '2000', SERVIFY_VOLUME_GROWTH_WINDOW_MS: '12000' }, suites: [{ name: 'volume-growth', script: F, only: 'volume-growth' }] },
-    { name: 'backups', auth: 'password', env: { SERVIFY_S3_PART_MB: '5' }, suites: [{ name: 'backups', script: F, only: 'backups', env: { SERVIFY_S3_PART_MB: '5' } }] },
     { name: 'disk', auth: 'password', env: { SERVIFY_DISK_INTERVAL_MS: '3000' }, suites: [{ name: 'disk', script: F, only: 'disk' }] },
   ],
+  backups: [{ name: 'backups', auth: 'password', env: { SERVIFY_S3_PART_MB: '5' }, suites: [{ name: 'backups', script: F, only: 'backups', env: { SERVIFY_S3_PART_MB: '5' } }] }],
   migrate: [
     {
       name: 'migrate',
@@ -109,9 +111,18 @@ const GROUPS = {
       ],
     },
   ],
+  // Cron waits for real clock minutes, so its two parts run side by side.
+  'cron-runs': [{ name: 'cron (normal runs)', auth: 'password', env: { SERVIFY_CATCHUP_GRACE_SECONDS: '5' }, suites: [{ name: 'cron-runs', script: F, only: 'cron-runs' }] }],
+  'cron-catchup': [{ name: 'cron (catch-up across a restart)', auth: 'password', env: { SERVIFY_CATCHUP_GRACE_SECONDS: '5' }, suites: [{ name: 'cron-catchup', script: F, only: 'cron-catchup' }] }],
+  restarts: [
+    {
+      name: 'restarts',
+      auth: 'password',
+      env: { SERVIFY_RESTART_AFTER_SECONDS: '6', SERVIFY_RESTART_BACKOFF_SECONDS: '3', SERVIFY_RESTART_MAX: '3', SERVIFY_RESTART_RESET_SECONDS: '12', SERVIFY_RESTART_CHECK_MS: '1000' },
+      suites: [{ name: 'restarts', script: F, only: 'restarts' }],
+    },
+  ],
   extra: [
-    { name: 'cron', auth: 'password', env: { SERVIFY_CATCHUP_GRACE_SECONDS: '5' }, suites: [{ name: 'cron', script: F, only: 'cron' }] },
-    { name: 'restarts', auth: 'password', env: { SERVIFY_RESTART_AFTER_SECONDS: '10', SERVIFY_RESTART_BACKOFF_SECONDS: '5', SERVIFY_RESTART_MAX: '3', SERVIFY_RESTART_RESET_SECONDS: '20' }, suites: [{ name: 'restarts', script: F, only: 'restarts' }] },
     {
       name: 'registry',
       auth: 'password',

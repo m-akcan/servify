@@ -1518,6 +1518,8 @@ async function diskChecks() {
  * missed scheduled backup caught up once.
  */
 async function cronChecks(P) {
+  // ONLY=cron runs all of it; CI splits it in two jobs: cron-runs (normal runs) and cron-catchup (across a restart).
+  const PART = process.env.ONLY === 'cron-runs' ? 'runs' : process.env.ONLY === 'cron-catchup' ? 'catchup' : 'both';
   console.log('\n▸ catch-up math (cron.ts)');
   const C = await import(new URL('../server/src/cron.ts', import.meta.url).href);
   const H = 3_600_000;
@@ -1600,55 +1602,70 @@ async function cronChecks(P) {
     }, 60_000, 'run finished');
   };
 
-  // A run that outlasts its interval: the next starts are skipped — and say so, once per streak.
-  const slow = await job('slow', '* * * * *', { startCommand: 'sleep 130' });
-  // A job that fails until MODE=ok (a new deploy), run by hand (the de-duplication covers every run of a job).
-  const flaky = await job('flaky', '0 0 1 1 *', { startCommand: 'echo "mode $MODE"; test "$MODE" = ok', env: { MODE: 'bad' } });
   const svcView = (sid) => api('GET', `/services/${sid}`);
-  check('catch-up is off for jobs by default', (await svcView(flaky.id)).cron?.catchUp === false && (await svcView(flaky.id)).cron?.catchUpExplicit === false, JSON.stringify((await svcView(flaky.id)).cron));
-  for (let i = 0; i < 3; i++) await runNow(flaky.id);
-  const fruns = (await runs(flaky.id)).filter((r) => r.status === 'failed');
-  check('three failed runs, all recorded', fruns.length === 3, String(fruns.length));
-  await sleep(1500);
-  check('…but one failure notification', jobNotes(flaky.id).length === 1 && /Cron job flaky failed/.test(jobNotes(flaky.id)[0].title), JSON.stringify(jobNotes(flaky.id).map((n) => n.title)));
-  let fv = await svcView(flaky.id);
-  check('the service says since when it is failing', fv.cron?.failing?.count === 3 && fv.cron.failing.since <= fruns[fruns.length - 1].finishedAt + 1000 && !!fv.cron.failing.notifiedAt, JSON.stringify(fv.cron));
-  // A reminder after failureRemindHours (shortened to 30 s here).
-  await api('PATCH', '/settings/alerts', { failureRemindHours: 30 / 3600 });
-  await sleep(31_000);
-  await runNow(flaky.id);
-  await sleep(1500);
-  check('a reminder once the reminder interval has passed', jobNotes(flaky.id).length === 2 && /flaky is still failing/.test(jobNotes(flaky.id)[1].title) && /4 failed runs in a row/.test(jobNotes(flaky.id)[1].message), JSON.stringify(jobNotes(flaky.id).map((n) => n.title)));
-  await runNow(flaky.id);
-  await sleep(1500);
-  check('…and not at the next failure right after', jobNotes(flaky.id).length === 2);
-  await api('PATCH', '/settings/alerts', { failureRemindHours: 24 });
-  await api('PUT', `/services/${flaky.id}/variables`, { variables: { MODE: 'ok' } });
-  await deployed(flaky.id);
-  const okRun = await runNow(flaky.id);
-  await sleep(1500);
-  check('fixed: the run succeeds and one "recovered" notification goes out', okRun?.status === 'succeeded' && jobNotes(flaky.id).length === 3 && jobNotes(flaky.id)[2].level === 'success' && /flaky recovered/.test(jobNotes(flaky.id)[2].title) && /after 5 failed runs/.test(jobNotes(flaky.id)[2].message), JSON.stringify(jobNotes(flaky.id).slice(2)));
-  await runNow(flaky.id);
-  await sleep(1000);
-  check('…once: another success says nothing', jobNotes(flaky.id).length === 3 && (await svcView(flaky.id)).cron?.failing === null);
-  // Failing again, notified: this streak must survive the restart below without a second notice.
-  await api('PUT', `/services/${flaky.id}/variables`, { variables: { MODE: 'bad' } });
-  await deployed(flaky.id);
-  await runNow(flaky.id);
-  await sleep(1500);
-  check('a new streak notifies again', jobNotes(flaky.id).length === 4 && jobNotes(flaky.id)[3].level === 'error');
+  // Normal runs: skipped starts, failure notices and reminders (CI runs this part alone with ONLY=cron-runs).
+  const scheduledRuns = async () => {
+    // A run that outlasts its interval: the next starts are skipped — and say so, once per streak.
+    const slow = await job('slow', '* * * * *', { startCommand: 'sleep 130' });
+    // A job that fails until MODE=ok (a new deploy), run by hand (the de-duplication covers every run of a job).
+    const flaky = await job('flaky', '0 0 1 1 *', { startCommand: 'echo "mode $MODE"; test "$MODE" = ok', env: { MODE: 'bad' } });
+    check('catch-up is off for jobs by default', (await svcView(flaky.id)).cron?.catchUp === false && (await svcView(flaky.id)).cron?.catchUpExplicit === false, JSON.stringify((await svcView(flaky.id)).cron));
+    for (let i = 0; i < 3; i++) await runNow(flaky.id);
+    const fruns = (await runs(flaky.id)).filter((r) => r.status === 'failed');
+    check('three failed runs, all recorded', fruns.length === 3, String(fruns.length));
+    await sleep(1500);
+    check('…but one failure notification', jobNotes(flaky.id).length === 1 && /Cron job flaky failed/.test(jobNotes(flaky.id)[0].title), JSON.stringify(jobNotes(flaky.id).map((n) => n.title)));
+    let fv = await svcView(flaky.id);
+    check('the service says since when it is failing', fv.cron?.failing?.count === 3 && fv.cron.failing.since <= fruns[fruns.length - 1].finishedAt + 1000 && !!fv.cron.failing.notifiedAt, JSON.stringify(fv.cron));
+    // A reminder after failureRemindHours (shortened to 30 s here).
+    await api('PATCH', '/settings/alerts', { failureRemindHours: 30 / 3600 });
+    await sleep(31_000);
+    await runNow(flaky.id);
+    await sleep(1500);
+    check('a reminder once the reminder interval has passed', jobNotes(flaky.id).length === 2 && /flaky is still failing/.test(jobNotes(flaky.id)[1].title) && /4 failed runs in a row/.test(jobNotes(flaky.id)[1].message), JSON.stringify(jobNotes(flaky.id).map((n) => n.title)));
+    await runNow(flaky.id);
+    await sleep(1500);
+    check('…and not at the next failure right after', jobNotes(flaky.id).length === 2);
+    await api('PATCH', '/settings/alerts', { failureRemindHours: 24 });
+    await api('PUT', `/services/${flaky.id}/variables`, { variables: { MODE: 'ok' } });
+    await deployed(flaky.id);
+    const okRun = await runNow(flaky.id);
+    await sleep(1500);
+    check('fixed: the run succeeds and one "recovered" notification goes out', okRun?.status === 'succeeded' && jobNotes(flaky.id).length === 3 && jobNotes(flaky.id)[2].level === 'success' && /flaky recovered/.test(jobNotes(flaky.id)[2].title) && /after 5 failed runs/.test(jobNotes(flaky.id)[2].message), JSON.stringify(jobNotes(flaky.id).slice(2)));
+    await runNow(flaky.id);
+    await sleep(1000);
+    check('…once: another success says nothing', jobNotes(flaky.id).length === 3 && (await svcView(flaky.id)).cron?.failing === null);
+    // Failing again, notified: this streak must survive the restart below without a second notice.
+    await api('PUT', `/services/${flaky.id}/variables`, { variables: { MODE: 'bad' } });
+    await deployed(flaky.id);
+    await runNow(flaky.id);
+    await sleep(1500);
+    check('a new streak notifies again', jobNotes(flaky.id).length === 4 && jobNotes(flaky.id)[3].level === 'error');
 
-  const skip = await waitFor(async () => (await runs(slow.id)).find((r) => r.status === 'skipped' && (r.skipCount ?? 1) >= 2), 200_000, 'two skipped starts');
-  check('a start while the previous run is still going is recorded as skipped, with the reason', /previous run is still going/.test(skip?.reason ?? ''), JSON.stringify(skip ?? (await runs(slow.id)).slice(0, 3)));
-  check('…consecutive skips share one record (×count, first and last time)', skip?.skipCount >= 2 && skip.finishedAt > skip.startedAt && (await runs(slow.id)).filter((r) => r.status === 'skipped').length === 1, JSON.stringify(skip));
-  const acts = await api('GET', `/projects/${P.id}/activity?limit=200`);
-  check('…and the skip is in the activity log (once)', acts.filter((a) => a.serviceId === slow.id && a.action === 'job.skipped').length === 1);
-  const mcpRuns = await fetch(BASE + '/mcp', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(COOKIE ? { cookie: COOKIE } : {}) },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_runs', arguments: { service: slow.id } } }),
-  }).then((r) => r.text());
-  check('MCP list_runs shows the skipped start with its reason and count', /skipped/.test(mcpRuns) && /previous run is still going/.test(mcpRuns) && /\\"count\\":\s*\d/.test(mcpRuns), mcpRuns.slice(0, 300));
+    const skip = await waitFor(async () => (await runs(slow.id)).find((r) => r.status === 'skipped' && (r.skipCount ?? 1) >= 2), 200_000, 'two skipped starts');
+    check('a start while the previous run is still going is recorded as skipped, with the reason', /previous run is still going/.test(skip?.reason ?? ''), JSON.stringify(skip ?? (await runs(slow.id)).slice(0, 3)));
+    check('…consecutive skips share one record (×count, first and last time)', skip?.skipCount >= 2 && skip.finishedAt > skip.startedAt && (await runs(slow.id)).filter((r) => r.status === 'skipped').length === 1, JSON.stringify(skip));
+    const acts = await api('GET', `/projects/${P.id}/activity?limit=200`);
+    check('…and the skip is in the activity log (once)', acts.filter((a) => a.serviceId === slow.id && a.action === 'job.skipped').length === 1);
+    const mcpRuns = await fetch(BASE + '/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(COOKIE ? { cookie: COOKIE } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_runs', arguments: { service: slow.id } } }),
+    }).then((r) => r.text());
+    check('MCP list_runs shows the skipped start with its reason and count', /skipped/.test(mcpRuns) && /previous run is still going/.test(mcpRuns) && /\\"count\\":\s*\d/.test(mcpRuns), mcpRuns.slice(0, 300));
+    return { slow, flaky };
+  };
+  let slow = null;
+  let flaky;
+  if (PART !== 'catchup') ({ slow, flaky } = await scheduledRuns());
+  else {
+    // On its own (ONLY=cron-catchup): a failing streak, notified once, to carry across the restart.
+    flaky = await job('flaky', '0 0 1 1 *', { startCommand: 'echo "mode $MODE"; test "$MODE" = ok', env: { MODE: 'bad' } });
+    await runNow(flaky.id);
+    await sleep(1500);
+    check('a failing job notifies once before the restart', jobNotes(flaky.id).length === 1, String(jobNotes(flaky.id).length));
+  }
+  if (PART === 'runs') return;
 
   console.log('\n▸ catch-up across a restart');
   const START = process.env.SERVIFY_START_CMD;
@@ -1664,9 +1681,11 @@ async function cronChecks(P) {
     if (!(await waitFor(health, 60_000, 'Servify up'))) throw new Error('Servify did not come back');
   };
   // Pick a minute M far enough ahead to set up; schedules "M * * * *" (hourly: a 30 min window, no override needed).
-  await api('DELETE', `/services/${slow.id}`);
+  if (slow) await api('DELETE', `/services/${slow.id}`);
+  const flakyNotes = jobNotes(flaky.id).length;
   const t0 = Date.now();
-  const dueAt = Math.ceil((t0 + 100_000) / 60_000) * 60_000;
+  // Setup takes seconds; the run must be due while Servify is down, so the nearest minute at least 35 s away.
+  const dueAt = Math.ceil((t0 + 35_000) / 60_000) * 60_000;
   const M = new Date(dueAt).getMinutes();
   const hourlyAt = `${M} * * * *`;
   const late = await job('late', hourlyAt, { startCommand: 'echo late-run', patch: { scheduleCatchUp: true } });
@@ -1694,11 +1713,11 @@ async function cronChecks(P) {
   await sleep(15_000);
   check('an every-minute job is not replayed (its regular runs go on)', (await runs(every.id)).every((r) => !r.catchUp), JSON.stringify((await runs(every.id)).map((r) => [r.status, r.catchUp])));
   // The failing streak from before the restart: still known, no new notice.
-  fv = await svcView(flaky.id);
+  const fv = await svcView(flaky.id);
   check('the failure streak survives the restart', fv.cron?.failing?.count === 1 && !!fv.cron.failing.notifiedAt, JSON.stringify(fv.cron));
   await runNow(flaky.id);
   await sleep(1500);
-  check('…and a failure after the restart does not notify again', jobNotes(flaky.id).length === 4 && (await svcView(flaky.id)).cron?.failing?.count === 2, String(jobNotes(flaky.id).length));
+  check('…and a failure after the restart does not notify again', jobNotes(flaky.id).length === flakyNotes && (await svcView(flaky.id)).cron?.failing?.count === 2, String(jobNotes(flaky.id).length));
 
   // Another restart inside the window: the missed run already caught up must not run again.
   await stop();
@@ -4177,6 +4196,12 @@ networks:
   }
 }
 
+/**
+ * In CI the full run is split in two jobs (ONLY=features-a and ONLY=features-b), and FEATURES_SKIP_COVERED=1 leaves
+ * out the sections CI already runs in jobs of their own (streaming backups, low disk space, hung replicas).
+ */
+const COVERED = process.env.FEATURES_SKIP_COVERED === '1';
+
 async function main() {
   if (process.env.ONLY === 'spike-rules') return spikeRuleChecks();
   const settings = await api('GET', '/settings');
@@ -4197,7 +4222,7 @@ async function main() {
   if (process.env.ONLY === 'backups') return streamingBackupChecks(P);
   if (process.env.ONLY === 'tokens') return tokenChecks(P);
   if (process.env.ONLY === 'disk') return diskChecks();
-  if (process.env.ONLY === 'cron') return cronChecks(P);
+  if (['cron', 'cron-runs', 'cron-catchup'].includes(process.env.ONLY)) return cronChecks(P);
   if (process.env.ONLY === 'access') return accessChecks(P);
   if (process.env.ONLY === 'cli') return cliParityChecks(P);
   if (process.env.ONLY === 'mobileapp') return mobileAppChecks();
@@ -4209,6 +4234,7 @@ async function main() {
   if (process.env.ONLY === 'logsearch') return logSearchChecks(P);
   if (process.env.ONLY === 'migrate') return migrateChecks();
   if (process.env.ONLY === 'migrate-remote') return migrateRemoteChecks();
+  if (process.env.ONLY === 'features-b') return featuresPartB(P);
 
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ secrets at rest');
@@ -4373,7 +4399,7 @@ async function main() {
     check('which restores', (await exec(rdb.id, 'psql -U postgres -tAc "select v from r"')).output.trim() === 'kept');
   }
 
-  await streamingBackupChecks(P);
+  if (!COVERED) await streamingBackupChecks(P); // CI runs it in a job of its own (backups)
 
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ safety backups before risky operations');
@@ -4832,6 +4858,44 @@ async function main() {
     await api('POST', `/services/${pulled.id}/scale`, { replicas: 1 });
   }
 
+  if (process.env.ONLY !== 'features-a') await featuresPartB(P, received);
+
+  // ─────────────────────────────────────────────────────────────
+  console.log('\n▸ environments and pull-request previews');
+  git(work, 'checkout -q -b feature');
+  writeFileSync(join(work, 'FEATURE'), 'x');
+  git(work, 'add .');
+  git(work, 'commit -qm feature');
+  git(work, 'push -q origin feature');
+  const env = await api('POST', `/projects/${P.id}/environments`, { name: 'staging', branch: 'feature', deploy: true });
+  const envApp = await running(env.id, 'app');
+  check('environment copies services with the branch override', envApp?.source.branch === 'feature');
+  check('environment has its own hostname', (await hit(`app.${env.slug}.localhost`)).status === 200);
+  await api('PATCH', `/projects/${P.id}/previews`, { enabled: true });
+  const pr = (action, n, head = repo) =>
+    JSON.stringify({ action, number: n, pull_request: { title: 'Feature', head: { ref: 'feature', repo: { clone_url: head } }, base: { repo: { clone_url: repo } } } });
+  const fork = pr('opened', 41, 'https://github.com/someone/fork.git');
+  check('fork pull requests never get previews', (await post(PROXY, '/_servify/hooks/git', { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig(fork) }, fork)).body.includes('fork'));
+  const opened = pr('opened', 42);
+  await post(PROXY, '/_servify/hooks/git', { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig(opened) }, opened);
+  const preview = await waitFor(async () => (await api('GET', `/projects/${P.id}/environments`)).find((e) => e.preview?.number === 42), 30_000, 'preview');
+  check('opening a PR creates a preview environment', !!preview);
+  const closed = pr('closed', 42);
+  await post(PROXY, '/_servify/hooks/git', { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig(closed) }, closed);
+  check('closing the PR deletes only its preview', !!(await waitFor(async () => {
+    const envs = await api('GET', `/projects/${P.id}/environments`);
+    return !envs.some((e) => e.preview) && envs.some((e) => e.name === 'staging');
+  }, 60_000, 'preview removal')));
+
+  // Last: without trust its hook check locks 127.0.0.1 out of the deploy hooks for a while.
+  await accessChecks(P);
+}
+
+/**
+ * The second half of the full run (registry logins … docker compose import): nothing in it needs the first half's
+ * services, so CI runs it as a job of its own (ONLY=features-b). `received` is the full run's notification sink.
+ */
+async function featuresPartB(P, received = []) {
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ registry logins (a private registry with a password)');
   const DC = process.env.DOCKER_CONFIG?.replace(/^~/, process.env.HOME);
@@ -5105,8 +5169,9 @@ async function main() {
     await api('DELETE', `/services/${sl.id}`);
   } else console.log('  – skipped (run Servify with SERVIFY_SLEEP_UNIT_MS)');
 
-  await diskChecks();
-  await hungReplicaChecks(P);
+  // CI runs these in jobs of their own (special, restarts).
+  if (!COVERED) await diskChecks();
+  if (!COVERED) await hungReplicaChecks(P);
 
   await moveProjectChecks();
 
@@ -5199,36 +5264,6 @@ services:
   const probe = await svcOf(imp.project.id, 'probe');
   const reached = await waitFor(async () => (await api('GET', `/services/${probe.id}/logs?search=REACHED&tail=1`)).length > 0, 60_000, 'compose hostname');
   check('services reach each other by compose name', !!reached);
-
-  // ─────────────────────────────────────────────────────────────
-  console.log('\n▸ environments and pull-request previews');
-  git(work, 'checkout -q -b feature');
-  writeFileSync(join(work, 'FEATURE'), 'x');
-  git(work, 'add .');
-  git(work, 'commit -qm feature');
-  git(work, 'push -q origin feature');
-  const env = await api('POST', `/projects/${P.id}/environments`, { name: 'staging', branch: 'feature', deploy: true });
-  const envApp = await running(env.id, 'app');
-  check('environment copies services with the branch override', envApp?.source.branch === 'feature');
-  check('environment has its own hostname', (await hit(`app.${env.slug}.localhost`)).status === 200);
-  await api('PATCH', `/projects/${P.id}/previews`, { enabled: true });
-  const pr = (action, n, head = repo) =>
-    JSON.stringify({ action, number: n, pull_request: { title: 'Feature', head: { ref: 'feature', repo: { clone_url: head } }, base: { repo: { clone_url: repo } } } });
-  const fork = pr('opened', 41, 'https://github.com/someone/fork.git');
-  check('fork pull requests never get previews', (await post(PROXY, '/_servify/hooks/git', { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig(fork) }, fork)).body.includes('fork'));
-  const opened = pr('opened', 42);
-  await post(PROXY, '/_servify/hooks/git', { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig(opened) }, opened);
-  const preview = await waitFor(async () => (await api('GET', `/projects/${P.id}/environments`)).find((e) => e.preview?.number === 42), 30_000, 'preview');
-  check('opening a PR creates a preview environment', !!preview);
-  const closed = pr('closed', 42);
-  await post(PROXY, '/_servify/hooks/git', { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig(closed) }, closed);
-  check('closing the PR deletes only its preview', !!(await waitFor(async () => {
-    const envs = await api('GET', `/projects/${P.id}/environments`);
-    return !envs.some((e) => e.preview) && envs.some((e) => e.name === 'staging');
-  }, 60_000, 'preview removal')));
-
-  // Last: without trust its hook check locks 127.0.0.1 out of the deploy hooks for a while.
-  await accessChecks(P);
 }
 
 /** Router access log: one record per request, no IPs, read-only tokens over REST and MCP, filters, paging, on/off. */
