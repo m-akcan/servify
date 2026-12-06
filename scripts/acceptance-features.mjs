@@ -4896,6 +4896,8 @@ async function main() {
  * services, so CI runs it as a job of its own (ONLY=features-b). `received` is the full run's notification sink.
  */
 async function featuresPartB(P, received = []) {
+  // An image service some checks below find by name ("web"): in a full run the first half made it.
+  if (!(await svcOf(P.id, 'web'))) await api('POST', `/projects/${P.id}/services`, { image: 'traefik/whoami', name: 'web' });
   // ─────────────────────────────────────────────────────────────
   console.log('\n▸ registry logins (a private registry with a password)');
   const DC = process.env.DOCKER_CONFIG?.replace(/^~/, process.env.HOME);
