@@ -5,7 +5,36 @@ import { PullScroll } from '../ui/pull.tsx';
 import { timeAgo, num } from '../../../web/src/lib/format.ts';
 import type { ProjectListItem } from '../../../web/src/lib/types.ts';
 import type { Overview } from '../../../server/src/types.ts';
-import { serverHas } from '../lib/appversion.ts';
+import { serverHas, onFeatures } from '../lib/appversion.ts';
+import { onPushEvent, type AlertView } from '../lib/push.ts';
+import { seenId, markSeen, onSeen } from '../lib/alertseen.ts';
+import { groupAlerts, isProblemItem } from '../lib/alertgroups.ts';
+
+/**
+ * Problems this phone hasn't seen yet on the Alerts screen (grouped as it shows them), for the badge on the bell.
+ * The first time there is no mark yet: everything so far counts as seen.
+ */
+function useUnreadProblems(api: { get: <T>(p: string) => Promise<T> }, serverId: string, enabled: boolean): number {
+  const [n, setN] = useState(0);
+  const refresh = useCallback(async () => {
+    if (!enabled) return setN(0);
+    try {
+      const seen = seenId(serverId);
+      const r = await api.get<{ alerts: AlertView[]; latestId?: number }>(`/alerts?limit=100${seen !== null ? `&since=${seen}` : ''}`);
+      if (seen === null) {
+        markSeen(serverId, r.latestId ?? r.alerts[0]?.id ?? 0);
+        return setN(0);
+      }
+      setN(groupAlerts(r.alerts).filter(isProblemItem).length);
+    } catch {}
+  }, [api, serverId, enabled]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  useEffect(() => onPushEvent('alert', (e) => (!e.instance || e.instance === serverId) && void refresh()), [refresh, serverId]);
+  useEffect(() => onSeen((id) => id === serverId && void refresh()), [refresh, serverId]);
+  return n;
+}
 
 const PROBLEM = new Set(['crashed', 'failed', 'degraded']);
 
@@ -38,6 +67,10 @@ export function Home() {
   const { api, server, live } = useSession();
   const nav = useNav();
   const [projects, setProjects] = useState<ProjectListItem[] | null>(null);
+  // Home is usually drawn before the launch's /auth/status has answered: redraw (and reload) once the features are known.
+  const [features, setFeatures] = useState(0);
+  useEffect(() => onFeatures((base) => base === api.base && setFeatures((n) => n + 1)), [api.base]);
+  const unread = useUnreadProblems(api, server.id, !!serverHas(api.base, 'push-alerts'));
   const [overview, setOverview] = useState<Overview | null>(null);
   const [checks, setChecks] = useState<{ up: number; down: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +98,8 @@ export function Home() {
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [api]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- features: reload when the server's features become known
+  }, [api, features]);
 
   useEffect(() => {
     void load();
@@ -103,8 +137,9 @@ export function Home() {
               </button>
             )}
             {serverHas(api.base, 'push-alerts') && (
-              <button className="icon-btn" onClick={() => nav.push({ name: 'alerts' })} aria-label="Alerts">
+              <button className="icon-btn bell-btn" onClick={() => nav.push({ name: 'alerts' })} aria-label={unread ? `Alerts, ${unread} new` : 'Alerts'}>
                 <Icon name="bell" size={20} />
+                {unread > 0 && <span className="bell-badge">{unread > 99 ? '99+' : unread}</span>}
               </button>
             )}
             <button className="icon-btn" onClick={() => nav.push({ name: 'settings' })} aria-label="Settings">

@@ -25,7 +25,14 @@ There is no separate download site: **each Servify mirrors the Android app from 
 
 ### Push alerts on your phone
 
-The app can show a notification when something needs you: a service crashed, a deploy, job or backup failed, a certificate couldn't be issued, the disk or memory is running out, failed sign-ins, every event Servify sends to [notification channels](monitoring.md#notifications). Tapping it opens the app on that service (or project). Turn it on in the app under **Settings → Alerts** (Android 13+ asks to allow notifications), pick the events (problems only by default) or mute the phone. The bell on the home screen lists every alert, newest first.
+The app can show a notification when something needs you: a service crashed, a deploy, job or backup failed, a certificate couldn't be issued, the disk or memory is running out, failed sign-ins, every event Servify sends to [notification channels](monitoring.md#notifications). Tapping it opens the app on that service (or project). Turn it on in the app under **Settings → Alerts** (Android 13+ asks to allow notifications), pick the events (problems only by default) or mute the phone. The bell on the home screen lists every alert, newest first. The list is grouped:
+
+- A problem and its all-clear form one row ("Resolved after 7 min", or "Going on for 12 min" while it lasts).
+- Problems of the same kind starting within 5 minutes form one row ("12 sites went down").
+- Routine notices close together form one row ("4 backups worked").
+- Repeats of the same notice form one row.
+
+Tap a row to see its timeline or what it groups. What is still going on stays on top, and the rest is listed by day. "Problems only" hides the routine notices. New alerts carry a dot, and the bell shows how many new problems there are.
 
 - **Instant, without Google.** With a [UnifiedPush](https://unifiedpush.org) distributor on the phone, typically the **ntfy** app (F-Droid or Google Play), alerts arrive within seconds. Servify sends each one as an RFC 8291 Web Push message (aes128gcm with the phone's own keys, VAPID-signed), so ntfy.sh or your own ntfy server only ever sees ciphertext. Servify needs outgoing access to that push server.
 - **Without a distributor**, the phone checks for new alerts every 15 minutes (Android's minimum for background work), and the app says so. It checks with its own **alerts key**, which can read that phone's alerts and nothing else, so it keeps working while the app lock is on. Phones with push run the same check as a catch-up.

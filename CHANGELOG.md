@@ -2,6 +2,32 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.20 — 2026-12-08
+
+### Android app 0.3.4
+
+- **The alerts list is grouped, so you see what happened instead of every message.** The bell at the top right of the app's home screen now shows:
+  - **A problem and its all-clear as one row:** "Resolved after 7 min", or "Going on for 12 min" in red while it lasts, with how many alerts it sent.
+  - **Bursts as one row:** three or more problems of the same kind starting within 5 minutes become "12 sites went down · All back within 4 min". Two or more routine notices of the same kind become "4 backups worked".
+  - **Repeats as one row:** the same notice repeated in a row becomes "2× since Saturday".
+- **Rows open on tap:**
+  - An incident shows its timeline (went down, still failing, back) with a button to open the service.
+  - A burst shows the rows inside it.
+- **"Going on now" on top.** Everything else is under Today, Yesterday, the weekday or the date.
+- **"All" and "Problems only" filters.** The app remembers your choice.
+- **New since your last visit:**
+  - New alerts carry a dot.
+  - The bell gets a red badge with the number of new problems. Opening the list clears it.
+- **Fix:** right after the app started, the bell, search and the Uptime card could be missing from the home screen until it refreshed. They now appear as soon as Servify answers.
+
+### Releases
+
+- **Releases take about 5 minutes instead of 13.**
+  - The release build reuses the tests that already passed for the same commit, and runs them itself only when they didn't.
+  - The long test groups are split into smaller ones that run side by side.
+
+Update from **Settings → General → Updates**. About two minutes after the restart, phones get app 0.3.4 through the in-app update banner.
+
 ## 0.8.19 — 2026-12-06
 
 ### Fixes

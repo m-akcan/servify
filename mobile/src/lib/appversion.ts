@@ -20,8 +20,18 @@ export const APP_HEADER = `${APP_VERSION}/${APP_VERSION_CODE}`;
 /** Features each server announced in /auth/status, by base URL (for this run of the app). */
 const features = new Map<string, Set<string>>();
 
+const featureListeners = new Set<(base: string) => void>();
+
 export function noteFeatures(base: string, list: unknown) {
-  features.set(base, new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []));
+  const next = new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []);
+  const prev = features.get(base);
+  features.set(base, next);
+  if (!prev || prev.size !== next.size || [...next].some((f) => !prev.has(f))) for (const fn of featureListeners) fn(base);
+}
+/** Called when a server's features become known or change, so screens drawn before /auth/status answered can redraw. */
+export function onFeatures(fn: (base: string) => void): () => void {
+  featureListeners.add(fn);
+  return () => featureListeners.delete(fn);
 }
 /** undefined: not known yet (no /auth/status answer from this server so far). */
 export function serverHas(base: string, feature: string): boolean | undefined {
