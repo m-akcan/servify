@@ -2,6 +2,14 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.21 — 2026-12-08
+
+### Android app 0.3.5
+
+- **The bell's badge updates when you come back to the app.** Alerts that arrived while the app was in the background (overnight, say) weren't counted until the home screen was opened again. Now the count refreshes as soon as the app is back in front.
+
+Update from **Settings → General → Updates**. About two minutes after the restart, phones get app 0.3.5 through the in-app update banner. If you already updated to 0.8.20, this replaces it.
+
 ## 0.8.20 — 2026-12-08
 
 ### Android app 0.3.4

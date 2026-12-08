@@ -33,6 +33,12 @@ function useUnreadProblems(api: { get: <T>(p: string) => Promise<T> }, serverId:
   }, [refresh]);
   useEffect(() => onPushEvent('alert', (e) => (!e.instance || e.instance === serverId) && void refresh()), [refresh, serverId]);
   useEffect(() => onSeen((id) => id === serverId && void refresh()), [refresh, serverId]);
+  // Back from the background (alerts that came in overnight may not have reached the open app).
+  useEffect(() => {
+    const on = () => document.visibilityState === 'visible' && void refresh();
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, [refresh]);
   return n;
 }
 
