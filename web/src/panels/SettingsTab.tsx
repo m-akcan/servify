@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ServiceView, Protocol, PublicServer, SafetyPolicy } from '../lib/types.ts';
 import { api } from '../lib/api.ts';
 import { Button, Segmented, Switch, Field, Stepper, toastError, toast, Tooltip, CopyButton, confirmDialog, Badge } from '../components/ui.tsx';
@@ -94,21 +94,201 @@ function CommitInput({ value, onCommit, placeholder, mono, type = 'text', disabl
   );
 }
 
-function Section({ title, desc, children, icon }: { title: string; desc?: string; children: React.ReactNode; icon: any }) {
+// ─── sections: grouped, collapsible, with a one-line summary while closed ───
+
+const OPEN_KEY = 'servify.settings.open';
+let openIds: Set<string> | null = null;
+const openListeners = new Set<() => void>();
+function readOpen(): Set<string> {
+  if (!openIds) {
+    try {
+      const v = localStorage.getItem(OPEN_KEY);
+      openIds = new Set(v ? (JSON.parse(v) as string[]) : ['general']);
+    } catch {
+      openIds = new Set(['general']);
+    }
+  }
+  return openIds;
+}
+function setOpen(ids: string[], open: boolean) {
+  const next = new Set(readOpen());
+  for (const id of ids) open ? next.add(id) : next.delete(id);
+  openIds = next;
+  try {
+    localStorage.setItem(OPEN_KEY, JSON.stringify([...next]));
+  } catch {}
+  for (const l of openListeners) l();
+}
+const subscribeOpen = (l: () => void) => {
+  openListeners.add(l);
+  return () => openListeners.delete(l);
+};
+/** Which sections are open: remembered in this browser, the same for every service. */
+const useOpenIds = () => useSyncExternalStore(subscribeOpen, readOpen);
+
+type IconName = Parameters<typeof Icon>[0]['name'];
+
+function Section({ id, title, icon, desc, more, summary, warn, children }: { id: string; title: string; icon: IconName; desc?: string; more?: string; summary?: React.ReactNode; warn?: boolean; children: React.ReactNode }) {
+  const open = useOpenIds().has(id);
+  const [showMore, setShowMore] = useState(false);
   return (
-    <section className="section">
-      <div className="section-head">
+    <section className="section" id={`set-${id}`} data-section={id} data-open={open || undefined}>
+      <button type="button" className="section-head section-toggle" aria-expanded={open} onClick={() => setOpen([id], !open)}>
         <div className="section-icon">
           <Icon name={icon} size={15} />
         </div>
-        <div className="grow">
-          <div className="section-title">{title}</div>
-          {desc && <div className="section-desc">{desc}</div>}
+        <div className="grow" style={{ minWidth: 0 }}>
+          <div className="section-title">
+            {title}
+            {warn && <span className="section-warn" aria-label="needs attention" />}
+          </div>
+          {!open && summary != null && summary !== '' && <div className="section-summary truncate" data-warn={warn || undefined}>{summary}</div>}
         </div>
-      </div>
-      <div className="section-body">{children}</div>
+        <Icon name="chevronDown" size={14} className="section-chevron" />
+      </button>
+      {open && (
+        <div className="section-body fade-in">
+          {desc && (
+            <div className="section-desc">
+              {desc}
+              {more && !showMore && (
+                <>
+                  {' '}
+                  <button type="button" className="link" onClick={() => setShowMore(true)}>
+                    More
+                  </button>
+                </>
+              )}
+              {more && showMore && <> {more}</>}
+            </div>
+          )}
+          {children}
+        </div>
+      )}
     </section>
   );
+}
+
+/** Scroll the panel (only the panel: scrollIntoView would also shift the page around it) so `el` sits under the jump row. */
+function scrollPanelTo(el: Element, smooth = false) {
+  const sc = el.closest<HTMLElement>('.panel-body');
+  if (!sc) return;
+  const nav = sc.querySelector<HTMLElement>('.svc-settings-nav');
+  const top = el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - (nav?.offsetHeight ?? 0);
+  sc.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
+}
+
+type GroupId = 'general' | 'networking' | 'runtime' | 'storage' | 'advanced';
+const GROUPS: { id: GroupId; label: string }[] = [
+  { id: 'general', label: 'General' },
+  { id: 'networking', label: 'Networking' },
+  { id: 'runtime', label: 'Runtime' },
+  { id: 'storage', label: 'Storage' },
+  { id: 'advanced', label: 'Advanced' },
+];
+
+function SettingsGroup({ id, label }: { id: GroupId; label: string }) {
+  return (
+    <div className="settings-group" id={`grp-${id}`}>
+      {label}
+    </div>
+  );
+}
+
+/** Sticky row on top: jump to a group, open or close every section. */
+function SettingsNav({ root, groups }: { root: React.RefObject<HTMLDivElement | null>; groups: { id: GroupId; label: string }[] }) {
+  const openSet = useOpenIds();
+  const ids = () => [...(root.current?.querySelectorAll<HTMLElement>('[data-section]') ?? [])].map((e) => e.dataset.section!);
+  const [allOpen, setAllOpen] = useState(false);
+  useEffect(() => {
+    const list = ids();
+    setAllOpen(list.length > 0 && list.every((i) => openSet.has(i)));
+  });
+  return (
+    <div className="svc-settings-nav">
+      {groups.map((g) => (
+        <button key={g.id} type="button" className="chip" onClick={() => {
+            const el = root.current?.querySelector(`#grp-${g.id}`);
+            if (el) scrollPanelTo(el, true);
+          }}>
+          {g.label}
+        </button>
+      ))}
+      <span className="grow" />
+      <button type="button" className="link settings-all" onClick={() => setOpen(ids(), !allOpen)}>
+        {allOpen ? 'Collapse all' : 'Expand all'}
+      </button>
+    </div>
+  );
+}
+
+const fmtMinutes = (m: number) => (m >= 60 ? `${m / 60} h` : `${m} min`);
+
+function sourceSummary(s: ServiceView): string {
+  const src = s.source;
+  if (src.type === 'image') return src.image;
+  if (src.type === 'git') return `${src.repo.replace(/^https?:\/\/(www\.)?/, '').replace(/\.git$/, '')}${src.branch ? ` @ ${src.branch}` : ''}`;
+  if (src.type === 'local') return src.path;
+  if (src.type === 'upload') return src.uploadedAt ? `Upload · ${timeAgo(src.uploadedAt)}` : 'Upload · waiting for the first one';
+  return '';
+}
+
+function networkSummary(s: ServiceView): string {
+  if (s.protocol === 'none') return 'Worker · no traffic';
+  const parts: string[] = [s.protocol.toUpperCase()];
+  if (s.protocol === 'http') {
+    if (s.domains.length) parts.push(s.domains.length > 1 ? `${s.domains[0]} +${s.domains.length - 1}` : s.domains[0]);
+    else if (s.publicHttp) parts.push('Servify address');
+    else parts.push('private only');
+  }
+  if (s.port) parts.push(`port ${s.port}`);
+  if (s.publicTcpPort) parts.push(`TCP ${s.publicTcpPort}`);
+  return parts.join(' · ');
+}
+
+function accessSummary(s: ServiceView): string {
+  const a = s.access;
+  const parts: string[] = [];
+  if (a?.allow.length) parts.push(`${a.allow.length} allowed address${a.allow.length > 1 ? 'es' : ''}`);
+  if (a?.deny.length) parts.push(`${a.deny.length} blocked`);
+  if (a?.basicAuth) parts.push('password');
+  if (a?.rateLimit) parts.push(`${a.rateLimit.requests} req / ${a.rateLimit.perSeconds} s`);
+  return parts.length ? parts.join(' · ') : 'Anyone';
+}
+
+function maintenanceSummary(s: ServiceView): string {
+  const m = s.maintenance;
+  if (!m) return 'Off';
+  if (m.on && m.startsAt && m.startsAt > Date.now()) return `Planned · ${new Date(m.startsAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+  return m.on ? 'Page is up' : 'Off';
+}
+
+function sleepSummary(s: ServiceView): string {
+  const blocked = sleepBlocked(s);
+  if (!s.sleepAfterMinutes) return blocked ? 'Can’t sleep' : 'Never';
+  const st = s.sleepState;
+  const after = `After ${fmtMinutes(s.sleepAfterMinutes)}`;
+  if (!st) return after;
+  if (st.state === 'asleep') return `${after} · asleep`;
+  if (st.state === 'waking') return `${after} · waking up`;
+  if (st.heldBy) return `${after} · awake: ${st.heldBy}`;
+  return `${after} · awake`;
+}
+
+function resourceSummary(s: ServiceView): string {
+  const r = s.resources;
+  const parts = [r.cpus ? `${r.cpus} CPU` : '', r.memoryMb ? `${r.memoryMb} MB` : ''].filter(Boolean);
+  return parts.length ? parts.join(' · ') : 'Unlimited';
+}
+
+function hardeningSummary(s: ServiceView): string {
+  const on = [s.capDrop?.includes('ALL') && 'no capabilities', s.noNewPrivileges && 'no new privileges', s.readOnlyRootfs && 'read-only', s.user && `user ${s.user}`].filter(Boolean);
+  return on.length ? on.join(' · ') : 'Image defaults';
+}
+
+function safetySummary(s: ServiceView): string {
+  const m = s.safetyBackup?.mode;
+  return m === 'off' ? 'Off' : m === 'require' ? 'Require a recent backup' : 'On';
 }
 
 const PRESETS: [string, string][] = [
@@ -1162,27 +1342,49 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
   const id = s.id;
   const src = s.source;
   const ext = src.type === 'external' || src.type === 'redirect';
+  const root = useRef<HTMLDivElement>(null);
+  // A link to one section (…/settings#sleep) opens it and scrolls there.
+  useEffect(() => {
+    const go = () => {
+      const want = window.location.hash.slice(1);
+      const el = want ? root.current?.querySelector<HTMLElement>(`[data-section="${CSS.escape(want)}"]`) : null;
+      if (!el) return !want;
+      setOpen([want], true);
+      // Twice: sections above may still grow while their data loads.
+      for (const ms of [150, 700]) setTimeout(() => scrollPanelTo(el), ms);
+      return true;
+    };
+    // The panel may still be settling right after a page load: try for a moment.
+    let tries = 0;
+    const t = setInterval(() => (go() || ++tries > 20) && clearInterval(t), 100);
+    window.addEventListener('hashchange', go);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('hashchange', go);
+    };
+  }, [s.id]);
 
   return (
-    <div className="settings">
-      <Section title="General" icon="edit">
+    <div className="settings" ref={root}>
+      <SettingsNav root={root} groups={ext ? GROUPS.filter((g) => g.id !== 'storage') : GROUPS} />
+      <SettingsGroup id="general" label="General" />
+      <Section id="general" title="General" icon="edit" summary={s.name}>
         <Field label="Name">
           <CommitInput value={s.name} onCommit={(v) => void patch(id, { name: v })} />
         </Field>
       </Section>
-
       {src.type === 'external' && (
-        <Section title="Address" icon="external" desc="This service is a route: the router sends its traffic to another machine. Nothing runs here.">
+        <Section id="address" title="Address" icon="external" desc="A route: the router sends its traffic to another machine. Nothing runs here." summary={src.url}>
           <ExternalAddress service={s} />
         </Section>
       )}
       {src.type === 'redirect' && (
-        <Section title="Redirect" icon="arrowUpRight" desc="Its domains answer with a redirect. Nothing runs here.">
+        <Section id="redirect" title="Redirect" icon="arrowUpRight" desc="Its domains answer with a redirect. Nothing runs here." summary={`→ ${src.to}`}>
           <RedirectSettings service={s} />
         </Section>
       )}
       {!ext && (
-      <Section title="Source" icon={src.type === 'git' ? 'github' : src.type === 'local' || src.type === 'upload' ? 'folder' : 'box'} desc="Changes apply on the next deploy.">
+      <Section id="source" title="Source" icon={src.type === 'git' ? 'github' : src.type === 'local' || src.type === 'upload' ? 'folder' : 'box'} desc="Where it comes from, how it's built and how it starts. Changes apply on the next deploy." summary={sourceSummary(s)}>
         <Segmented
           value={src.type}
           onChange={(t) => {
@@ -1327,14 +1529,19 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
         )}
       </Section>
       )}
-
       {!ext && (
-        <Section title="Schedule" icon="clock" desc="Run this service as a cron job: a one-off container on a schedule instead of always-on replicas.">
+        <Section id="schedule" title="Schedule" icon="clock" desc="Run it as a cron job: a one-off container on a schedule instead of always-on replicas." summary={s.schedule ? `Cron job · ${s.schedule}` : 'Always running'}>
           <ScheduleField service={s} />
         </Section>
       )}
-
-      <Section title="Networking" icon="globe">
+      {!ext && (
+      <Section id="server" title="Server" icon="server" desc="The machine it runs on, and its project." summary={`${s.nodeId ? 'Another server' : 'This machine'}${project ? ` · ${project.name}` : ''}`}>
+        <ServiceServer service={s} />
+        <ServiceProject service={s} />
+      </Section>
+      )}
+      <SettingsGroup id="networking" label="Networking" />
+      <Section id="networking" title="Networking" icon="globe" desc="How traffic reaches it: protocol, port, domains and the TCP proxy." summary={networkSummary(s)}>
         <Segmented<Protocol>
           value={s.protocol}
           onChange={(v) => void patch(id, { protocol: v })}
@@ -1425,21 +1632,24 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
           </div>
         )}
       </Section>
-
+      {!ext && (
+      <Section id="ports" title="Published ports" icon="network" desc="Container ports opened straight on the server, TCP or UDP (game servers, voice chat). Anyone who can reach the server can reach them." more="Normally one replica and a short gap on every deploy; turn on “Deploy without downtime” to avoid that for TCP ports." summary={s.ports?.length ? s.ports.map((x) => `${x.host}/${x.protocol}`).join(', ') : 'None'}>
+        <PublishedPorts service={s} />
+      </Section>
+      )}
       {s.protocol !== 'none' && (
-        <Section title="Access control" icon="shield" desc="Who may reach this service through the router. Applies immediately, also to its domains over HTTPS and to WebSockets.">
+        <Section id="access" title="Access control" icon="lock" desc="Who may reach it through the router. Applies immediately." more="That includes its domains over HTTPS and WebSockets." summary={accessSummary(s)} warn={!!s.accessWarnings?.length}>
           <AccessControl service={s} />
         </Section>
       )}
-
       {s.protocol === 'http' && s.source.type !== 'redirect' && (
-        <Section title="Maintenance" icon="sliders" desc="A page for planned work or long deploys, on this service’s URL and domains.">
+        <Section id="maintenance" title="Maintenance" icon="pause" desc="A “we’ll be right back” page on its URL and domains, now or planned." summary={maintenanceSummary(s)} warn={!!s.maintenance?.on}>
           <MaintenanceSettings service={s} />
         </Section>
       )}
-
+      <SettingsGroup id="runtime" label="Runtime" />
       {s.protocol !== 'none' && (
-        <Section title="Health checks" icon="pulse" desc="Replicas only receive traffic once healthy. Failing replicas are taken out of rotation, and restarted when they stay stuck.">
+        <Section id="health" title="Health checks" icon="pulse" desc="Replicas only get traffic once healthy." more="Failing replicas are taken out of rotation, and restarted when they stay stuck." summary={`${s.protocol === 'http' && s.healthcheck.path ? s.healthcheck.path : 'TCP connect'} · every ${s.healthcheck.intervalSec} s`}>
           <div className="ns-grid">
             <Field label="HTTP path" hint={s.protocol === 'http' ? 'Empty = TCP connect check' : 'TCP connect check'}>
               <CommitInput mono value={s.healthcheck.path ?? ''} placeholder="/healthz" disabled={s.protocol !== 'http'} onCommit={(v) => void patch(id, { healthcheck: { path: v || null } })} />
@@ -1457,9 +1667,8 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
           {s.autoRestart && <AutoRestartRow s={s} />}
         </Section>
       )}
-
       {s.protocol !== 'none' && !!s.port && !ext && !s.cluster && !s.schedule && (
-        <Section title="Sleep when idle" icon="moon" desc="Stops the service after a while without traffic and starts it again on the next request or connection (the first one waits a few seconds). Requests to its URL and domains count, and so do connections from other services over the private network: while this is on, a small gate answers to the service’s name, counts connections and wakes it.">
+        <Section id="sleep" title="Sleep when idle" icon="moon" desc="Stops it after a while without traffic; the next request or connection starts it again." more="The first request waits a few seconds. Requests to its URL and domains count, and so do connections from other services over the private network: while this is on, a small gate answers to the service’s name, counts connections and wakes it." summary={sleepSummary(s)}>
           <div className="setting-row">
             <div className="grow">
               <div className="title">{s.sleepAfterMinutes ? `Sleeps after ${s.sleepAfterMinutes >= 60 ? `${s.sleepAfterMinutes / 60} h` : `${s.sleepAfterMinutes} min`} without traffic` : 'Always on'}</div>
@@ -1481,9 +1690,8 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
           </div>
         </Section>
       )}
-
       {!s.volumes.length && !ext && !s.ports?.length && (
-        <Section title="Autoscaling" icon="layers" desc="Adds replicas under load, removes them when it calms down.">
+        <Section id="autoscale" title="Autoscaling" icon="scale" desc="Adds replicas under load, removes them when it calms down." summary={s.autoscale.enabled ? `${s.autoscale.min}–${s.autoscale.max} replicas · ${s.autoscale.metric === 'cpu' ? `${s.autoscale.target}% CPU` : `${s.autoscale.target} req/s`}` : 'Off'}>
           <div className="setting-row">
             <div className="grow">
               <div className="title">Enable autoscaling</div>
@@ -1518,10 +1726,8 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
           )}
         </Section>
       )}
-
       {!ext && (
-      <>
-      <Section title="Resources" icon="cpu" desc="Per-replica limits. Empty = unlimited.">
+      <Section id="resources" title="Resources" icon="cpu" desc="Per-replica limits. Empty = unlimited." summary={resourceSummary(s)}>
         <div className="ns-grid">
           <Field label="CPU cores">
             <CommitInput mono value={s.resources.cpus ? String(s.resources.cpus) : ''} placeholder="unlimited" onCommit={(v) => void patch(id, { resources: { cpus: v ? Number(v) : null } })} />
@@ -1531,37 +1737,30 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
           </Field>
         </div>
       </Section>
-
-      <Section title="Security" icon="shield" desc="Limit what the app may do inside its container, so a bug or break-in in it can do less harm. Changes apply on the next deploy; if the app then fails to start, the running version stays.">
-        <ServiceHardening service={s} />
-      </Section>
-
-      <Section title="Server" icon="server" desc="The machine this service runs on.">
-        <ServiceServer service={s} />
-        <ServiceProject service={s} />
-      </Section>
-
-      <Section title="Volumes" icon="database" desc="Persistent storage that survives deploys and can move between services. A service with a volume runs as one replica.">
+      )}
+      {!ext && <SettingsGroup id="storage" label="Storage" />}
+      {!ext && (
+      <Section id="volumes" title="Volumes" icon="database" desc="Storage that survives deploys. A service with a volume runs as one replica." more="Volumes belong to the project and can move between services." summary={s.volumes.length ? s.volumes.map((v) => v.hostPath ? v.mountPath : v.name).join(', ') : 'None'}>
         <ServiceVolumes service={s} />
       </Section>
-
-      <Section title="Files" icon="edit" desc="Config files Servify keeps and puts into every container of this service at a path you choose, before it starts. Contents are stored encrypted. Changes apply on the next deploy or restart.">
+      )}
+      {!ext && (
+      <Section id="files" title="Files" icon="file" desc="Config files put into every container at a path you choose. Stored encrypted." more="Servify puts them in place before the container starts. Changes apply on the next deploy or restart.">
         <ServiceFiles service={s} />
       </Section>
-
-      {s.backupMethod && (
-        <Section title="Safety backups" icon="shield" desc="Before a new image starts on this service’s data — a deploy, rollback or automatic update that may migrate it — and before its volumes are deleted, Servify makes sure a recent backup exists.">
+      )}
+      {!ext && s.backupMethod && (
+        <Section id="safety" title="Safety backups" icon="archive" desc="Makes sure a recent backup exists before a new image starts on its data." more="That covers a deploy, rollback or automatic update that may migrate the data, and deleting its volumes." summary={safetySummary(s)}>
           <SafetyBackups service={s} />
         </Section>
       )}
-
-      <Section title="Published ports" icon="network" desc="Open container ports straight on the server — TCP or UDP — for game servers, voice chat and anything the router doesn’t handle. Anyone who can reach the server can reach these. Normally one replica and a short gap on every deploy; turn on “Deploy without downtime” to avoid that for TCP ports.">
-        <PublishedPorts service={s} />
+      <SettingsGroup id="advanced" label="Advanced" />
+      {!ext && (
+      <Section id="security" title="Security" icon="shield" desc="Limit what the app may do inside its container." more="So a bug or break-in in it can do less harm. Changes apply on the next deploy; if the app then fails to start, the running version stays." summary={hardeningSummary(s)}>
+        <ServiceHardening service={s} />
       </Section>
-      </>
       )}
-
-      <Section title="Danger zone" icon="alert">
+      <Section id="danger" title="Danger zone" icon="alert" summary={s.stopped ? 'Stopped' : 'Stop or delete this service'}>
         <div className="setting-row">
           <div className="grow">
             <div className="title">{s.stopped ? 'Start service' : 'Stop service'}</div>

@@ -1709,6 +1709,95 @@ a.panel-link:hover {
 .settings {
   padding-bottom: 40px;
 }
+/* Sticky jump row: one chip per group, open/close every section. */
+.svc-settings-nav {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.svc-settings-nav .chip {
+  white-space: nowrap;
+}
+.settings-all {
+  white-space: nowrap;
+  font-size: var(--fs-12);
+  color: var(--text-3);
+}
+.settings-group {
+  padding: 20px 20px 6px;
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  scroll-margin-top: 48px;
+}
+.settings .section {
+  padding: 12px 20px;
+  gap: 12px;
+  scroll-margin-top: 48px;
+}
+.settings .section[data-open] {
+  padding-bottom: 18px;
+}
+.section-toggle {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  align-items: center;
+}
+.section-toggle:hover .section-title {
+  color: var(--text);
+}
+.section-toggle:hover .section-chevron {
+  color: var(--text-2);
+}
+.section-toggle:focus-visible {
+  outline: 2px solid var(--signal-line);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.section-summary {
+  color: var(--text-3);
+  font-size: var(--fs-12);
+  margin-top: 2px;
+}
+.section-summary[data-warn] {
+  color: var(--warn);
+}
+.section-warn {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  margin-left: 7px;
+  vertical-align: middle;
+}
+.section-chevron {
+  color: var(--text-3);
+  flex-shrink: 0;
+  transition: transform var(--t-fast), color var(--t-fast);
+}
+.section[data-open] .section-chevron {
+  transform: rotate(180deg);
+}
+.section-body > .section-desc:first-child {
+  margin-top: -6px;
+}
 .section-icon {
   width: 28px;
   height: 28px;

@@ -2,6 +2,20 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.28 — 2026-12-10
+
+### A tidier service settings tab
+
+- **Grouped:** the settings are in five groups: General, Networking, Runtime, Storage and Advanced. A row of chips on top, which stays in view while you scroll, jumps to each group.
+  - Related settings now sit together: Published ports are under Networking, the server and project under General, Security under Advanced.
+- **Collapsible, with a summary:** each section opens and closes with a click. Closed, it shows its state in one line ("After 30 min · asleep", "Anyone", "Unlimited", "nginx:alpine"), so the tab reads as an overview.
+  - Which sections are open is remembered in your browser for every service. **Expand all** and **Collapse all** sit next to the chips.
+  - A section that needs attention (access rules that can be bypassed, a maintenance page that's up) has a warning dot.
+- **Shorter descriptions:** one line each; **More** shows the rest.
+- **Links to a section:** `…/settings#sleep` opens Sleep when idle and scrolls to it.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.27 — 2026-12-10
 
 ### Uptime checks through a route don't keep a service awake
