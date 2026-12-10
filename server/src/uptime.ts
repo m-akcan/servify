@@ -26,6 +26,7 @@ import { isLocalHost } from './certs.ts';
 import { persistPaused } from './diskguard.ts';
 import { config } from './config.ts';
 import { HttpError, id, shortId } from './util.ts';
+import { routedService } from './wakegate.ts';
 import { PROBE_HEADER, PROBE_KEY, statusPages, storeStatusPages, newStatusPageId, isStatusPageDomain, DEFAULT_STATUS_PAGE, type StatusPageConfig } from './uptimeshared.ts';
 import { UP, DOWN, MAINT, uptimePct, percentile, average, parseStatusRanges, statusMatches, describeRanges, dailyBars, humanDuration, type DayBar } from './uptimemath.ts';
 import type { Service } from './types.ts';
@@ -185,6 +186,8 @@ function serviceCondition(m: Monitor): { paused: string | null; maintenance: boo
   if (!svc) return { paused: 'its service was deleted', maintenance: false };
   if (svc.stopped || svc.status === 'stopped') return { paused: `${svc.name} is stopped`, maintenance: false };
   if (svc.sleeping || svc.status === 'sleeping') return { paused: `${svc.name} is asleep (app sleeping)`, maintenance: false };
+  const behind = routedService(svc);
+  if (behind && (behind.sleeping || behind.status === 'sleeping')) return { paused: `${behind.name}, which ${svc.name} leads to, is asleep (app sleeping)`, maintenance: false };
   if (svc.status === 'idle') return { paused: `${svc.name} hasn't been deployed yet`, maintenance: false };
   const maintenance = svc.status === 'building' || svc.status === 'deploying' || deploying.has(svc.id) || Date.now() - (deployEnded.get(svc.id) ?? 0) < DEPLOY_GRACE_MS;
   return { paused: null, maintenance };

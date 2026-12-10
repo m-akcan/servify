@@ -2,6 +2,17 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.27 — 2026-12-10
+
+### Uptime checks through a route don't keep a service awake
+
+- **Fix: a service reached through a route from another server never slept.** Servify's uptime monitor checks the route's domain every minute. When the route leads to a published port of a service on another server, each check reached that service's wake gate as a normal visit, so its idle countdown restarted every minute.
+  - Now the router marks its own checks for the gate, which passes them without counting them as a visit. A check never wakes a sleeping service.
+  - The route's monitor pauses while the service behind it sleeps ("web, which site leads to, is asleep"), as it already did for services the router reaches directly.
+- Other visitors still count, including outside status checks; a check more often than the sleep delay keeps a service awake.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.26 — 2026-12-10
 
 ### No sleeping without a working wake gate

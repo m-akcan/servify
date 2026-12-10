@@ -7,6 +7,7 @@
 import { maintenanceActive, maintenanceBypass, maintenancePage } from './maintenance.ts';
 import http from 'node:http';
 import { touch, wake } from './sleep.ts';
+import { QUIET_HEADER, quietTokenFor, routedService } from './wakegate.ts';
 import https from 'node:https';
 import net from 'node:net';
 import dgram from 'node:dgram';
@@ -581,6 +582,9 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
   }
   if (!probe) touch(svc.id);
   if (svc.sleeping && probe) return unavailable(res, svc, req.headers.host ?? '');
+  // A probe through a route to a service on another server: no waking it, and its gate doesn't count it as a visit.
+  const quietFor = probe ? routedService(svc) : null;
+  if (quietFor?.sleeping) return unavailable(res, svc, req.headers.host ?? '');
   if (svc.sleeping) {
     // Hold the request while the service wakes up; the body stays unread until then.
     req.pause();
@@ -613,7 +617,8 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     };
     let finished = false;
     const preq = http.request(
-      { host: up.host!, port: up.port!, method: req.method, path: req.url, headers: forwardHeaders(req, svc, proto), agent },
+      // A quiet probe gets its own connection: the gate decides per connection, from its first request.
+      { host: up.host!, port: up.port!, method: req.method, path: req.url, headers: quietFor ? { ...forwardHeaders(req, svc, proto), [QUIET_HEADER]: quietTokenFor(quietFor.id), connection: 'close' } : forwardHeaders(req, svc, proto), agent: quietFor ? false : agent },
       (pres) => {
         const headers = { ...pres.headers };
         for (const k of Object.keys(headers)) if (HOP.has(k)) delete headers[k];

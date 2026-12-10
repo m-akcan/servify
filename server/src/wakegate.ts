@@ -21,7 +21,7 @@
  */
 import net from 'node:net';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { deployments as deploymentsTable, kv, projects as projectsTable, services as servicesTable } from './db.ts';
+import { deployments as deploymentsTable, kv, nodesTable, projects as projectsTable, services as servicesTable } from './db.ts';
 import { dockerFor, forwardPort, isOnline, LOCAL, nodeOf, onlineNodes, onNodeChange } from './nodes.ts';
 import { adopt, allRuntime, busy, INSTANCE_ID, joinNetwork, LABEL, networkName, replicasOf, setGatedNames, upstreamsFor } from './engine.ts';
 import { bus, recordActivity, SYSTEM } from './events.ts';
@@ -54,6 +54,28 @@ function gateSecret(): Buffer {
   return secretCache;
 }
 const tokenFor = (serviceId: string) => createHmac('sha256', gateSecret()).update(`wakegate:${serviceId}`).digest('hex');
+/** Marks Servify's own uptime checks to this service's gate (header QUIET_HEADER), so they aren't counted as visits. */
+export const quietTokenFor = (serviceId: string) => createHmac('sha256', gateSecret()).update(`wakegate-quiet:${serviceId}`).digest('hex').slice(0, 32);
+export const QUIET_HEADER = 'x-servify-quiet';
+
+/**
+ * The Servify service an external route leads to: one whose published TCP port is the route's address (a service on
+ * another server reached through its port, e.g. `http://<that server>:8088`). Its uptime checks pass that service's
+ * gate quietly, and its monitor pauses while that service sleeps.
+ */
+export function routedService(route: Service): Service | null {
+  if (route.source.type !== 'external') return null;
+  const { host, port } = route.source;
+  const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  for (const s of servicesTable.all()) {
+    if (s.id === route.id || !s.ports?.length) continue;
+    const node = nodeOf(s);
+    const addr = node === LOCAL ? null : nodesTable.get(node)?.info?.address;
+    const here = (p: { hostIp?: string | null }) => p.hostIp === host || (!!addr && addr === host) || (loopback && node === LOCAL && !p.hostIp);
+    if (s.ports.some((p) => p.protocol === 'tcp' && p.host === port && here(p))) return s;
+  }
+  return null;
+}
 
 // ─── the gate inside each container ───
 
@@ -61,9 +83,10 @@ const tokenFor = (serviceId: string) => createHmac('sha256', gateSecret()).updat
 const GATE_JS = `
 const net=require('net'),crypto=require('crypto');
 const E=process.env,PORTS=JSON.parse(E.PORTS),TOKEN=Buffer.from(E.TOKEN),STATS=+E.STATS_MS||5000;
-let targets=JSON.parse(E.TARGETS||'[]'),held=E.HELD==='1',open=0,last=Date.now(),parked=[],ctl=null,rr=0;
+const HTTP=+E.HTTP_PORT||0,QUIET=E.QUIET||'';
+let targets=JSON.parse(E.TARGETS||'[]'),held=E.HELD==='1',open=0,quietOpen=0,pending=0,last=Date.now(),parked=[],ctl=null,rr=0;
 const send=o=>{if(ctl)ctl.write(JSON.stringify(o)+'\\n')};
-const stats=()=>send({t:'stats',open,parked:parked.length,idle:Date.now()-last});
+const stats=()=>send({t:'stats',open:open+pending,parked:parked.length,idle:Date.now()-last});
 setInterval(stats,STATS);
 function backend(port,cb){
   const list=targets.slice();let i=0;
@@ -75,25 +98,29 @@ function backend(port,cb){
     u.once('error',()=>{clearTimeout(t);next()});
   };next();
 }
-function splice(c,u){
-  let done=false;last=Date.now();
-  const end=()=>{if(done)return;done=true;open--;last=Date.now();c.destroy();u.destroy();stats()};
-  c.on('data',()=>{last=Date.now()});u.on('data',()=>{last=Date.now()});
+function splice(c,u,head,quiet){
+  let done=false;if(quiet)quietOpen++;else{open++;last=Date.now()}
+  const touch=quiet?()=>{}:()=>{last=Date.now()};
+  const end=()=>{if(done)return;done=true;if(quiet)quietOpen--;else{open--;last=Date.now()}c.destroy();u.destroy();stats()};
+  c.on('data',touch);u.on('data',touch);
   c.on('error',end);u.on('error',end);c.on('close',end);u.on('close',end);
+  if(head)u.write(head);
   c.pipe(u);u.pipe(c);c.resume();
 }
-function park(c,port){
-  const p={c,port,peer:c.remoteAddress||''};parked.push(p);
+function park(c,port,head){
+  const p={c,port,head,peer:c.remoteAddress||''};parked.push(p);
   const drop=()=>{const i=parked.indexOf(p);if(i>=0)parked.splice(i,1)};
   c.once('close',drop);p.timer=setTimeout(()=>{drop();c.destroy()},100000);
   send({t:'wake',peer:p.peer});
 }
-function admit(c,port){
-  open++;
+function admit(c,port,head,quiet){
+  if(!quiet)pending++;
   backend(port,u=>{
-    if(c.destroyed){open--;if(u)u.destroy();return}
-    if(u)return splice(c,u);
-    open--;park(c,port);
+    if(!quiet)pending--;
+    if(c.destroyed){if(u)u.destroy();return}
+    if(u)return splice(c,u,head,quiet);
+    if(quiet)return c.destroy();
+    park(c,port,head);
   });
 }
 function flush(tries){
@@ -101,18 +128,26 @@ function flush(tries){
   for(const p of list){
     clearTimeout(p.timer);if(p.c.destroyed)continue;
     if(held){parked.push(p);continue}
-    open++;
+    pending++;
     backend(p.port,u=>{
-      if(p.c.destroyed){open--;if(u)u.destroy();return}
-      if(u)return splice(p.c,u);
-      open--;
+      pending--;
+      if(p.c.destroyed){if(u)u.destroy();return}
+      if(u)return splice(p.c,u,p.head,false);
       if(tries>0){parked.push(p);setTimeout(()=>flush(tries-1),500)}else p.c.destroy();
     });
   }
 }
+// Servify's own uptime checks, forwarded from another server's router, carry a header with QUIET: they pass but are
+// no visit (not counted, no keeping awake, no waking). Only HTTP gates look, at the first bytes the client sends.
+function isQuiet(d){if(!QUIET)return false;const i=d.indexOf('\\r\\n\\r\\n');const h=(i<0?d:d.subarray(0,i)).toString('latin1').toLowerCase();return h.includes('\\r\\nx-servify-quiet: '+QUIET+'\\r\\n')||h.endsWith('\\r\\nx-servify-quiet: '+QUIET)}
+function arrive(c,port,head,quiet){if(c.destroyed)return;if(held){if(quiet)return c.destroy();park(c,port,head)}else admit(c,port,head,quiet)}
 for(const port of PORTS)net.createServer({allowHalfOpen:false},c=>{
   c.pause();c.on('error',()=>{});c.setNoDelay(true);
-  if(held)park(c,port);else admit(c,port);
+  if(port!==HTTP)return arrive(c,port,null,false);
+  let got=false;
+  const t=setTimeout(()=>{if(got)return;got=true;c.removeListener('data',f);c.pause();arrive(c,port,null,false)},1500);
+  const f=d=>{if(got)return;got=true;clearTimeout(t);c.pause();arrive(c,port,d,isQuiet(d))};
+  c.once('data',f);c.resume();
 }).on('error',e=>{console.error('listen '+port+': '+e.message);process.exit(1)}).listen(port,'0.0.0.0');
 net.createServer(s=>{
   let buf='',ok=false;s.setEncoding('utf8');s.on('error',()=>{});
@@ -129,7 +164,7 @@ net.createServer(s=>{
       }
       if(m.targets)targets=m.targets;
       if(m.t==='hello'||m.t==='sync'){const was=held;held=!!m.held;if(was&&!held)flush(3);stats();for(const p of parked)send({t:'wake',peer:p.peer})}
-      else if(m.t==='hold'){held=true;send({t:'held',open,parked:parked.length})}
+      else if(m.t==='hold'){held=true;send({t:'held',open:open+pending,parked:parked.length})}
       else if(m.t==='go'){held=false;flush(3)}
       else if(m.t==='fail'){const list=parked;parked=[];for(const p of list){clearTimeout(p.timer);p.c.destroy()}}
     }
@@ -139,7 +174,7 @@ net.createServer(s=>{
 
 // ─── which services get a gate, and how ───
 
-type Spec = { svc: Service; node: string; name: string; aliases: string[]; ports: number[]; ctrl: number; hash: string };
+type Spec = { svc: Service; node: string; name: string; aliases: string[]; ports: number[]; httpPort: number | null; ctrl: number; hash: string };
 
 /** The names other services use for it on the private network. */
 const publicNames = (svc: Service) => [...new Set([svc.slug, ...(svc.aliases ?? [])])];
@@ -197,12 +232,13 @@ async function specFor(svc: Service): Promise<Spec | null> {
   while (ports.includes(ctrl)) ctrl--;
   const aliases = publicNames(svc);
   const name = `svf-gate-${project.slug}-${svc.slug}`.slice(0, 120);
+  const httpPort = svc.protocol === 'http' ? port : null;
   const hash = createHash('sha256')
-    .update(JSON.stringify({ ports, aliases, network: networkName(svc.projectId), IMAGE, js: GATE_JS.length, ctrl, stats: STATS_MS }))
+    .update(JSON.stringify({ ports, httpPort, aliases, network: networkName(svc.projectId), IMAGE, js: GATE_JS.length, ctrl, stats: STATS_MS }))
     .digest('hex')
     .slice(0, 16);
   problem(svc, null);
-  return { svc, node, name, aliases, ports, ctrl, hash };
+  return { svc, node, name, aliases, ports, httpPort, ctrl, hash };
 }
 
 const targetsOf = (svc: Service) => upstreamsFor(svc).map((r) => `${svc.slug}-${r.index}`);
@@ -227,6 +263,8 @@ async function create(s: Spec) {
       `TARGETS=${JSON.stringify(targetsOf(s.svc))}`,
       `HELD=${s.svc.sleeping ? '1' : '0'}`,
       `TOKEN=${tokenFor(s.svc.id)}`,
+      `HTTP_PORT=${s.httpPort ?? ''}`,
+      `QUIET=${quietTokenFor(s.svc.id)}`,
       `CTRL=${s.ctrl}`,
       `STATS_MS=${STATS_MS}`,
       `NAME=${s.svc.name}`,
