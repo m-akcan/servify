@@ -5123,7 +5123,7 @@ async function featuresPartB(P, received = []) {
     const host = `sleeper.${P.slug}.localhost`;
     check('it serves before sleeping', (await waitFor(async () => (await hit(host)).status === 200, 30_000, 'sleeper up')) === true);
     const worker = (await api('POST', `/projects/${P.id}/services`, { name: 'no-sleep', image: 'alpine:3.20', protocol: 'none', startCommand: 'sleep 1d', deploy: false })).service;
-    check('only HTTP services can sleep', (await api('PATCH', `/services/${worker.id}`, { sleepAfterMinutes: 5 }).then(() => 'ok', (e) => String(e.message))).includes('→ 400'));
+    check('a service without a port can’t sleep (nothing could wake it)', (await api('PATCH', `/services/${worker.id}`, { sleepAfterMinutes: 5 }).then(() => 'ok', (e) => String(e.message))).includes('→ 400'));
     await api('DELETE', `/services/${worker.id}`);
     await api('PATCH', `/services/${sl.id}`, { sleepAfterMinutes: 1 });
     const asleep = await waitFor(async () => (await api('GET', `/services/${sl.id}`)).status === 'sleeping', 30_000, 'asleep');
@@ -5169,6 +5169,26 @@ async function featuresPartB(P, received = []) {
     await sleep(4000);
     check('and it stays up', (await api('GET', `/services/${sl.id}`)).status === 'running');
     await api('DELETE', `/services/${sl.id}`);
+
+    // A database reached over the private network sleeps too: its wake gate counts connections and wakes it.
+    const pgs = (await api('POST', `/projects/${P.id}/services`, { name: 'pg-sleep', image: 'postgres:16-alpine', port: 5432, protocol: 'tcp', env: { POSTGRES_PASSWORD: 'pw' } })).service;
+    const pgu = (await api('POST', `/projects/${P.id}/services`, { name: 'pg-user', image: 'postgres:16-alpine', protocol: 'none', startCommand: 'exec sleep infinity', env: { PGPASSWORD: 'pw' } })).service;
+    await running(P.id, 'pg-sleep');
+    await running(P.id, 'pg-user');
+    const ask = async (sql) => (await exec(pgu.id, `timeout 120 psql -h pg-sleep -U postgres -tAc "${sql}"`).catch((e) => ({ output: String(e.message) }))).output?.trim();
+    await waitFor(async () => (await ask('select 1')) === '1', 60_000, 'pg-sleep accepts');
+    await api('PATCH', `/services/${pgs.id}`, { sleepAfterMinutes: 1 });
+    check('a database can sleep now', (await api('GET', `/services/${pgs.id}`)).sleepAfterMinutes === 1);
+    check('it still answers by its name (through its gate)', (await waitFor(async () => (await ask('select 2')) === '2', 30_000, 'via gate')) === true);
+    check('an idle database goes to sleep', !!(await waitFor(async () => (await api('GET', `/services/${pgs.id}`)).status === 'sleeping', 90_000, 'pg asleep')));
+    await sleep(3000);
+    const tp = Date.now();
+    const answer = await ask('select 42');
+    check('a connection by name wakes it and the query gets its answer', answer === '42', `${answer} after ${Date.now() - tp} ms`);
+    const pgActs = await api('GET', `/projects/${P.id}/activity?limit=50`);
+    check('the activity log says which service woke it', pgActs.some((a) => a.serviceId === pgs.id && /woke up for a connection from pg-user/.test(a.summary ?? a.message ?? '')));
+    await api('DELETE', `/services/${pgs.id}`);
+    await api('DELETE', `/services/${pgu.id}`);
   } else console.log('  – skipped (run Servify with SERVIFY_SLEEP_UNIT_MS)');
 
   // CI runs these in jobs of their own (special, restarts).

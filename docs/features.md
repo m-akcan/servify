@@ -26,7 +26,12 @@ Everything Servify does, in detail. The other pages explain how to use each part
 - **Self-healing.** A desired-state reconciler re-creates crashed or deleted replicas, backs off on crash loops, and re-adopts everything after a restart.
 - **Built-in test traffic.** Fire 10–150 req/s through the load balancer from the dashboard (or the `load_test` MCP tool) and watch it spread across replicas or trigger autoscaling.
 - **Autoscaling** on requests/s or CPU, **variable references** (`${{ postgres.DATABASE_URL }}`), persistent **volumes**, **custom domains**, resource limits, **git auto-deploy**, live **logs** across replicas, **metrics**, an **activity** audit trail.
-- **App sleeping.** An HTTP service can stop after a while without requests and wake on the next one (about a second for a small app).
+- **App sleeping.** A service can stop after a while without traffic and wake on the next request or connection (about a second for a small app or a PostgreSQL database). Turn it on per service under **Settings → Sleep when idle** (`sleepAfterMinutes`).
+  - **What wakes it and keeps it awake:** requests to its URL and domains, connections from other services over the private network (`http://api:3000`, `postgres://db:5432`), connections from other servers, and published TCP ports when “Deploy without downtime” is on. An open connection keeps it awake, an app's database connection pool too, so a database sleeps once the apps that use it do, and wakes with them.
+  - **How:** while sleeping is on, a small gate container (about 10 MB of memory) answers to the service's name on the private network and passes connections straight on to it. It counts them, holds new ones while the service sleeps, and wakes it. The replicas themselves answer only to `<name>-<index>` then, and connections to that name bypass the gate. The service sees connections coming from the gate's address, so database rules that allow particular addresses should allow the whole project network.
+  - **Going to sleep** waits until no connection is open: the gate first holds new ones, then the service stops (databases get up to a minute to shut down cleanly). A connection that arrives meanwhile wakes it right back up. Backups, the database browser, commands and data downloads wake a sleeping service first.
+  - **Turning it on** for anything but an HTTP service reconnects the service to its network once, which resets open connections; HTTP services switch over the next time they sleep.
+  - **Not for:** services without a port (nothing could wake them), clusters, cron jobs, and services with UDP ports or with published ports that don't use “Deploy without downtime”.
 
 ## Cron jobs
 

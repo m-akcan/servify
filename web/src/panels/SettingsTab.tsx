@@ -1457,14 +1457,21 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
         </Section>
       )}
 
-      {s.protocol === 'http' && !ext && !s.cluster && !['pg_dumpall', 'mysqldump', 'mongodump'].includes(s.backupMethod ?? '') && (
-        <Section title="Sleep when idle" icon="moon" desc="Stops the service after a while without requests and starts it again on the next one (the first request waits a few seconds). Only traffic through its URL or domains counts.">
+      {s.protocol !== 'none' && !!s.port && !ext && !s.cluster && !s.schedule && (
+        <Section title="Sleep when idle" icon="moon" desc="Stops the service after a while without traffic and starts it again on the next request or connection (the first one waits a few seconds). Requests to its URL and domains count, and so do connections from other services over the private network: while this is on, a small gate answers to the service’s name, counts connections and wakes it.">
           <div className="setting-row">
             <div className="grow">
-              <div className="title">{s.sleepAfterMinutes ? `Sleeps after ${s.sleepAfterMinutes >= 60 ? `${s.sleepAfterMinutes / 60} h` : `${s.sleepAfterMinutes} min`} without requests` : 'Always on'}</div>
-              <div className="desc">{s.sleeping ? 'Asleep now — the next request wakes it.' : 'Saves memory and CPU for apps that are rarely used.'}</div>
+              <div className="title">{s.sleepAfterMinutes ? `Sleeps after ${s.sleepAfterMinutes >= 60 ? `${s.sleepAfterMinutes / 60} h` : `${s.sleepAfterMinutes} min`} without traffic` : 'Always on'}</div>
+              <div className="desc">
+                {sleepBlocked(s) ??
+                  (s.sleeping
+                    ? 'Asleep now — the next request or connection wakes it.'
+                    : s.protocol === 'http'
+                      ? 'Saves memory and CPU for apps that are rarely used.'
+                      : 'Saves memory and CPU. Stays awake while any connection is open (an app’s connection pool too), so it sleeps once the apps using it do. Turning it on resets open connections once.')}
+              </div>
             </div>
-            <select className="select" style={{ width: 'auto' }} value={String(s.sleepAfterMinutes ?? 0)} onChange={(e) => void patch(id, { sleepAfterMinutes: Number(e.target.value) || null })} aria-label="Sleep after">
+            <select className="select" style={{ width: 'auto' }} disabled={!!sleepBlocked(s) && !s.sleepAfterMinutes} value={String(s.sleepAfterMinutes ?? 0)} onChange={(e) => void patch(id, { sleepAfterMinutes: Number(e.target.value) || null })} aria-label="Sleep after">
               {[0, 5, 10, 15, 30, 60, 120, 360, 1440].map((m) => (
                 <option key={m} value={m}>
                   {m === 0 ? 'Never' : m >= 60 ? `${m / 60} h` : `${m} min`}
@@ -1582,4 +1589,11 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
       </Section>
     </div>
   );
+}
+
+/** Why the dashboard can't offer sleeping for this service (the server says the same when asked). */
+function sleepBlocked(s: { ports?: { protocol: string }[] | null; portHandoff?: boolean | null }): string | null {
+  if (s.ports?.some((p) => p.protocol === 'udp')) return 'Can’t sleep: it publishes UDP ports on the server, and UDP traffic can’t wake it.';
+  if (s.ports?.length && !s.portHandoff) return 'Can’t sleep yet: its published ports bypass Servify. Turn on “Deploy without downtime” under Published ports so they can wake it.';
+  return null;
 }

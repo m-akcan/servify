@@ -58,6 +58,7 @@ import { Readable } from 'node:stream';
 import { X509Certificate } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { replicasOf } from './engine.ts';
+import { ensureAwake } from './sleep.ts';
 import * as settings from './settings.ts';
 import * as updater from './updater.ts';
 import * as relocate from './relocate.ts';
@@ -898,6 +899,7 @@ api.get('/services/:id/volumes/:name/download', async (c) => {
   const svc = ops.getServiceOrThrow(c.req.param('id'));
   const vol = svc.volumes.find((v) => v.name === c.req.param('name'));
   if (!vol) throw new HttpError(404, 'volume not found');
+  if (svc.sleeping && !(await ensureAwake(svc.id, 'a data download'))) throw new HttpError(409, 'the service was asleep and couldn’t be woken up');
   const rep = replicasOf(svc.id).find((r) => r.dockerState === 'running');
   if (!rep) throw new HttpError(409, 'start the service to download its data');
   const res = await dockerForContainer(rep.containerId).archive(rep.containerId, vol.mountPath);

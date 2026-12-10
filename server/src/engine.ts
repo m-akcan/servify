@@ -80,7 +80,7 @@ const backoffUntil = new Map<string, number>();
 
 const joined = new Set<string>();
 /** In-container mode: attach Servify's own container to a project network so it can reach replicas. */
-async function joinNetwork(network: string) {
+export async function joinNetwork(network: string) {
   if (joined.has(network)) return;
   const self = process.env.HOSTNAME || hostname();
   try {
@@ -109,11 +109,19 @@ export function replicasOf(serviceId: string): Replica[] {
 }
 
 /** Upstreams eligible for traffic: healthy replicas of the active deployment. */
+/** Set by wakegate.ts: true when the service's private names belong to its wake gate. */
+let gatedNames: ((svc: Service) => boolean) | null = null;
+export function setGatedNames(fn: (svc: Service) => boolean) {
+  gatedNames = fn;
+}
+
 /**
  * Network names of a replica. Clusters: only the primary answers to the service name (writes); standbys
  * answer to `<name>-read`. Everyone keeps `<name>-<index>`.
  */
 export function replicaAliases(svc: Service, index: number): string[] {
+  // A service behind a wake gate (wakegate.ts): the gate answers to its names, the replica only to `<name>-<index>`.
+  if (gatedNames?.(svc)) return [`${svc.slug}-${index}`];
   if (svc.cluster) {
     const role = index === svc.cluster.primary ? [svc.slug] : [`${svc.slug}-read`];
     return [...new Set([...role, `${svc.slug}-${index}`])];

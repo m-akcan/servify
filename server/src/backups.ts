@@ -24,6 +24,7 @@ import { backupsTable, deployments as deploymentsTable, projects as projectsTabl
 import { databaseOf, normalizeImageRef } from './docker.ts';
 import { dockerFor, dockerForContainer, isOnline, LOCAL, nodeName, nodeOf } from './nodes.ts';
 import { busy, drainAndRemove, INSTANCE_ID, LABEL, replicasOf, requestReconcile, volumeName, refreshServiceStatus } from './engine.ts';
+import { ensureAwake, keepAwake } from './sleep.ts';
 import { bus, recordActivity, type Actor } from './events.ts';
 import { notify } from './notify.ts';
 import { dockerVolumeFor, knownVolumeSize, measureVolumes, membersOf, ownedMounts, writersOf } from './volumes.ts';
@@ -446,6 +447,7 @@ async function runBackup(svc: Service, trigger: Trigger, actor: Actor, destinati
     createdAt: now,
   };
   save(rec);
+  let awake: (() => void) | null = null;
   try {
     let produce: (out: Writable) => Promise<void>;
     if (method === 'volume') {
@@ -461,7 +463,10 @@ async function runBackup(svc: Service, trigger: Trigger, actor: Actor, destinati
       });
       produce = (out) => archiveVolumes(svc, mounts, out);
     } else {
-      const rep = runningReplica(svc);
+      // A sleeping database wakes up for its dump, and stays awake until the dump is written.
+      awake = keepAwake(svc.id);
+      if (!(await ensureAwake(svc.id, 'a database backup'))) throw new Error(`${svc.name} was asleep and couldn't be woken up for the backup`);
+      const rep = runningReplica(servicesTable.get(svc.id) ?? svc);
       if (!rep) throw new Error(`${svc.name} isn't running — start it to take a database backup`);
       produce = (out) => dumpDatabase(svc, rep.containerId, method, out);
     }
@@ -501,6 +506,8 @@ async function runBackup(svc: Service, trigger: Trigger, actor: Actor, destinati
     else if (trigger !== 'safety') notify(backupNotice(svc, project?.name, rec.error).failure);
     if (trigger === 'pre-restore') throw new Error(`safety backup before restore failed: ${rec.error}`);
     return rec;
+  } finally {
+    awake?.();
   }
 }
 

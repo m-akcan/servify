@@ -33,7 +33,7 @@ What to check when something doesn't work, starting with where Servify tells you
 2. **The automatic name** (`<service>.<project>.localhost:8080`) works in browsers and curl on the Servify machine. Other machines need a custom domain or the published port.
 3. **A custom domain** needs a DNS record pointing at this machine. With [automatic DNS](networking.md#automatic-dns-cloudflare), the domain's DNS tag says what Servify did (created, conflict, not managed). Without it, check the record yourself (`dig +short your.domain`).
 4. **HTTPS:** Let's Encrypt has to reach the domain on port 80 from the internet. Until the certificate is issued it stays *pending*, and Servify retries with a backoff. Behind a router, forward ports 80 and 443 to this machine.
-5. **Access control, maintenance, sleep:** an IP list, basic auth or a rate limit can refuse visitors (403, 401, 429). A maintenance page answers 503 on purpose. A sleeping app wakes on the first request, which takes about a second.
+5. **Access control, maintenance, sleep:** an IP list, basic auth or a rate limit can refuse visitors (403, 401, 429). A maintenance page answers 503 on purpose. A sleeping service wakes on the first request or connection, which takes about a second. If a database never sleeps, something keeps a connection open (an app's connection pool counts); the activity log says what woke a service.
 
 ## A deploy fails
 

@@ -2,6 +2,28 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.22 — 2026-12-10
+
+### Sleeping services wake up for any connection
+
+- **Databases, caches, TCP services and internal APIs can sleep now.** Until now only HTTP services could sleep, and only requests through their URL woke them. A call from another service over the private network (`postgres://db:5432`, `http://api:3000`) didn't wake them, and while they slept it failed.
+- **How it works:** while sleeping is on, a small gate container (about 10 MB of memory) answers to the service's name on the private network.
+  - It passes connections straight on to the service and counts them.
+  - While the service sleeps, it holds new connections, wakes the service and passes them on once it's up. A sleeping PostgreSQL wakes for a connection in about a second.
+  - The activity log says what woke it ("db woke up for a connection from web").
+- **An open connection keeps a service awake,** including an app's database connection pool. So a database sleeps once the apps that use it are asleep, and wakes up with them.
+- **Going to sleep is safe for databases:** the gate first holds new connections and checks that none is open, and only then does the service stop. Databases get up to a minute to shut down cleanly. A connection that arrives meanwhile wakes it right back up.
+- **Published TCP ports** wake a sleeping service too, when "Deploy without downtime" is on.
+- **Backups, the database browser, commands (Console) and data downloads** wake a sleeping service first. Before, they failed with "isn't running".
+- **Turn it on** under **Settings → Sleep when idle**, now shown for every service with a port.
+  - For anything but an HTTP service, turning it on reconnects the service to its network once, which resets open connections.
+  - HTTP services that already sleep switch over the next time they fall asleep, with no reset.
+- **Not for:** services without a port (nothing could wake them), clusters, cron jobs, and services with UDP ports.
+- The service sees connections coming from the gate's address on the project network. The first gate downloads the `node:22-alpine` image if the server doesn't have it yet.
+- See [App sleeping](docs/features.md).
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.21 — 2026-12-08
 
 ### Android app 0.3.5

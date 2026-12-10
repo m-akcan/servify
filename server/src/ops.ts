@@ -7,7 +7,7 @@ import { dnsOf } from './dns.ts';
 import { assertNotFileOwned, publicEnvFile } from './envfile.ts';
 import { z } from 'zod';
 import { isStatusPageDomain } from './uptimeshared.ts';
-import { cannotSleep, wake, touch } from './sleep.ts';
+import { cannotSleep, wake, touch, ensureAwake, keepAwake } from './sleep.ts';
 import { removeUploads, uploadPath } from './uploads.ts';
 import { iconForImage, betterIcon } from './icons.ts';
 export { iconForImage, iconForStack } from './icons.ts';
@@ -623,7 +623,7 @@ export const updateServiceInput = z.object({
   buildCommand: z.string().nullable().optional(),
   buildArgs: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'build arg names are letters, digits and _'), z.string()).nullable().optional().describe('Docker build arguments; values may use ${VAR} from the service variables'),
   buildTarget: z.string().max(64).nullable().optional().describe('Multi-stage build target'),
-  sleepAfterMinutes: z.number().int().min(1).max(1440).nullable().optional().describe('HTTP services: stop after this many idle minutes; the next request starts it again (takes a few seconds)'),
+  sleepAfterMinutes: z.number().int().min(1).max(1440).nullable().optional().describe('Stop after this many minutes without traffic (requests, private-network connections, handed-off TCP ports); the next request or connection starts it again (takes a few seconds). Not for services without a port, clusters or cron jobs.'),
   accessLog: z.boolean().optional().describe('HTTP services: record the router access log (requests, referrers, user agents; no IPs). On by default; takes effect immediately'),
   serveHiddenFiles: z.boolean().optional().describe('HTTP services: pass hidden and backup files (/.env, /.git/..., *.sql, *.bak) on to the service. Off by default: the router answers them with a 404 so vulnerability scanners never reach the app. /.well-known/ is always passed on'),
   trafficAlerts: z
@@ -1542,8 +1542,18 @@ export function execArgv(command: unknown): string[] {
 const shellQuote = (argv: string[]) => argv.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
 
 export async function execInService(actor: Actor, serviceId: string, command: string | string[], replica?: number) {
-  const svc = getServiceOrThrow(serviceId);
   const argv = execArgv(command);
+  // A sleeping service wakes up for the command, and stays awake while it runs.
+  const awake = keepAwake(serviceId);
+  try {
+    if (getServiceOrThrow(serviceId).sleeping) assert(await ensureAwake(serviceId, 'a command'), 409, 'the service was asleep and couldn’t be woken up');
+    return await execIn(actor, getServiceOrThrow(serviceId), command, argv, replica);
+  } finally {
+    awake();
+  }
+}
+
+async function execIn(actor: Actor, svc: Service, command: string | string[], argv: string[], replica?: number) {
   const reps = replicasOf(svc.id).filter((r) => r.dockerState === 'running' && r.deploymentId === svc.activeDeploymentId);
   const target = replica !== undefined ? reps.find((r) => r.index === replica) : reps[0];
   assert(target, 400, `${svc.name} has no running replica${replica !== undefined ? ` #${replica}` : ''}`);

@@ -15,6 +15,7 @@ import { services as servicesTable, projects as projectsTable, deployments as de
 import { networkName, LABEL, INSTANCE_ID, busy } from './engine.ts';
 import { dockerFor, isOnline, nodeOf, onlineNodes } from './nodes.ts';
 import type { PublishedPort, Service } from './types.ts';
+import { cannotSleep } from './sleep.ts';
 
 const IMAGE = 'node:22-alpine';
 export const KEEPER = 'servify.portkeeper';
@@ -128,7 +129,8 @@ export async function reconcileKeepers() {
     const wanted = new Map<string, Service>();
     for (const svc of servicesTable.all()) {
       const dep = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId) : null;
-      if (!dep || svc.stopped || svc.sleeping) continue;
+      // Asleep: keep the ports open only when a wake gate answers for the service (wakegate.ts), so a connection wakes it.
+      if (!dep || svc.stopped || (svc.sleeping && !(svc.sleepAfterMinutes && !cannotSleep(svc)))) continue;
       const ports = handoffPorts(dep.config as PortsConfig);
       if (!ports.length) continue;
       wanted.set(svc.id, svc);

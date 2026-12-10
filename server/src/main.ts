@@ -1,6 +1,7 @@
 import { serve } from '@hono/node-server';
 import { startMesh } from './mesh.ts';
 import { startSleeper } from './sleep.ts';
+import { startWakeGates } from './wakegate.ts';
 import { startAutoRestart } from './autorestart.ts';
 import { startImageChecks } from './imageupdates.ts';
 import { startMobileMirror } from './mobileapp.ts';
@@ -230,6 +231,7 @@ async function main() {
   startImageChecks();
   if (!skipInDrill('phone app mirror (release feed)')) startMobileMirror();
   startSleeper();
+  startWakeGates();
   startAutoRestart();
   startMesh();
   startBackgroundJobs();

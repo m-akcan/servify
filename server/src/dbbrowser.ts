@@ -7,6 +7,7 @@
 import { deployments as deploymentsTable } from './db.ts';
 import { dockerForContainer } from './nodes.ts';
 import { replicasOf } from './engine.ts';
+import { ensureAwake, keepAwake } from './sleep.ts';
 import { getServiceOrThrow } from './ops.ts';
 import { HttpError } from './util.ts';
 import type { DatabaseKind, Service } from './types.ts';
@@ -32,6 +33,7 @@ function target(svc: Service): { kind: Kind; containerId: string } {
   const kind = dep?.database ?? (svc.templateId === 'postgres' ? 'postgres' : svc.templateId === 'mysql' ? 'mysql' : null);
   if (kind !== 'postgres' && kind !== 'mysql') throw new HttpError(400, kind === 'mongo' ? 'MongoDB isn’t supported by the browser yet' : `${svc.name} isn’t a PostgreSQL or MySQL database`);
   const reps = replicasOf(svc.id).filter((r) => r.dockerState === 'running' && r.deploymentId === svc.activeDeploymentId).sort((a, b) => a.index - b.index);
+  if (!reps.length && svc.sleeping) return { kind, containerId: '' }; // run() wakes it first
   if (!reps.length) throw new HttpError(409, `${svc.name} isn’t running`);
   return { kind, containerId: reps[0].containerId };
 }
@@ -84,6 +86,17 @@ function parseBatch(text: string, complete: boolean): (string | null)[][] {
 }
 
 async function run(svc: Service, sql: string, opts: { db?: string | null; write?: boolean; timeoutMs?: number } = {}): Promise<Result> {
+  // A sleeping database wakes up for the browser, and stays awake while a query runs.
+  const awake = keepAwake(svc.id);
+  try {
+    if (!(await ensureAwake(svc.id, 'the database browser'))) throw new HttpError(409, `${svc.name} couldn’t be woken up`);
+    return await runNow(getServiceOrThrow(svc.id), sql, opts);
+  } finally {
+    awake();
+  }
+}
+
+async function runNow(svc: Service, sql: string, opts: { db?: string | null; write?: boolean; timeoutMs?: number }): Promise<Result> {
   const t = target(svc);
   const started = Date.now();
   const env: Record<string, string> = { SVF_SQL: t.kind === 'mysql' && !opts.write ? `SET SESSION TRANSACTION READ ONLY; ${sql}` : sql };
