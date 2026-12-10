@@ -1229,6 +1229,7 @@ api.get('/events', (c) => {
         if (ev.type === 'service.updated' && ev.service.projectId !== projectId) return;
         if (ev.type === 'deployment.updated' && ev.deployment.projectId !== projectId) return;
         if (ev.type === 'replicas' && ev.projectId !== projectId) return;
+        if (ev.type === 'service.sleep' && ev.projectId !== projectId) return;
         if (ev.type === 'deployment.log') return; // per-deployment stream handles these
       }
       let payload: unknown = ev;

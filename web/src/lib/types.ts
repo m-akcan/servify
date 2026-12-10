@@ -21,9 +21,10 @@ export type {
   ServerInfo,
   HostStats,
   Overview,
+  SleepState,
 } from '../../../server/src/types.ts';
 
-import type { Service, Project, Deployment, Replica, VolumeRecord, PublicServer } from '../../../server/src/types.ts';
+import type { Service, Project, Deployment, Replica, VolumeRecord, PublicServer, SleepState } from '../../../server/src/types.ts';
 
 export type ImageUpdate = { ref: string; base?: boolean; tagArg?: string | null; checkedAt: number; status: 'current' | 'changed' | 'unknown'; reason?: string; newerTag?: string | null; newerMajor?: string | null };
 
@@ -39,6 +40,8 @@ export type PublicAccess = {
 };
 
 export type ServiceView = Omit<Service, 'access'> & {
+  /** App sleeping: asleep, counting down, or what keeps it awake (null when sleeping is off). */
+  sleepState?: SleepState | null;
   access?: PublicAccess | null;
   /** Hidden and backup files are passed on to the app instead of a router 404. */
   serveHiddenFiles?: boolean;

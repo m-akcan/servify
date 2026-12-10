@@ -87,7 +87,7 @@ function parseBatch(text: string, complete: boolean): (string | null)[][] {
 
 async function run(svc: Service, sql: string, opts: { db?: string | null; write?: boolean; timeoutMs?: number } = {}): Promise<Result> {
   // A sleeping database wakes up for the browser, and stays awake while a query runs.
-  const awake = keepAwake(svc.id);
+  const awake = keepAwake(svc.id, 'the database browser');
   try {
     if (!(await ensureAwake(svc.id, 'the database browser'))) throw new HttpError(409, `${svc.name} couldn’t be woken up`);
     return await runNow(getServiceOrThrow(svc.id), sql, opts);

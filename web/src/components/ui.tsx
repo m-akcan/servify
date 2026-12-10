@@ -48,7 +48,7 @@ export function Button({ variant = 'secondary', size = 'md', icon, iconRight, lo
 export function Badge({ tone = 'idle', live, children }: { tone?: Tone; live?: boolean; children: ReactNode }) {
   return (
     <span className={`badge ${live ? 'live' : ''}`} data-tone={tone}>
-      <span className="dot" />
+      {tone === 'sleep' ? <Icon name="moon" size={10} stroke={2.2} className="moon" /> : <span className="dot" />}
       {children}
     </span>
   );
@@ -445,7 +445,7 @@ export function toastError(e: unknown, title = 'Something went wrong') {
   toast({ title, body: (e as Error)?.message ?? String(e), tone: 'err', duration: 6000 });
 }
 
-const toneIcon: Record<Tone, IconName> = { ok: 'check', warn: 'alert', err: 'alert', build: 'box', idle: 'info', signal: 'sparkle' };
+const toneIcon: Record<Tone, IconName> = { ok: 'check', warn: 'alert', err: 'alert', build: 'box', idle: 'info', signal: 'sparkle', sleep: 'moon' };
 
 export function ToastHost() {
   const toasts = useSyncExternalStore(toastStore.subscribe, () => toastStore.get().toasts);

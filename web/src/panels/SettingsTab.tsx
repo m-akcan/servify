@@ -8,7 +8,8 @@ import { openMoveDialog } from '../lib/moveproject.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { remove, stop, start } from '../lib/actions.ts';
 import { useStore } from '../lib/store.ts';
-import { describeCron, timeAgo } from '../lib/format.ts';
+import { describeCron, timeAgo, spanWords } from '../lib/format.ts';
+import { useNow } from '../lib/useNow.ts';
 import { MoveStatus, MoveWithDataDialog } from './MoveCard.tsx';
 import { ServiceFiles } from './FilesCard.tsx';
 
@@ -1464,15 +1465,14 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
               <div className="title">{s.sleepAfterMinutes ? `Sleeps after ${s.sleepAfterMinutes >= 60 ? `${s.sleepAfterMinutes / 60} h` : `${s.sleepAfterMinutes} min`} without traffic` : 'Always on'}</div>
               <div className="desc">
                 {sleepBlocked(s) ??
-                  (s.sleeping
-                    ? 'Asleep now — the next request or connection wakes it.'
-                    : s.protocol === 'http'
-                      ? 'Saves memory and CPU for apps that are rarely used.'
-                      : 'Saves memory and CPU. Stays awake while any connection is open (an app’s connection pool too), so it sleeps once the apps using it do. Turning it on resets open connections once.')}
+                  (s.protocol === 'http'
+                    ? 'Saves memory and CPU for apps that are rarely used.'
+                    : 'Saves memory and CPU. Stays awake while any connection is open (an app’s connection pool too), so it sleeps once the apps using it do. Turning it on resets open connections once.')}
               </div>
+              {s.sleepState && <SleepStatus st={s.sleepState} />}
             </div>
             <select className="select" style={{ width: 'auto' }} disabled={!!sleepBlocked(s) && !s.sleepAfterMinutes} value={String(s.sleepAfterMinutes ?? 0)} onChange={(e) => void patch(id, { sleepAfterMinutes: Number(e.target.value) || null })} aria-label="Sleep after">
-              {[0, 5, 10, 15, 30, 60, 120, 360, 1440].map((m) => (
+              {[...new Set([0, 5, 10, 15, 30, 60, 120, 360, 1440, s.sleepAfterMinutes ?? 0])].sort((a, b) => a - b).map((m) => (
                 <option key={m} value={m}>
                   {m === 0 ? 'Never' : m >= 60 ? `${m / 60} h` : `${m} min`}
                 </option>
@@ -1596,4 +1596,42 @@ function sleepBlocked(s: { ports?: { protocol: string }[] | null; portHandoff?: 
   if (s.ports?.some((p) => p.protocol === 'udp')) return 'Can’t sleep: it publishes UDP ports on the server, and UDP traffic can’t wake it.';
   if (s.ports?.length && !s.portHandoff) return 'Can’t sleep yet: its published ports bypass Servify. Turn on “Deploy without downtime” under Published ports so they can wake it.';
   return null;
+}
+
+const hm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** Live: asleep for how long, when it will sleep, or what keeps it awake; plus its last wake-up and missed sleep. */
+function SleepStatus({ st }: { st: NonNullable<ServiceView['sleepState']> }) {
+  const now = useNow(15_000);
+  const line =
+    st.state === 'asleep'
+      ? st.asleepSince
+        ? `Asleep for ${spanWords(now - st.asleepSince)} (since ${hm(st.asleepSince)}). The next request or connection wakes it.`
+        : 'Asleep. The next request or connection wakes it.'
+      : st.state === 'waking'
+        ? 'Waking up: the first connection waits until it is ready.'
+        : st.state === 'falling-asleep'
+          ? 'Going to sleep: new connections wait and wake it right back up.'
+          : st.sleepsAt
+            ? `Awake, no traffic for ${spanWords(now - (st.idleSince ?? now))}: sleeps ${st.sleepsAt - now > 60_000 ? `in ${spanWords(st.sleepsAt - now)}` : 'within a minute'}.`
+            : `Awake, and stays up for now: ${st.heldBy ?? 'in use'}.`;
+  const recentMiss = st.lastMiss && now - st.lastMiss.at < 6 * 3600_000 ? st.lastMiss : null;
+  return (
+    <div className="sleep-status" data-tone={st.state === 'asleep' ? 'sleep' : st.state === 'awake' && !st.sleepsAt ? 'idle' : 'sleep'}>
+      <div className="row" style={{ gap: 6 }}>
+        <Icon name="moon" size={12} />
+        <span>{line}</span>
+      </div>
+      {st.lastWake && (
+        <div className="faint">
+          Last woke up at {hm(st.lastWake.at)} ({timeAgo(st.lastWake.at, now)}) for {st.lastWake.why}.
+        </div>
+      )}
+      {recentMiss && (
+        <div className="sleep-miss">
+          At {hm(recentMiss.at)} it was due to sleep but stayed up: {recentMiss.why}. It tries again after another quiet period.
+        </div>
+      )}
+    </div>
+  );
 }

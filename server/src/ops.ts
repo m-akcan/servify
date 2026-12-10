@@ -7,7 +7,7 @@ import { dnsOf } from './dns.ts';
 import { assertNotFileOwned, publicEnvFile } from './envfile.ts';
 import { z } from 'zod';
 import { isStatusPageDomain } from './uptimeshared.ts';
-import { cannotSleep, wake, touch, ensureAwake, keepAwake } from './sleep.ts';
+import { cannotSleep, wake, touch, ensureAwake, keepAwake, sleepState } from './sleep.ts';
 import { removeUploads, uploadPath } from './uploads.ts';
 import { iconForImage, betterIcon } from './icons.ts';
 export { iconForImage, iconForStack } from './icons.ts';
@@ -60,6 +60,7 @@ export function serializeService(s: Service, view: View = { revealSecrets: true 
   out.url = project && s.protocol === 'http' && s.publicHttp ? publicUrl(s, project) : null;
   out.tcpAddress = s.publicTcpPort ? `${config.proxyHost === '0.0.0.0' ? 'localhost' : config.proxyHost}:${s.publicTcpPort}` : null;
   out.pendingChanges = pendingChanges(s);
+  out.sleepState = sleepState(s); // asleep, counting down, or what keeps it awake
   out.accessLog = s.accessLog !== false;
   out.serveHiddenFiles = s.serveHiddenFiles === true;
   // Access rules without the password hash (kept apart from the record anyway), and what may defeat them.
@@ -1545,7 +1546,7 @@ const shellQuote = (argv: string[]) => argv.map((a) => (/^[\w@%+=:,./-]+$/.test(
 export async function execInService(actor: Actor, serviceId: string, command: string | string[], replica?: number) {
   const argv = execArgv(command);
   // A sleeping service wakes up for the command, and stays awake while it runs.
-  const awake = keepAwake(serviceId);
+  const awake = keepAwake(serviceId, 'a command');
   try {
     if (getServiceOrThrow(serviceId).sleeping) assert(await ensureAwake(serviceId, 'a command'), 409, 'the service was asleep and couldn’t be woken up');
     return await execIn(actor, getServiceOrThrow(serviceId), command, argv, replica);

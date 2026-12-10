@@ -16,7 +16,7 @@ import { deployments as deploymentsTable, services as servicesTable } from './db
 import { dockerForContainer } from './nodes.ts';
 import { busy, replicasOf, requestReconcile } from './engine.ts';
 import { bus, recordActivity, SYSTEM } from './events.ts';
-import type { Service } from './types.ts';
+import type { Service, SleepState } from './types.ts';
 import { getTemplate } from './templates.ts';
 
 const UNIT = Number(process.env.SERVIFY_SLEEP_UNIT_MS) || 60_000; // one "minute" (shorter in tests)
@@ -31,6 +31,11 @@ const wokeAt = new Map<string, number>();
 const goingToSleep = new Map<string, Promise<void>>();
 /** Kept awake by Servify itself (a backup, the database browser …): count per service. */
 const keptAwake = new Map<string, number>();
+/** …and for what, most recent first (shown in the dashboard). */
+const keptFor = new Map<string, string>();
+/** The last wake-up and the last time a service was due to sleep but didn't (shown in the dashboard). */
+const lastWake = new Map<string, { at: number; why: string }>();
+const lastMiss = new Map<string, { at: number; why: string }>();
 
 /** What the wake gate of a service can tell (wakegate.ts registers these). */
 export type GateHooks = {
@@ -62,15 +67,19 @@ export function touch(serviceId: string, at = Date.now()) {
 }
 
 /** Keep a service awake while Servify itself works with it; call the returned function when done. */
-export function keepAwake(serviceId: string): () => void {
+export function keepAwake(serviceId: string, why = 'Servify’s own work'): () => void {
   keptAwake.set(serviceId, (keptAwake.get(serviceId) ?? 0) + 1);
+  keptFor.set(serviceId, why);
   let done = false;
   return () => {
     if (done) return;
     done = true;
     const n = (keptAwake.get(serviceId) ?? 1) - 1;
     if (n > 0) keptAwake.set(serviceId, n);
-    else keptAwake.delete(serviceId);
+    else {
+      keptAwake.delete(serviceId);
+      keptFor.delete(serviceId);
+    }
     touch(serviceId);
   };
 }
@@ -117,15 +126,21 @@ async function sleepService(svc: Service, idleMs: number) {
     if (!held || held.open || held.parked) {
       gate.release(svc.id);
       touch(svc.id);
+      const n = held ? held.open + held.parked : 0;
+      lastMiss.set(svc.id, { at: Date.now(), why: !held ? 'its wake gate didn’t answer in time' : `${n} connection${n === 1 ? ' was' : 's were'} open at that moment` });
       return;
     }
-  } else if (fresh.protocol !== 'http') return; // without its gate nothing could wake it
+  } else if (fresh.protocol !== 'http') {
+    lastMiss.set(svc.id, { at: Date.now(), why: 'its wake gate wasn’t reporting' });
+    return; // without its gate nothing could wake it
+  }
   const now = servicesTable.get(svc.id);
   if (!now || now.sleeping || now.stopped || now.status !== 'running' || busy.has(svc.id) || keptAwake.has(svc.id)) {
     gate?.release(svc.id);
     return;
   }
   now.sleeping = true;
+  now.sleepingSince = Date.now();
   now.status = 'sleeping';
   now.updatedAt = Date.now();
   servicesTable.put(now);
@@ -133,6 +148,7 @@ async function sleepService(svc: Service, idleMs: number) {
   recordActivity(SYSTEM, 'service.sleeping', `${now.name} went to sleep after ${Math.round(idleMs / UNIT)} min without traffic`, now.projectId, now.id);
   const grace = isDataService(now) ? 60 : 30; // docker stop returns as soon as it has exited
   await Promise.all(replicasOf(now.id).map((r) => dockerForContainer(r.containerId).stopContainer(r.containerId, grace).catch(() => {})));
+  lastMiss.delete(now.id);
   gate?.slept(now.id);
 }
 
@@ -146,6 +162,7 @@ export function wake(serviceId: string, why = 'a request'): Promise<boolean> {
     if (!svc || svc.stopped) return false;
     if (svc.sleeping) {
       svc.sleeping = false;
+      svc.sleepingSince = null;
       svc.status = 'deploying';
       svc.updatedAt = Date.now();
       servicesTable.put(svc);
@@ -153,6 +170,7 @@ export function wake(serviceId: string, why = 'a request'): Promise<boolean> {
       recordActivity(SYSTEM, 'service.waking', `${svc.name} woke up for ${why}`, svc.projectId, svc.id);
       lastHit.set(serviceId, Date.now());
       wokeAt.set(serviceId, Date.now());
+      lastWake.set(serviceId, { at: Date.now(), why });
       for (const r of replicasOf(serviceId).filter((x) => x.deploymentId === svc.activeDeploymentId)) {
         await dockerForContainer(r.containerId).startContainer(r.containerId).catch(() => {});
       }
@@ -205,6 +223,51 @@ function check() {
   }
 }
 
+/** What the dashboard shows: asleep, counting down, or what keeps it awake. Null when sleeping is off. */
+export function sleepState(svc: Service): SleepState | null {
+  if (!svc.sleepAfterMinutes) return null;
+  const base: SleepState = { state: 'awake', idleSince: null, sleepsAt: null, heldBy: null, asleepSince: null, lastWake: lastWake.get(svc.id) ?? null, lastMiss: lastMiss.get(svc.id) ?? null };
+  if (svc.sleeping) return { ...base, state: goingToSleep.has(svc.id) ? 'falling-asleep' : 'asleep', asleepSince: svc.sleepingSince ?? null };
+  if (waking.has(svc.id)) return { ...base, state: 'waking' };
+  if (goingToSleep.has(svc.id)) return { ...base, state: 'falling-asleep' };
+  const why = cannotSleep(svc);
+  if (why) return { ...base, heldBy: `it can’t sleep: ${why}` };
+  if (svc.stopped) return { ...base, heldBy: 'it is stopped' };
+  if (busy.has(svc.id) || svc.status === 'building' || svc.status === 'deploying') return { ...base, heldBy: 'a deploy is running' };
+  if (svc.status !== 'running') return { ...base, heldBy: 'it isn’t running healthy' };
+  if (keptAwake.has(svc.id)) return { ...base, heldBy: keptFor.get(svc.id) ?? 'Servify’s own work' };
+  const report = gate?.report(svc.id) ?? null;
+  const routed = replicasOf(svc.id).reduce((n, r) => n + (r.activeConns || 0), 0);
+  const open = routed + (report ? report.open + report.parked : 0);
+  if (open > 0) return { ...base, heldBy: `${open} open connection${open === 1 ? '' : 's'}` };
+  if (svc.protocol !== 'http' && !report) return { ...base, heldBy: 'waiting for its wake gate' };
+  if (svc.protocol !== 'http' && !gate?.covers(svc.id)) return { ...base, heldBy: 'switching over to its wake gate' };
+  const dep = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId) : null;
+  const since = Math.max(lastHit.get(svc.id) ?? 0, dep?.finishedAt ?? 0, startedAt);
+  return { ...base, idleSince: since, sleepsAt: since + svc.sleepAfterMinutes * UNIT };
+}
+
+/** Tell dashboards when a service's sleep state changes (a countdown restart at most every 30 s). */
+const published = new Map<string, { sig: string; sleepsAt: number | null; at: number }>();
+function publishStates() {
+  const now = Date.now();
+  const seen = new Set<string>();
+  for (const svc of servicesTable.all()) {
+    const st = sleepState(svc);
+    if (!st && !published.has(svc.id)) continue;
+    seen.add(svc.id);
+    const sig = st ? [st.state, st.heldBy, st.asleepSince, st.lastWake?.at, st.lastMiss?.at].join('|') : 'off';
+    const prev = published.get(svc.id);
+    const moved = !!prev && prev.sleepsAt !== (st?.sleepsAt ?? null) && Math.abs((prev.sleepsAt ?? 0) - (st?.sleepsAt ?? 0)) > 1000;
+    if (prev && prev.sig === sig && (!moved || now - prev.at < 30_000)) continue;
+    published.set(svc.id, { sig, sleepsAt: st?.sleepsAt ?? null, at: now });
+    if (!st) published.delete(svc.id);
+    bus.publish({ type: 'service.sleep', serviceId: svc.id, projectId: svc.projectId, sleep: st });
+  }
+  for (const id of published.keys()) if (!seen.has(id)) published.delete(id);
+}
+
 export function startSleeper() {
   setInterval(check, CHECK).unref();
+  setInterval(publishStates, 2000).unref();
 }

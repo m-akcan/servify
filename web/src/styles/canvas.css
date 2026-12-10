@@ -270,6 +270,25 @@
   text-transform: uppercase;
   color: var(--warn);
 }
+.node-sleep {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-10);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sleep);
+}
+.node-sleep.held {
+  color: var(--text-3);
+}
+.node[data-status='sleeping'] .node-card {
+  background: var(--bg-1);
+}
+.node[data-status='sleeping'] .node-head {
+  opacity: 0.72;
+}
 .node-rps {
   font-family: var(--font-mono);
   font-size: var(--fs-11);
@@ -351,6 +370,10 @@
 .pip[data-state='exited'] {
   background: var(--err);
   opacity: 1;
+}
+.pip[data-state='asleep'] {
+  background: var(--sleep);
+  opacity: 0.45;
 }
 .pip[data-state='draining'] {
   background: var(--idle);
@@ -684,6 +707,7 @@
 .canvas[data-lod='far'] .node-more,
 .canvas[data-lod='far'] .ticker-line,
 .canvas[data-lod='far'] .node-pending,
+.canvas[data-lod='far'] .node-sleep,
 .canvas[data-lod='far'] .node-rps,
 .canvas[data-lod='far'] .node-error span {
   display: none;

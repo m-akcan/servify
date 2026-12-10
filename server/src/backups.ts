@@ -464,7 +464,7 @@ async function runBackup(svc: Service, trigger: Trigger, actor: Actor, destinati
       produce = (out) => archiveVolumes(svc, mounts, out);
     } else {
       // A sleeping database wakes up for its dump, and stays awake until the dump is written.
-      awake = keepAwake(svc.id);
+      awake = keepAwake(svc.id, 'a backup');
       if (!(await ensureAwake(svc.id, 'a database backup'))) throw new Error(`${svc.name} was asleep and couldn't be woken up for the backup`);
       const rep = runningReplica(servicesTable.get(svc.id) ?? svc);
       if (!rep) throw new Error(`${svc.name} isn't running — start it to take a database backup`);

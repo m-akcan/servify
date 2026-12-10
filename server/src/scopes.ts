@@ -171,6 +171,7 @@ export function eventFor(p: Principal, ev: ServerEvent): ServerEvent | null {
     case 'project.deleted':
     case 'service.deleted':
     case 'replicas':
+    case 'service.sleep':
     case 'volume.deleted':
       return inReach(p, ev.projectId) ? ev : null;
     case 'service.updated':

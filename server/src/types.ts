@@ -214,10 +214,12 @@ export interface Service {
   buildTarget?: string | null;
   /** Git deploys only when a push changes files matching these globs; a leading ! excludes (see watchpaths.ts). */
   watchPaths?: string[] | null;
-  /** Stop after this many minutes without a request through the router; the next request starts it again. */
+  /** Stop after this many minutes without traffic (requests, private connections); the next one starts it again. */
   sleepAfterMinutes?: number | null;
   /** Asleep right now (set by the sleeper, cleared by a request, a deploy, a start or a stop). */
   sleeping?: boolean;
+  /** When it last fell asleep (kept while it sleeps). */
+  sleepingSince?: number | null;
   /** Image services: redeploy automatically when a new image is published under the same tag. */
   imageAutoUpdate?: boolean;
   /** Image services: pull the tag again on every deploy (deploy hooks, manual deploys), not only for `:latest`. */
@@ -654,6 +656,22 @@ export interface JobRun {
   createdAt: number;
 }
 
+/** App sleeping as the dashboard shows it (sleep.ts). */
+export interface SleepState {
+  state: 'awake' | 'falling-asleep' | 'asleep' | 'waking';
+  /** Awake and counting down: idle since (the last traffic, or the deploy or start), and when it will sleep. */
+  idleSince: number | null;
+  sleepsAt: number | null;
+  /** Awake but not counting down: why ("2 open connections", "a backup"…). */
+  heldBy: string | null;
+  /** Asleep: since when (null when not known). */
+  asleepSince: number | null;
+  /** Its last wake-up since Servify started, and what woke it. */
+  lastWake: { at: number; why: string } | null;
+  /** The last time it was due to sleep and didn't, and why (cleared when it sleeps). */
+  lastMiss: { at: number; why: string } | null;
+}
+
 /** Server → client realtime events. */
 export type ServerEvent =
   | { type: 'project.updated'; project: Project }
@@ -663,6 +681,8 @@ export type ServerEvent =
   | { type: 'deployment.updated'; deployment: Deployment }
   | { type: 'deployment.log'; deploymentId: string; serviceId: string; line: string; ts: number }
   | { type: 'replicas'; serviceId: string; projectId: string; replicas: Replica[] }
+  /** App sleeping: whether it sleeps, when it will, or what keeps it awake (sleep.ts). */
+  | { type: 'service.sleep'; serviceId: string; projectId: string; sleep: SleepState | null }
   | { type: 'traffic'; tick: number; services: Record<string, { rps: number; errors: number; p95: number; replicas: Record<string, number> }> }
   | { type: 'activity'; entry: ActivityEntry }
   | { type: 'job.run'; run: JobRun }

@@ -355,3 +355,22 @@
 :root[data-theme='light'] .glyph-brand .brand-mark {
   filter: none;
 }
+
+/* Settings → Sleep when idle: live state */
+.sleep-status {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  background: var(--c-soft);
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+.sleep-status svg {
+  color: var(--c);
+  flex-shrink: 0;
+}
+.sleep-status .sleep-miss {
+  color: var(--warn);
+}

@@ -359,7 +359,11 @@ async function whoIs(svc: Service, peer: string): Promise<string | null> {
       if (String(c.IPv4Address ?? '').split('/')[0] !== ip) continue;
       const r = allRuntime().find((x) => x.containerId === cid);
       const from = r ? servicesTable.get(r.serviceId) : null;
-      return from?.name ?? String(c.Name ?? '').replace(/^svf-(mesh|ports|gate)-/, '') ?? null;
+      if (from) return from.name;
+      const name = String(c.Name ?? '');
+      if (name.startsWith('svf-ports-')) return 'its published port'; // the port keeper (porthandoff.ts)
+      if (name.startsWith('svf-mesh-')) return 'another server'; // a mesh relay (mesh.ts)
+      return name.replace(/^svf-gate-/, '') || null;
     }
   } catch {}
   return null;

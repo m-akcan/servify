@@ -23,6 +23,27 @@ export function duration(ms: number | null | undefined): string {
   return `${m}m ${Math.round(s % 60)}s`;
 }
 
+/** A span of minutes or more, short: "under 1m", "18m", "2h 5m", "3d". */
+export function span(ms: number): string {
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  if (m < 1) return 'under 1m';
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}
+
+/** The same, for sentences: "less than a minute", "18 min", "2 h 5 min", "3 days". */
+export function spanWords(ms: number): string {
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  if (m < 1) return 'less than a minute';
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+  const d = Math.floor(h / 24);
+  return `${d} day${d === 1 ? '' : 's'}`;
+}
+
 export function clock(ts: number): string {
   const d = new Date(ts);
   return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -42,7 +63,7 @@ export function mem(mb: number | null | undefined): string {
   return `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
 }
 
-export type Tone = 'ok' | 'warn' | 'err' | 'build' | 'idle' | 'signal';
+export type Tone = 'ok' | 'warn' | 'err' | 'build' | 'idle' | 'signal' | 'sleep';
 
 export const serviceTone: Record<ServiceStatus, Tone> = {
   idle: 'idle',
@@ -52,7 +73,7 @@ export const serviceTone: Record<ServiceStatus, Tone> = {
   degraded: 'warn',
   crashed: 'err',
   stopped: 'idle',
-  sleeping: 'idle',
+  sleeping: 'sleep',
   failed: 'err',
 };
 

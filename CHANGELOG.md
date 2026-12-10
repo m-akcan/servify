@@ -2,6 +2,23 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.24 — 2026-12-10
+
+### See which services are asleep, and why the others aren't
+
+- **Asleep at a glance:** a sleeping service has a purple **Asleep** badge with a moon and how long it has slept ("Asleep · 40m"), on the map and in its panel. Its card is dimmed, and its replica shows as asleep, not as a red 0/1.
+- **Countdown on awake services:** with sleeping on, the card shows a small moon with the time left ("in 18m"), or "awake" when something keeps it up. Hover for details.
+- **Settings → Sleep when idle explains it in words:**
+  - asleep since when;
+  - when it will sleep;
+  - what keeps it awake right now (open connections, a backup, the database browser, a command, a deploy);
+  - what last woke it;
+  - and, when it was due to sleep but stayed up, why.
+- Updates live, without reloading.
+- Wake-ups through a published port now say "a connection from its published port" instead of the port keeper's container name.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.23 — 2026-12-10
 
 ### Sleeping services wake up for any connection

@@ -347,6 +347,12 @@ function applyEvent(ev: ServerEvent) {
       store.set({ current: { ...cur, deployments: { ...cur.deployments, [ev.deployment.id]: ev.deployment } } });
       return;
     }
+    case 'service.sleep': {
+      const svc = cur?.project.id === ev.projectId ? cur.services[ev.serviceId] : undefined;
+      if (!cur || !svc) return;
+      store.set({ current: { ...cur, services: { ...cur.services, [ev.serviceId]: { ...svc, sleepState: ev.sleep } } } });
+      return;
+    }
     case 'replicas': {
       if (!cur || cur.project.id !== ev.projectId) return;
       store.set({ current: { ...cur, replicas: { ...cur.replicas, [ev.serviceId]: ev.replicas } } });

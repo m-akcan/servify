@@ -5,7 +5,8 @@ import { registry, snap, NODE_W, nodeControls, type Camera } from './geometry.ts
 import { ServiceGlyph, Icon } from '../components/Icon.tsx';
 import { serviceTone, serviceLabel, num, isBusy } from '../lib/format.ts';
 import { useTraffic, traffic, useDeployTail } from '../lib/store.ts';
-import { duration, describeCron } from '../lib/format.ts';
+import { duration, describeCron, span } from '../lib/format.ts';
+import { useNow } from '../lib/useNow.ts';
 import { VolumeTabs } from './VolumeNodes.tsx';
 import type { VolumeGroup } from '../lib/volumes.tsx';
 
@@ -69,7 +70,8 @@ function Pips({ service, replicas }: { service: ServiceView; replicas: Replica[]
     <div className="pips">
       {shown.map((r) => {
         const load = (t?.replicas[r.containerId] ?? 0) / maxRps;
-        return <span key={r.containerId} className="pip" data-state={r.state} style={{ ['--load' as any]: load.toFixed(2) }} title={`#${r.index} · ${r.state}`} />;
+        const state = service.sleeping ? 'asleep' : r.state; // stopped on purpose, not crashed
+        return <span key={r.containerId} className="pip" data-state={state} style={{ ['--load' as any]: load.toFixed(2) }} title={`#${r.index} · ${state}`} />;
       })}
       {Array.from({ length: ghosts }, (_, i) => (
         <span key={`g${i}`} className="pip" data-state="pending" />
@@ -252,7 +254,14 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
 
   const tone = serviceTone[s.status];
   const busy = isBusy(s.status) || (latest ? isBusy(latest.status) : false);
-  const statusText = latest && latest.status === 'queued' ? 'Queued' : serviceLabel[s.status];
+  const sl = s.sleepState ?? null;
+  const now = useNow(30_000, !!sl);
+  const statusText =
+    latest && latest.status === 'queued'
+      ? 'Queued'
+      : s.status === 'sleeping' && sl?.state === 'asleep' && sl.asleepSince
+        ? `Asleep · ${span(now - sl.asleepSince)}`
+        : serviceLabel[s.status];
   const healthy = replicas.filter((r) => r.state === 'healthy' && r.deploymentId === s.activeDeploymentId).length;
   const host = s.url ? s.url.replace(/^https?:\/\//, '') : s.tcpAddress;
 
@@ -325,9 +334,10 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
         </div>
         <div className="node-status">
           <span className={`badge ${busy || s.status === 'running' ? 'live' : ''}`} data-tone={tone}>
-            <span className="dot" />
+            {tone === 'sleep' ? <Icon name="moon" size={10} stroke={2.2} className="moon" /> : <span className="dot" />}
             {statusText}
           </span>
+          {!busy && sl && s.status !== 'sleeping' && <SleepChip sl={sl} now={now} />}
           {!busy && s.imageUpdate && (s.imageUpdate.status === 'changed' || s.imageUpdate.newerTag) && (
             <span className="node-pending node-update" title={`${s.imageUpdate.base ? 'Base image: ' : ''}${s.imageUpdate.status === 'changed' ? `a newer ${s.imageUpdate.ref} image was published` : `${s.imageUpdate.ref.replace(/:[^:/]+$/, '')}:${s.imageUpdate.newerTag} is available`}`}>
               <Icon name="arrowUp" size={10} /> update
@@ -365,7 +375,7 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
         <div className="node-foot">
           <Pips service={s} replicas={replicas} />
           <span className="node-replicas tnum">
-            {s.stopped ? 'stopped' : `${healthy}/${s.replicas}`}
+            {s.stopped ? 'stopped' : s.sleeping ? 'asleep' : `${healthy}/${s.replicas}`}
             {s.replicas > 1 && s.protocol !== 'none' && <span className="node-lb" title={`Load balanced · ${s.strategy}`}>LB</span>}
           </span>
           <span className="spacer" />
@@ -383,3 +393,22 @@ export const ServiceNode = memo(function ServiceNode({ service: s, replicas, lat
     </div>
   );
 });
+
+/** Sleeping is on and the service is up: when it will sleep, or what keeps it awake. */
+function SleepChip({ sl, now }: { sl: NonNullable<ServiceView['sleepState']>; now: number }) {
+  if (sl.state === 'waking') return <span className="node-sleep" title="Starting up for a request or connection"><Icon name="moon" size={10} /> waking</span>;
+  if (sl.state === 'falling-asleep') return <span className="node-sleep" title="Going to sleep: new connections wait and wake it right back up"><Icon name="moon" size={10} /> dozing off</span>;
+  if (sl.sleepsAt) {
+    const left = sl.sleepsAt - now;
+    return (
+      <span className="node-sleep" title={`No traffic for ${span(now - (sl.idleSince ?? now))}: sleeps ${left > 60_000 ? `in ${span(left)}` : 'within a minute'} unless something connects`}>
+        <Icon name="moon" size={10} /> {left > 60_000 ? `in ${span(left)}` : 'soon'}
+      </span>
+    );
+  }
+  return (
+    <span className="node-sleep held" title={`Stays awake: ${sl.heldBy ?? 'in use'}`}>
+      <Icon name="moon" size={10} /> awake
+    </span>
+  );
+}

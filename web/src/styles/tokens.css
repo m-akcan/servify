@@ -93,6 +93,8 @@
   --build-soft: rgba(147, 168, 255, 0.14);
   --idle: #7d7c73;
   --idle-soft: rgba(125, 124, 115, 0.14);
+  --sleep: #b8a4ff;
+  --sleep-soft: rgba(184, 164, 255, 0.13);
 
   --grid-dot: rgba(236, 235, 228, 0.085);
   --grid-dot-major: rgba(236, 235, 228, 0.16);
@@ -142,6 +144,8 @@
   --build-soft: rgba(74, 99, 217, 0.1);
   --idle: #8f8e85;
   --idle-soft: rgba(143, 142, 133, 0.14);
+  --sleep: #6a4fd6;
+  --sleep-soft: rgba(106, 79, 214, 0.1);
 
   --grid-dot: rgba(26, 27, 22, 0.11);
   --grid-dot-major: rgba(26, 27, 22, 0.2);

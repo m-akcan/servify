@@ -471,6 +471,14 @@ pre,
   --c: var(--signal);
   --c-soft: var(--signal-soft);
 }
+[data-tone='sleep'] {
+  --c: var(--sleep);
+  --c-soft: var(--sleep-soft);
+}
+.badge .moon {
+  color: var(--c);
+  flex-shrink: 0;
+}
 
 .kbd {
   display: inline-grid;
