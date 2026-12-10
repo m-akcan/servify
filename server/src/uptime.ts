@@ -27,7 +27,7 @@ import { persistPaused } from './diskguard.ts';
 import { config } from './config.ts';
 import { HttpError, id, shortId } from './util.ts';
 import { routedService } from './wakegate.ts';
-import { PROBE_HEADER, PROBE_KEY, statusPages, storeStatusPages, newStatusPageId, isStatusPageDomain, DEFAULT_STATUS_PAGE, type StatusPageConfig } from './uptimeshared.ts';
+import { isOwnHost, PROBE_HEADER, PROBE_KEY, statusPages, storeStatusPages, newStatusPageId, isStatusPageDomain, DEFAULT_STATUS_PAGE, type StatusPageConfig } from './uptimeshared.ts';
 import { UP, DOWN, MAINT, uptimePct, percentile, average, parseStatusRanges, statusMatches, describeRanges, dailyBars, humanDuration, type DayBar } from './uptimemath.ts';
 import type { Service } from './types.ts';
 
@@ -245,8 +245,9 @@ function probeHttp(m: Monitor): Promise<Probe> {
         resolve({ ...p, certExpiresAt });
       };
       const headers: Record<string, string> = { 'user-agent': `Servify-Uptime/${config.version}`, accept: '*/*', 'accept-encoding': 'identity', connection: 'close' };
-      // Only to the host the automatic monitor is for (a redirect elsewhere never gets the key).
-      if (m.auto && url.host === firstHost) headers[PROBE_HEADER] = PROBE_KEY;
+      // Only to the host the automatic monitor is for, or over HTTPS to another host this router serves (www → the bare
+      // domain): a redirect elsewhere never gets the key.
+      if (m.auto && (url.host === firstHost || ((isHttps || url.hostname.endsWith('.localhost')) && isOwnHost(url.hostname)))) headers[PROBE_HEADER] = PROBE_KEY;
       const opts: https.RequestOptions = { method: 'GET', hostname: url.hostname, port, path: `${url.pathname}${url.search}`, headers, agent: false, lookup, servername: isHttps && !net.isIP(url.hostname) ? url.hostname : undefined };
       const req = (isHttps ? https : http).request(opts, (res) => {
         const ms = performance.now() - start;

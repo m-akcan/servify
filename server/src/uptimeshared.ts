@@ -15,6 +15,11 @@ export const PROBE_HEADER = 'x-servify-uptime';
 export const PROBE_KEY = randomBytes(18).toString('base64url');
 export const isProbe = (headers: IncomingHttpHeaders) => headers[PROBE_HEADER] === PROBE_KEY;
 
+/** Whether this router serves a host itself (set by proxy.ts): a probe redirected there keeps its key. */
+let ownHost: (host: string) => boolean = () => false;
+export const setOwnHostCheck = (fn: (host: string) => boolean) => void (ownHost = fn);
+export const isOwnHost = (host: string) => ownHost(host);
+
 export type StatusPageEntry = {
   /** The monitor shown. */
   monitorId: string;

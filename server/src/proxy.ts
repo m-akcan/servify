@@ -23,7 +23,7 @@ import { challengeResponse, hasPublicCert, sniCallback, defaultContextOptions } 
 import { getSettings } from './settings.ts';
 import { recordAccess } from './accesslog.ts';
 import { noteRequest, type RouterTag } from './spikes.ts';
-import { isProbe, PROBE_HEADER, statusPageForDomain, statusPageForPath } from './uptimeshared.ts';
+import { isProbe, PROBE_HEADER, setOwnHostCheck, statusPageForDomain, statusPageForPath } from './uptimeshared.ts';
 import { compiledFor, cachedAccess, httpGate, isHiddenPath, ipGate, hookGate, hookFailed, compileRules, matches, normalizeIp, isPrivateIp, noteUntrustedProxy, parseRule, type Denial, type IpMatcher, type CompiledAccess } from './access.ts';
 
 type Upstream = ReturnType<typeof upstreamsFor>[number];
@@ -89,6 +89,8 @@ function lookup(hostHeader: string | undefined): Service | null {
   const sid = routes.get(host);
   return sid ? servicesTable.get(sid) : null;
 }
+
+setOwnHostCheck((host) => !!lookup(host));
 
 const rr = new Map<string, number>();
 

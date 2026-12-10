@@ -2,6 +2,15 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.30 — 2026-12-10
+
+### Uptime checks that follow a redirect don't count as a visit
+
+- **Fix:** the monitor of a domain that redirects to another one this server serves (www.example.com → example.com) follows the redirect, but the second request counted as a normal visit to the target. It showed up in the target's access log every minute, kept the target awake if it sleeps when idle, and could wake it.
+  - Now the follow-up request is marked as Servify's own too, when it goes over HTTPS to a domain this router serves. A redirect anywhere else still never gets the mark.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.29 — 2026-12-10
 
 ### A tidier service settings tab
