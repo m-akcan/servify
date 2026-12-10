@@ -624,7 +624,7 @@ export const updateServiceInput = z.object({
   buildCommand: z.string().nullable().optional(),
   buildArgs: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'build arg names are letters, digits and _'), z.string()).nullable().optional().describe('Docker build arguments; values may use ${VAR} from the service variables'),
   buildTarget: z.string().max(64).nullable().optional().describe('Multi-stage build target'),
-  sleepAfterMinutes: z.number().int().min(1).max(1440).nullable().optional().describe('Stop after this many minutes without traffic (requests, private-network connections, handed-off TCP ports); the next request or connection starts it again (takes a few seconds). Not for services without a port, clusters or cron jobs.'),
+  sleepAfterMinutes: z.number().int().min(1).max(1440).nullable().optional().describe('Stop after this many minutes without traffic (requests, private-network connections, TCP ports, handed-off published ports); the next request or connection starts it again (takes a few seconds). Not for services without a port, clusters or cron jobs.'),
   accessLog: z.boolean().optional().describe('HTTP services: record the router access log (requests, referrers, user agents; no IPs). On by default; takes effect immediately'),
   serveHiddenFiles: z.boolean().optional().describe('HTTP services: pass hidden and backup files (/.env, /.git/..., *.sql, *.bak) on to the service. Off by default: the router answers them with a 404 so vulnerability scanners never reach the app. /.well-known/ is always passed on'),
   trafficAlerts: z

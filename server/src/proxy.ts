@@ -803,12 +803,8 @@ function syncTcp() {
   }
   for (const [sid, port] of want) {
     if (tcpServers.has(sid)) continue;
-    const server = net.createServer((client) => {
-      const svc = servicesTable.get(sid);
-      if (!svc) return client.destroy();
-      // IP allow/deny at accept time (basic auth and rate limits are HTTP-only).
-      const c = compiledFor(svc);
-      if (c && ipGate(c, client.remoteAddress ?? null)) return client.destroy();
+    /** Connect a client to one of the service's replicas. */
+    const pass = (svc: Service, client: net.Socket) => {
       const up = pickUpstream({ ...svc, strategy: svc.strategy === 'ip-hash' ? 'ip-hash' : 'least-conn' }, client.remoteAddress ?? '');
       if (!up) return client.destroy();
       noteConn(up.containerId, 1);
@@ -821,6 +817,7 @@ function syncTcp() {
         if (done) return;
         done = true;
         noteConn(up.containerId, -1);
+        touch(sid); // idle time (sleep.ts) starts when the last connection closes
         client.destroy();
         upstream.destroy();
       };
@@ -828,6 +825,25 @@ function syncTcp() {
       upstream.on('error', end);
       client.on('close', end);
       upstream.on('close', end);
+    };
+    const server = net.createServer((client) => {
+      const svc = servicesTable.get(sid);
+      if (!svc) return client.destroy();
+      // IP allow/deny at accept time (basic auth and rate limits are HTTP-only).
+      const c = compiledFor(svc);
+      if (c && ipGate(c, client.remoteAddress ?? null)) return client.destroy();
+      touch(sid);
+      if (!svc.sleeping) return pass(svc, client);
+      // Asleep (sleep.ts): hold the connection, wake the service, then pass it on.
+      client.pause();
+      client.on('error', () => client.destroy());
+      void wake(sid, 'a connection to its TCP port').then((ok) => {
+        const now = servicesTable.get(sid);
+        if (!ok || !now || client.destroyed) return client.destroy();
+        client.removeAllListeners('error');
+        pass(now, client);
+        client.resume();
+      });
     });
     server.on('error', (e) => {
       console.error(`[proxy] tcp listener for ${sid} on :${port} failed: ${(e as Error).message} — retrying`);

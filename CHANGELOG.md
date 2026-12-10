@@ -2,6 +2,15 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.25 — 2026-12-10
+
+### Sleeping services wake up for their TCP port too
+
+- A connection to a sleeping service's TCP port (the TCP address Servify gives a database or another TCP service) now wakes it and waits until it's up. Before, the connection was dropped while the service slept. A sleeping PostgreSQL answers through its TCP port in about a second.
+- Closing such a connection starts the idle countdown, like any other traffic.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.24 — 2026-12-10
 
 ### See which services are asleep, and why the others aren't
