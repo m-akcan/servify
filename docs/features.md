@@ -32,6 +32,7 @@ Everything Servify does, in detail. The other pages explain how to use each part
   - **Seeing it:** a sleeping service shows a purple **Asleep** badge with a moon and how long it has slept, on the map and in its panel. An awake one shows a small moon with its countdown ("in 18m"), or "awake" when something keeps it up. **Settings → Sleep when idle** says it in words: asleep since when, when it will sleep, what keeps it awake (open connections, a backup, a deploy), what last woke it, and why it stayed up when it was due to sleep.
   - **Going to sleep** waits until no connection is open: the gate first holds new ones, then the service stops (databases get up to a minute to shut down cleanly). A connection that arrives meanwhile wakes it right back up. Backups, the database browser, commands and data downloads wake a sleeping service first.
   - **Turning it on** for anything but an HTTP service reconnects the service to its network once, which resets open connections; HTTP services switch over the next time they sleep.
+  - **No gate, no sleep:** if a service's gate can't run, the service stays awake, and its settings say why.
   - **Not for:** services without a port (nothing could wake them), clusters, cron jobs, and services with UDP ports or with published ports that don't use “Deploy without downtime”.
 
 ## Cron jobs

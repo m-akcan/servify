@@ -2,6 +2,18 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.26 — 2026-12-10
+
+### No sleeping without a working wake gate
+
+- **Fix: a sleeping web service could stay unreachable.** If an HTTP service's wake gate couldn't start, it still went to sleep. Requests through Servify's router woke it, but visitors coming in through a published port, or other services calling it by name, got errors until someone woke it another way.
+  - Now no service sleeps unless its gate is running and reporting.
+  - If the gate can't run, the service stays awake. **Settings → Sleep when idle** says why ("its wake gate can't run: …").
+- **HTTP services whose image declares a UDP port can sleep now.** That port is HTTP/3 (Caddy-based images declare 443/udp). It used to stop the gate from starting; the gate now ignores it for HTTP services, since HTTP also works over TCP.
+- **Going to sleep is quicker:** services that aren't databases get 10 s to stop, as on a deploy, instead of 30 s. A request that arrived while an app that ignores the stop signal was shutting down used to wait up to 30 s longer. Databases still get up to a minute.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.25 — 2026-12-10
 
 ### Sleeping services wake up for their TCP port too

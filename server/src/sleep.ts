@@ -51,6 +51,8 @@ export type GateHooks = {
   fail(serviceId: string): void;
   /** The replicas just stopped for sleeping (a good moment to rename them). */
   slept(serviceId: string): void;
+  /** Why its gate couldn't be set up, if it couldn't. */
+  problem(serviceId: string): string | null;
 };
 let gate: GateHooks | null = null;
 export function setGateHooks(h: GateHooks) {
@@ -130,9 +132,9 @@ async function sleepService(svc: Service, idleMs: number) {
       lastMiss.set(svc.id, { at: Date.now(), why: !held ? 'its wake gate didn’t answer in time' : `${n} connection${n === 1 ? ' was' : 's were'} open at that moment` });
       return;
     }
-  } else if (fresh.protocol !== 'http') {
+  } else {
     lastMiss.set(svc.id, { at: Date.now(), why: 'its wake gate wasn’t reporting' });
-    return; // without its gate nothing could wake it
+    return; // without its gate, connections by name or through a published port couldn't wake it
   }
   const now = servicesTable.get(svc.id);
   if (!now || now.sleeping || now.stopped || now.status !== 'running' || busy.has(svc.id) || keptAwake.has(svc.id)) {
@@ -146,7 +148,8 @@ async function sleepService(svc: Service, idleMs: number) {
   servicesTable.put(now);
   bus.publish({ type: 'service.updated', service: now });
   recordActivity(SYSTEM, 'service.sleeping', `${now.name} went to sleep after ${Math.round(idleMs / UNIT)} min without traffic`, now.projectId, now.id);
-  const grace = isDataService(now) ? 60 : 30; // docker stop returns as soon as it has exited
+  // Like a deploy (10 s); databases get longer to flush. docker stop returns as soon as it has exited.
+  const grace = isDataService(now) ? 60 : 10;
   await Promise.all(replicasOf(now.id).map((r) => dockerForContainer(r.containerId).stopContainer(r.containerId, grace).catch(() => {})));
   lastMiss.delete(now.id);
   gate?.slept(now.id);
@@ -209,8 +212,9 @@ function check() {
       touch(svc.id);
       continue;
     }
-    // Anything but HTTP needs its gate: connected, reporting, and in front of every replica (else traffic goes unseen).
-    if (svc.protocol !== 'http' && (!report || !gate?.covers(svc.id))) continue;
+    // Its gate must be connected and reporting (else nothing but the router could wake it: not a private caller, not a
+    // published port). Anything but HTTP also needs it in front of every replica (HTTP switches over while asleep).
+    if (!report || (svc.protocol !== 'http' && !gate?.covers(svc.id))) continue;
     const dep = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId) : null;
     // Idle since the last traffic, the deploy that started it, or Servify's own start — whichever is latest.
     const since = Math.max(lastHit.get(svc.id) ?? 0, dep?.finishedAt ?? 0, startedAt);
@@ -240,7 +244,10 @@ export function sleepState(svc: Service): SleepState | null {
   const routed = replicasOf(svc.id).reduce((n, r) => n + (r.activeConns || 0), 0);
   const open = routed + (report ? report.open + report.parked : 0);
   if (open > 0) return { ...base, heldBy: `${open} open connection${open === 1 ? '' : 's'}` };
-  if (svc.protocol !== 'http' && !report) return { ...base, heldBy: 'waiting for its wake gate' };
+  if (!report) {
+    const why = gate?.problem(svc.id);
+    return { ...base, heldBy: why ? `its wake gate can’t run: ${why}` : 'waiting for its wake gate' };
+  }
   if (svc.protocol !== 'http' && !gate?.covers(svc.id)) return { ...base, heldBy: 'switching over to its wake gate' };
   const dep = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId) : null;
   const since = Math.max(lastHit.get(svc.id) ?? 0, dep?.finishedAt ?? 0, startedAt);

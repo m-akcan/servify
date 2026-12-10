@@ -186,7 +186,8 @@ async function specFor(svc: Service): Promise<Spec | null> {
   if (!dep?.image || !project || !port) return null;
   const node = nodeOf(svc);
   const img = await exposedPorts(node, dep.image);
-  if (img.udp.length) {
+  // HTTP services: an image's UDP port is HTTP/3 (QUIC), and HTTP works over TCP through the router and the gate too.
+  if (img.udp.length && svc.protocol !== 'http') {
     problem(svc, `its image expects UDP traffic (port ${img.udp.join(', ')}), which a gate can’t pass on`);
     return null;
   }
@@ -532,6 +533,7 @@ export async function reconcileGates() {
 // ─── what sleep.ts and the engine ask ───
 
 const hooks: Parameters<typeof setGateHooks>[0] = {
+  problem: gateProblem,
   report(serviceId) {
     const c = conns.get(serviceId);
     if (!c?.ready || !c.report || Date.now() - c.report.at > FRESH_MS) return null;
