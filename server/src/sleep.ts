@@ -100,7 +100,8 @@ export function cannotSleep(svc: Service): string | null {
   if (svc.cluster) return 'clusters can’t sleep';
   const dep = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId) : null;
   if ((dep?.config as any)?.schedule) return 'cron services already run only when scheduled';
-  if (svc.protocol === 'none' || !svc.port) return 'it has no port, so nothing could wake it';
+  // The port set on the service, or the one its deploy detected (an image's EXPOSE).
+  if (svc.protocol === 'none' || !(svc.port ?? dep?.port)) return 'it has no port, so nothing could wake it';
   const ports = svc.ports ?? [];
   if (ports.some((p) => p.protocol === 'udp')) return 'it publishes UDP ports on the server, and UDP traffic can’t wake it';
   if (ports.length && !svc.portHandoff) return 'it publishes ports straight on the server, which bypass Servify — turn on “Deploy without downtime” under Settings → Published ports so they can wake it';

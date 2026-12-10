@@ -1457,7 +1457,8 @@ export async function deleteService(actor: Actor, serviceId: string, opts: { qui
   for (const n of onlineNodes()) {
     const d = dockerFor(n);
     const left = await d.listContainers([`servify.service=${svc.id}`]).catch(() => []); // service ids are globally unique
-    await Promise.all(left.map((c) => d.removeContainer(c.Id, true)));
+    const gates = await d.listContainers([`servify.wakegate=${svc.id}`]).catch(() => []); // its wake gate (wakegate.ts's GATE label)
+    await Promise.all([...left, ...gates].map((c) => d.removeContainer(c.Id, true)));
   }
   await releaseServiceVolumes(svc, !opts.deleteVolumes);
   for (const d of deploymentsTable.all('WHERE service_id = ?', svc.id)) {

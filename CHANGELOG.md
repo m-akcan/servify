@@ -2,7 +2,7 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
-## 0.8.22 — 2026-12-10
+## 0.8.23 — 2026-12-10
 
 ### Sleeping services wake up for any connection
 
@@ -23,6 +23,10 @@ What changed in each release of Servify, newest first. Every release is signed a
 - See [App sleeping](docs/features.md).
 
 Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
+## 0.8.22 — not published
+
+Its release tests caught that an HTTP service whose port was detected from its image (no port set) was refused sleeping, and that deleting a service left its wake gate running for a few seconds; it was never published. Everything planned for it is in 0.8.23.
 
 ## 0.8.21 — 2026-12-08
 

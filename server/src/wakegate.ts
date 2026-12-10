@@ -182,7 +182,8 @@ async function exposedPorts(node: string, image: string) {
 async function specFor(svc: Service): Promise<Spec | null> {
   const dep = svc.activeDeploymentId ? deploymentsTable.get(svc.activeDeploymentId) : null;
   const project = projectsTable.get(svc.projectId);
-  if (!dep?.image || !project || !svc.port) return null;
+  const port = svc.port ?? dep?.port ?? null; // set on the service, or detected by its deploy
+  if (!dep?.image || !project || !port) return null;
   const node = nodeOf(svc);
   const img = await exposedPorts(node, dep.image);
   if (img.udp.length) {
@@ -190,7 +191,7 @@ async function specFor(svc: Service): Promise<Spec | null> {
     return null;
   }
   // Everything that reaches it by name must pass the gate: its port, what the image exposes, what the keeper forwards.
-  const ports = [...new Set([svc.port, ...img.tcp, ...handoffPorts(dep.config as any).map((p) => p.container)])].sort((a, b) => a - b);
+  const ports = [...new Set([port, ...img.tcp, ...handoffPorts(dep.config as any).map((p) => p.container)])].sort((a, b) => a - b);
   let ctrl = 61999;
   while (ports.includes(ctrl)) ctrl--;
   const aliases = publicNames(svc);
@@ -526,9 +527,7 @@ export async function reconcileGates() {
 
 // ─── what sleep.ts and the engine ask ───
 
-setGatedNames((svc) => gateWanted(svc) && gateUp(svc.id));
-
-setGateHooks({
+const hooks: Parameters<typeof setGateHooks>[0] = {
   report(serviceId) {
     const c = conns.get(serviceId);
     if (!c?.ready || !c.report || Date.now() - c.report.at > FRESH_MS) return null;
@@ -569,9 +568,12 @@ setGateHooks({
     const svc = servicesTable.get(serviceId);
     if (svc && gateUp(serviceId)) void fixNames(svc, true).catch(() => {});
   },
-});
+};
 
 export function startWakeGates() {
+  // Registered here, not at import, so engine.ts and sleep.ts are fully loaded first.
+  setGatedNames((svc) => gateWanted(svc) && gateUp(svc.id));
+  setGateHooks(hooks);
   const tick = () => void reconcileGates().catch((e) => console.error('[wakegate]', (e as Error).message));
   setTimeout(tick, 5000).unref();
   setInterval(tick, INTERVAL).unref();
