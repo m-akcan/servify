@@ -585,8 +585,12 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
   if (!probe) touch(svc.id);
   if (svc.sleeping && probe) return unavailable(res, svc, req.headers.host ?? '');
   // A probe through a route to a service on another server: no waking it, and its gate doesn't count it as a visit.
-  const quietFor = probe ? routedService(svc) : null;
+  const behind = svc.source.type === 'external' ? routedService(svc) : null;
+  const quietFor = probe ? behind : null;
   if (quietFor?.sleeping) return unavailable(res, svc, req.headers.host ?? '');
+  // A route to a service that sleeps when idle: one connection per request. A pooled idle connection would sit open
+  // at its wake gate, which counts it as busy, and keep the service awake for good.
+  const ownConn = !!quietFor || !!behind?.sleepAfterMinutes;
   if (svc.sleeping) {
     // Hold the request while the service wakes up; the body stays unread until then.
     req.pause();
@@ -619,8 +623,8 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     };
     let finished = false;
     const preq = http.request(
-      // A quiet probe gets its own connection: the gate decides per connection, from its first request.
-      { host: up.host!, port: up.port!, method: req.method, path: req.url, headers: quietFor ? { ...forwardHeaders(req, svc, proto), [QUIET_HEADER]: quietTokenFor(quietFor.id), connection: 'close' } : forwardHeaders(req, svc, proto), agent: quietFor ? false : agent },
+      // A quiet probe gets its own connection too: the gate decides per connection, from its first request.
+      { host: up.host!, port: up.port!, method: req.method, path: req.url, headers: { ...forwardHeaders(req, svc, proto), ...(quietFor ? { [QUIET_HEADER]: quietTokenFor(quietFor.id) } : {}), ...(ownConn ? { connection: 'close' } : {}) }, agent: ownConn ? false : agent },
       (pres) => {
         const headers = { ...pres.headers };
         for (const k of Object.keys(headers)) if (HOP.has(k)) delete headers[k];

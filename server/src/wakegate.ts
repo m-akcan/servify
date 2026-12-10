@@ -63,7 +63,17 @@ export const QUIET_HEADER = 'x-servify-quiet';
  * another server reached through its port, e.g. `http://<that server>:8088`). Its uptime checks pass that service's
  * gate quietly, and its monitor pauses while that service sleeps.
  */
+const routedCache = new Map<string, { at: number; id: string | null }>();
 export function routedService(route: Service): Service | null {
+  if (route.source.type !== 'external') return null;
+  // Asked on every request through a route: remember the answer for a few seconds.
+  const hit = routedCache.get(route.id);
+  if (hit && Date.now() - hit.at < 10_000) return hit.id ? servicesTable.get(hit.id) ?? null : null;
+  const found = findRouted(route);
+  routedCache.set(route.id, { at: Date.now(), id: found?.id ?? null });
+  return found;
+}
+function findRouted(route: Service): Service | null {
   if (route.source.type !== 'external') return null;
   const { host, port } = route.source;
   const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';

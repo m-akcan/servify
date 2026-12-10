@@ -2,6 +2,15 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.31 — 2026-12-10
+
+### Routes don't hold a sleeping service's connection open
+
+- **Fix: a service reached through a route from another server could never fall asleep after its first visit.** The router keeps connections open for reuse. When a route leads to a service that sleeps when idle, that idle connection stayed open at the service's wake gate, which counted it as busy. Apps that don't close idle connections themselves were kept awake for good.
+  - Now the router uses a fresh connection for each request through such a route, so the service sleeps once the last request ends, as it does when the router reaches it directly. WebSockets still count while they're open.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.30 — 2026-12-10
 
 ### Uptime checks that follow a redirect don't count as a visit
