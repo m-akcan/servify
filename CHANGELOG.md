@@ -2,7 +2,7 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
-## 0.8.28 — 2026-12-10
+## 0.8.29 — 2026-12-10
 
 ### A tidier service settings tab
 
@@ -15,6 +15,10 @@ What changed in each release of Servify, newest first. Every release is signed a
 - **Links to a section:** `…/settings#sleep` opens Sleep when idle and scrolls to it.
 
 Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
+## 0.8.28 — not published
+
+Its release stopped on a test that timed out (it passes when run again). The same changes are in 0.8.29.
 
 ## 0.8.27 — 2026-12-10
 
