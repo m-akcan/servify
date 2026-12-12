@@ -662,6 +662,7 @@ export const updateServiceInput = z.object({
     .describe('Router access control. Fields left out stay as they are; null clears them all. IP lists also apply to TCP routes; basic auth and rate limits only to HTTP. Takes effect immediately'),
   imageAutoUpdate: z.boolean().optional().describe('Image services: redeploy automatically when a new image is published under the same tag (not for databases or clusters)'),
   pullOnDeploy: z.boolean().optional().describe('Image services: pull the image again on every deploy, including deploy hooks (CI pushes a tag, then calls the hook); a failed pull fails the deploy. `:latest` is always pulled'),
+  sleepIgnoreAgents: z.array(z.string().trim().min(6).max(200)).max(10).nullable().optional().describe('Requests whose User-Agent contains one of these (case-insensitive, at least 6 characters) don\'t keep it awake and don\'t wake it; while it sleeps they get a 503 with the header x-servify-asleep: 1. For status pages and monitors.'),
   watchPaths: z.array(z.string().min(1).max(200)).max(50).nullable().optional().describe('Git: deploy only when a push changes files matching these globs (e.g. apps/web/**, !**/*.md)'),
   preDeployCommand: z.string().max(2000).nullable().optional().describe('Runs once per new deploy (e.g. migrations) in a one-off container from the new image; a failure stops the deploy'),
   resources: z.object({ cpus: z.number().positive().max(64).nullable().optional(), memoryMb: z.number().int().min(16).nullable().optional() }).optional(),
@@ -866,6 +867,10 @@ export async function updateService(actor: Actor, serviceId: string, raw: Update
     }
     set('sleepAfterMinutes', patch.sleepAfterMinutes || null, 'sleep when idle');
     if (!patch.sleepAfterMinutes && svc.sleeping) void wake(svc.id, 'sleeping being turned off');
+  }
+  if (patch.sleepIgnoreAgents !== undefined) {
+    const list = [...new Set((patch.sleepIgnoreAgents ?? []).map((a) => a.trim()).filter(Boolean))];
+    set('sleepIgnoreAgents', list.length ? list : null, 'visitors that don’t keep it awake');
   }
   if (patch.imageAutoUpdate !== undefined) set('imageAutoUpdate', patch.imageAutoUpdate, 'image auto-update');
   if (patch.pullOnDeploy !== undefined) set('pullOnDeploy', patch.pullOnDeploy, 'pull before every deploy');
@@ -1713,7 +1718,7 @@ export async function duplicateService(actor: Actor, serviceId: string) {
   const r = await createService(actor, src.projectId, input, { trustedPath: true }); // the same folder as the original
   if (s.type === 'upload' && s.uploadId) copyUpload(src.id, r.service.id, s);
   copyServiceFiles(src.id, r.service.id); // config files come along (sealed as they are)
-  await updateService(actor, r.service.id, { volumes: portableMounts(actor, src.nodeId, structuredClone(src.volumes), []).map(({ volumeId, ...v }) => v), healthcheck: src.healthcheck, strategy: src.strategy, secretKeys: src.secretKeys, resources: src.resources, schedule: src.schedule ?? null, scheduleTz: src.scheduleTz ?? null, scheduleCatchUp: src.scheduleCatchUp ?? null, cmd: src.cmd ?? null, entrypoint: src.entrypoint ?? null, buildArgs: src.buildArgs ?? null, buildTarget: src.buildTarget ?? null, watchPaths: src.watchPaths ?? null, preDeployCommand: src.preDeployCommand ?? null, imageAutoUpdate: src.imageAutoUpdate ?? false, pullOnDeploy: src.pullOnDeploy ?? false, accessLog: src.accessLog !== false, serveHiddenFiles: src.serveHiddenFiles === true, trafficAlerts: src.trafficAlerts ?? null, ...(src.sleepAfterMinutes ? { sleepAfterMinutes: src.sleepAfterMinutes } : {}) }, { quiet: true });
+  await updateService(actor, r.service.id, { volumes: portableMounts(actor, src.nodeId, structuredClone(src.volumes), []).map(({ volumeId, ...v }) => v), healthcheck: src.healthcheck, strategy: src.strategy, secretKeys: src.secretKeys, resources: src.resources, schedule: src.schedule ?? null, scheduleTz: src.scheduleTz ?? null, scheduleCatchUp: src.scheduleCatchUp ?? null, cmd: src.cmd ?? null, entrypoint: src.entrypoint ?? null, buildArgs: src.buildArgs ?? null, buildTarget: src.buildTarget ?? null, watchPaths: src.watchPaths ?? null, preDeployCommand: src.preDeployCommand ?? null, imageAutoUpdate: src.imageAutoUpdate ?? false, pullOnDeploy: src.pullOnDeploy ?? false, accessLog: src.accessLog !== false, serveHiddenFiles: src.serveHiddenFiles === true, trafficAlerts: src.trafficAlerts ?? null, ...(src.sleepAfterMinutes ? { sleepAfterMinutes: src.sleepAfterMinutes } : {}), ...(src.sleepIgnoreAgents?.length ? { sleepIgnoreAgents: src.sleepIgnoreAgents } : {}) }, { quiet: true });
   const svc = servicesTable.get(r.service.id)!;
   if (src.templateId) {
     svc.templateId = src.templateId;
@@ -1748,7 +1753,7 @@ export type ProjectSpec = {
 
 const SPEC_KEYS = [
   'name', 'icon', 'templateId', 'source', 'protocol', 'port', 'replicas', 'strategy', 'healthcheck', 'autoscale',
-  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'portHandoff', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'serveHiddenFiles', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'capAdd', 'capDrop', 'noNewPrivileges', 'readOnlyRootfs', 'tmpfs', 'cluster', 'x', 'y',
+  'publicHttp', 'domains', 'publicTcpPort', 'volumes', 'ports', 'portHandoff', 'env', 'secretKeys', 'startCommand', 'preDeployCommand', 'buildCommand', 'buildArgs', 'buildTarget', 'watchPaths', 'imageAutoUpdate', 'pullOnDeploy', 'accessLog', 'serveHiddenFiles', 'trafficAlerts', 'access', 'sleepAfterMinutes', 'sleepIgnoreAgents', 'resources', 'autoDeploy', 'schedule', 'scheduleTz', 'scheduleCatchUp', 'backup', 'safetyBackup', 'aliases', 'cmd', 'entrypoint', 'user', 'workdir', 'capAdd', 'capDrop', 'noNewPrivileges', 'readOnlyRootfs', 'tmpfs', 'cluster', 'x', 'y',
 ] as const;
 
 /**
@@ -1869,6 +1874,7 @@ export async function importProject(actor: Actor, spec: ProjectSpec, opts: { dep
       serveHiddenFiles: raw.serveHiddenFiles === true,
       trafficAlerts: raw.trafficAlerts ?? null,
       sleepAfterMinutes: raw.sleepAfterMinutes ?? null,
+      sleepIgnoreAgents: Array.isArray(raw.sleepIgnoreAgents) && raw.sleepIgnoreAgents.length ? raw.sleepIgnoreAgents : null,
       preDeployCommand: raw.preDeployCommand ?? null,
       resources: { ...svc.resources, ...(raw.resources ?? {}) },
       autoDeploy: def(raw.autoDeploy, svc.autoDeploy),

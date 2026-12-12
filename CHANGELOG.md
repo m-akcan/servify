@@ -2,6 +2,17 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.32 — 2026-12-12
+
+### Status checks that don't keep a service awake
+
+- **New: visitors a sleeping service ignores.** A status page that checks a site every few minutes kept it awake for good, since every check counted as a visit. Under **Settings → Sleep when idle → Visitors that don’t keep it awake** (`sleepIgnoreAgents` in the API and MCP `update_service`) you can list user agents, or parts of them, whose requests don't keep the service awake and don't wake it.
+  - This also works when the service is reached through a route from another server.
+  - While it sleeps, those visitors get a 503 with the header `x-servify-asleep: 1`, so a status check can tell "asleep, starts on the next visit" from an outage.
+  - They still show in the access log, and hidden files and the maintenance page apply to them as to anyone else.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.31 — 2026-12-10
 
 ### Routes don't hold a sleeping service's connection open

@@ -34,6 +34,7 @@ Everything Servify does, in detail. The other pages explain how to use each part
   - **Turning it on** for anything but an HTTP service reconnects the service to its network once, which resets open connections; HTTP services switch over the next time they sleep.
   - **No gate, no sleep:** if a service's gate can't run, the service stays awake, and its settings say why.
   - **Servify's own uptime checks don't keep it awake,** also when they reach it through a route from another server (an external route to its published port). They pass without counting as a visit and never wake it, and the route's monitor pauses while the service sleeps.
+  - **Visitors it ignores:** list user agents (parts of them, at least 6 characters) under **Settings → Sleep when idle → Visitors that don’t keep it awake** (`sleepIgnoreAgents`), e.g. your own status page's checks. Their requests don't keep it awake and don't wake it, also through a route. While it sleeps they get a 503 with the header `x-servify-asleep: 1`, so a status check can count that as up. They still show in the access log, and hidden files and the maintenance page apply to them as to anyone.
   - **Not for:** services without a port (nothing could wake them), clusters, cron jobs, and services with UDP ports or with published ports that don't use “Deploy without downtime”.
 
 ## Cron jobs

@@ -255,7 +255,17 @@ function sendMaintenance(res: http.ServerResponse, svc: Service) {
   sendHtml(res, 503, { 'content-type': 'text/html; charset=utf-8', 'retry-after': String(retryAfter), 'cache-control': 'no-store' }, html);
 }
 
-function unavailable(res: http.ServerResponse, svc: Service | null, host: string) {
+/** Marks a 503 that only means "asleep, wakes on the next visit", so status checks can tell it from an outage. */
+const ASLEEP_HEADER = 'x-servify-asleep';
+
+/** Whether this user agent is one the service's sleep ignores (sleepIgnoreAgents: case-insensitive substrings). */
+function ignoredVisitor(svc: Service, ua: string | string[] | undefined): boolean {
+  if (!svc.sleepAfterMinutes || !svc.sleepIgnoreAgents?.length || typeof ua !== 'string') return false;
+  const u = ua.toLowerCase();
+  return svc.sleepIgnoreAgents.some((a) => u.includes(a.toLowerCase()));
+}
+
+function unavailable(res: http.ServerResponse, svc: Service | null, host: string, quiet = false) {
   if (!svc) {
     sendHtml(res, 404, { 'content-type': 'text/html; charset=utf-8' }, page(404, 'No service here', `Nothing is routed to <code>${escapeHtml(host)}</code>. Check the domain in the Servify dashboard.`));
     return;
@@ -264,6 +274,7 @@ function unavailable(res: http.ServerResponse, svc: Service | null, host: string
   const h = { 'content-type': 'text/html; charset=utf-8', 'retry-after': '3', 'cache-control': 'no-store' };
   tagRouter(res, svc.stopped || svc.sleeping || starting ? 'expected' : 'down');
   if (svc.stopped) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is stopped`, 'Start it from the dashboard to bring it back online.'));
+  else if (svc.sleeping && quiet) sendHtml(res, 503, { ...h, [ASLEEP_HEADER]: '1' }, page(503, `${escapeHtml(svc.name)} is asleep`, 'It was stopped after a while without visitors and starts again on the next visit.'));
   else if (svc.sleeping) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is waking up`, 'It was asleep after a while without visitors. This page refreshes automatically.', true));
   else if (starting && svc.maintenance?.duringDeploys) sendMaintenance(res, svc);
   else if (starting) sendHtml(res, 503, h, page(503, `${escapeHtml(svc.name)} is starting`, 'A deploy is in progress. This page refreshes automatically.', true));
@@ -582,12 +593,16 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, proto: 'htt
     res.writeHead(svc.source.code, { location: redirectLocation(svc, req.url), 'content-length': '0' });
     return res.end();
   }
-  if (!probe) touch(svc.id);
-  if (svc.sleeping && probe) return unavailable(res, svc, req.headers.host ?? '');
-  // A probe through a route to a service on another server: no waking it, and its gate doesn't count it as a visit.
+  // A route to a service on another server: that service's sleep settings decide.
   const behind = svc.source.type === 'external' ? routedService(svc) : null;
-  const quietFor = probe ? behind : null;
-  if (quietFor?.sleeping) return unavailable(res, svc, req.headers.host ?? '');
+  // Probes, and visitors the sleeping service ignores (a status page's checks), don't keep it awake or wake it.
+  // Unlike probes, ignored visitors still get the access log, the hidden-file 404 and the maintenance page above.
+  const quiet = probe || ignoredVisitor(behind ?? svc, req.headers['user-agent']);
+  if (!quiet) touch(svc.id);
+  if (svc.sleeping && quiet) return unavailable(res, svc, req.headers.host ?? '', true);
+  // Through a route: no waking the service behind it, and its gate doesn't count the request as a visit.
+  const quietFor = quiet ? behind : null;
+  if (quietFor?.sleeping) return unavailable(res, quietFor, req.headers.host ?? '', true);
   // A route to a service that sleeps when idle: one connection per request. A pooled idle connection would sit open
   // at its wake gate, which counts it as busy, and keep the service awake for good.
   const ownConn = !!quietFor || !!behind?.sleepAfterMinutes;

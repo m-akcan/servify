@@ -216,6 +216,8 @@ export interface Service {
   watchPaths?: string[] | null;
   /** Stop after this many minutes without traffic (requests, private connections); the next one starts it again. */
   sleepAfterMinutes?: number | null;
+  /** Requests whose user agent contains one of these (case-insensitive) don't keep it awake or wake it, e.g. a status page's checks. */
+  sleepIgnoreAgents?: string[] | null;
   /** Asleep right now (set by the sleeper, cleared by a request, a deploy, a start or a stop). */
   sleeping?: boolean;
   /** When it last fell asleep (kept while it sleeps). */

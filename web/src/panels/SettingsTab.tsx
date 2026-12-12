@@ -267,7 +267,7 @@ function sleepSummary(s: ServiceView): string {
   const blocked = sleepBlocked(s);
   if (!s.sleepAfterMinutes) return blocked ? 'Can’t sleep' : 'Never';
   const st = s.sleepState;
-  const after = `After ${fmtMinutes(s.sleepAfterMinutes)}`;
+  const after = `After ${fmtMinutes(s.sleepAfterMinutes)}${s.sleepIgnoreAgents?.length ? ` · ignores ${s.sleepIgnoreAgents.length === 1 ? '1 visitor' : `${s.sleepIgnoreAgents.length} visitors`}` : ''}`;
   if (!st) return after;
   if (st.state === 'asleep') return `${after} · asleep`;
   if (st.state === 'waking') return `${after} · waking up`;
@@ -1688,6 +1688,11 @@ export function SettingsTab({ service: s }: { service: ServiceView }) {
               ))}
             </select>
           </div>
+          {s.protocol === 'http' && !!s.sleepAfterMinutes && (
+            <Field label="Visitors that don’t keep it awake" hint="Requests whose user agent contains one of these (one per line, at least 6 characters) don’t keep it awake or wake it, e.g. a status page’s checks. While it sleeps they get a 503 with the header x-servify-asleep: 1.">
+              <CommitLines value={s.sleepIgnoreAgents ?? []} placeholder="my-status-page" onCommit={(v) => void patch(id, { sleepIgnoreAgents: v.length ? v : null })} />
+            </Field>
+          )}
         </Section>
       )}
       {!s.volumes.length && !ext && !s.ports?.length && (
