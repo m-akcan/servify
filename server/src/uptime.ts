@@ -27,7 +27,7 @@ import { persistPaused } from './diskguard.ts';
 import { config } from './config.ts';
 import { HttpError, id, shortId } from './util.ts';
 import { routedService } from './wakegate.ts';
-import { isOwnHost, PROBE_HEADER, PROBE_KEY, statusPages, storeStatusPages, newStatusPageId, isStatusPageDomain, DEFAULT_STATUS_PAGE, type StatusPageConfig } from './uptimeshared.ts';
+import { ASLEEP_HEADER, isOwnHost, PROBE_HEADER, PROBE_KEY, statusPages, storeStatusPages, newStatusPageId, isStatusPageDomain, DEFAULT_STATUS_PAGE, type StatusPageConfig } from './uptimeshared.ts';
 import { UP, DOWN, MAINT, uptimePct, percentile, average, parseStatusRanges, statusMatches, describeRanges, dailyBars, humanDuration, type DayBar } from './uptimemath.ts';
 import type { Service } from './types.ts';
 
@@ -195,7 +195,8 @@ function serviceCondition(m: Monitor): { paused: string | null; maintenance: boo
 
 // ───────────────────────────── probes ─────────────────────────────
 
-type Probe = { ok: boolean; ms: number | null; code: number | null; error: string | null; certExpiresAt?: number | null };
+/** asleep: the router answered a probe for a sleeping service it serves (through a redirect, too): pause, don't fail. */
+type Probe = { ok: boolean; ms: number | null; code: number | null; error: string | null; certExpiresAt?: number | null; asleep?: string };
 
 /** *.localhost always means this machine (IPv4: the router may listen on 0.0.0.0 only). */
 const lookup: net.LookupFunction = (hostname, options, cb) => {
@@ -272,6 +273,12 @@ function probeHttp(m: Monitor): Promise<Probe> {
           done = true;
           clearTimeout(timer);
           return void one(next, hops + 1).then(resolve);
+        }
+        // Only trusted when this hop carried the probe key, i.e. the answer comes from this router.
+        if (code === 503 && headers[PROBE_HEADER] && res.headers[ASLEEP_HEADER] === '1') {
+          res.resume();
+          req.destroy();
+          return finish({ ok: false, ms, code, error: null, asleep: url.host });
         }
         if (!statusMatches(code, ranges)) {
           res.resume();
@@ -464,6 +471,7 @@ async function runCheck(m: Monitor): Promise<void> {
     if (!cur.enabled) return pause(cur, 'off', null);
     const now = serviceCondition(cur);
     if (now.paused) return pause(cur, 'paused', now.paused);
+    if (r.asleep) return pause(cur, 'paused', `${r.asleep}, where it leads, is asleep (app sleeping)`);
     apply(cur, r, cond.maintenance || now.maintenance);
   } catch (e) {
     console.error('[uptime]', (e as Error).message);

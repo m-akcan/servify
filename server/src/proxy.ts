@@ -23,7 +23,7 @@ import { challengeResponse, hasPublicCert, sniCallback, defaultContextOptions } 
 import { getSettings } from './settings.ts';
 import { recordAccess } from './accesslog.ts';
 import { noteRequest, type RouterTag } from './spikes.ts';
-import { isProbe, PROBE_HEADER, setOwnHostCheck, statusPageForDomain, statusPageForPath } from './uptimeshared.ts';
+import { ASLEEP_HEADER, isProbe, PROBE_HEADER, setOwnHostCheck, statusPageForDomain, statusPageForPath } from './uptimeshared.ts';
 import { compiledFor, cachedAccess, httpGate, isHiddenPath, ipGate, hookGate, hookFailed, compileRules, matches, normalizeIp, isPrivateIp, noteUntrustedProxy, parseRule, type Denial, type IpMatcher, type CompiledAccess } from './access.ts';
 
 type Upstream = ReturnType<typeof upstreamsFor>[number];
@@ -255,8 +255,6 @@ function sendMaintenance(res: http.ServerResponse, svc: Service) {
   sendHtml(res, 503, { 'content-type': 'text/html; charset=utf-8', 'retry-after': String(retryAfter), 'cache-control': 'no-store' }, html);
 }
 
-/** Marks a 503 that only means "asleep, wakes on the next visit", so status checks can tell it from an outage. */
-const ASLEEP_HEADER = 'x-servify-asleep';
 
 /** Whether this user agent is one the service's sleep ignores (sleepIgnoreAgents: case-insensitive substrings). */
 function ignoredVisitor(svc: Service, ua: string | string[] | undefined): boolean {

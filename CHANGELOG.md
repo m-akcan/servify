@@ -2,6 +2,15 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.33 — 2026-12-13
+
+### Redirects to a sleeping service don't report it down
+
+- **Fix: the uptime check on a redirect opened an incident every time the service it leads to fell asleep.** A `www` domain that redirects to the bare domain has its own automatic monitor, which follows the redirect. While the service behind the bare domain slept, that check got the "asleep" answer and counted it as down.
+  - Now a check that reaches a sleeping service, directly or through a redirect, pauses the monitor until the service wakes. It doesn't open an incident or send a notification, and it still doesn't wake the service.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.32 — 2026-12-12
 
 ### Status checks that don't keep a service awake

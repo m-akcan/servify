@@ -14,6 +14,8 @@ import { kv } from './db.ts';
 export const PROBE_HEADER = 'x-servify-uptime';
 export const PROBE_KEY = randomBytes(18).toString('base64url');
 export const isProbe = (headers: IncomingHttpHeaders) => headers[PROBE_HEADER] === PROBE_KEY;
+/** The router's 503 for a probe (or ignored visitor) that reached a sleeping service: "asleep", not an outage. */
+export const ASLEEP_HEADER = 'x-servify-asleep';
 
 /** Whether this router serves a host itself (set by proxy.ts): a probe redirected there keeps its key. */
 let ownHost: (host: string) => boolean = () => false;
