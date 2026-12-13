@@ -10,7 +10,7 @@ What to check when something doesn't work, starting with where Servify tells you
 
 ## Servify doesn't start
 
-**Docker can't be reached.** Servify finds Docker through `DOCKER_HOST`, then your current `docker context`, then the usual socket paths. Check that `docker ps` works for the same user Servify runs as. Docker Desktop, OrbStack and Colima each have to be running.
+**Docker can't be reached.** Servify finds Docker through `DOCKER_HOST`, then your current `docker context`, then the usual socket paths. Check that `docker ps` works for the same user Servify runs as. Docker Desktop, OrbStack and Colima each have to be running. Started as a login service, Servify waits for Docker for up to 30 minutes and logs `Waiting for Docker…` once, so after a reboot it starts as soon as Docker answers (`SERVIFY_DOCKER_WAIT_SECONDS`).
 
 **Another Servify is already running on this data folder.** Only one Servify uses a data folder at a time, so a second start refuses. Stop the other one (`servify service uninstall` if it was started at login, or end the process), or give the second one its own `SERVIFY_DATA_DIR`.
 

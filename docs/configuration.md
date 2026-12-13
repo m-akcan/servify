@@ -48,6 +48,7 @@ Every setting and environment variable, and how Servify works inside.
 | `SERVIFY_S3_PART_MB` | `64` | First part size of S3 uploads (min. 5; parts double every 2,000). One part is held in memory per running upload |
 | `SERVIFY_MOBILE_MIRROR` | `1` | `0`: don't mirror the Android app from the running version's release, and serve none to phones |
 | `DOCKER_HOST` | auto | Docker endpoint |
+| `SERVIFY_DOCKER_WAIT_SECONDS` | 1800 as a login service, 0 by hand | How long Servify waits at startup for Docker to answer before it gives up. At boot Docker often comes up after Servify. |
 
 ## How it works
 

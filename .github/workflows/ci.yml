@@ -29,6 +29,8 @@ jobs:
         run: node scripts/build-docs.mjs --check
       - name: Public surface (surface.json, the 1.x promise)
         run: node --disable-warning=ExperimentalWarning scripts/surface.mjs
+      - name: Unit tests
+        run: node --disable-warning=ExperimentalWarning --test server/src/*.test.ts
       - name: Release signing checks (throwaway key)
         run: node --disable-warning=ExperimentalWarning scripts/test-release-signing.mjs
       - run: pnpm build

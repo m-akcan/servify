@@ -2,6 +2,17 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.34 — 2026-12-13
+
+### Servify waits for Docker after a reboot
+
+- **Fix: after a reboot, Servify could restart in a loop for minutes, and every app was unreachable meanwhile** ([#7](https://github.com/m-akcan/servify/issues/7)). Docker often comes up minutes after Servify, while it restarts its containers. Servify exited when Docker didn't answer, so the service manager kept restarting it, and the router stayed closed even for apps that were already running again.
+  - Now Servify, started as a login service, waits for Docker for up to 30 minutes, says `Waiting for Docker…` once in its log, and starts as soon as Docker answers. Run by hand, it still stops right away with a hint. Set the wait with `SERVIFY_DOCKER_WAIT_SECONDS`.
+  - Waiting for Docker right after an update still doesn't count as a failed start of the new version.
+  - The Linux login service no longer claims to start after `docker.service`: a user service can't wait for a system one. New installs drop those lines; existing ones are unaffected.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 0.8.33 — 2026-12-13
 
 ### Redirects to a sleeping service don't report it down

@@ -1,6 +1,7 @@
 import { serve } from '@hono/node-server';
 import { startMesh } from './mesh.ts';
 import { startSleeper } from './sleep.ts';
+import { dockerWaitLimitMs, waitForDocker } from './dockerwait.ts';
 import { startWakeGates } from './wakegate.ts';
 import { startAutoRestart } from './autorestart.ts';
 import { startImageChecks } from './imageupdates.ts';
@@ -69,12 +70,24 @@ async function main() {
     process.exit(0);
   }
   let dockerInfo;
+  const where = 'socketPath' in dockerTarget ? dockerTarget.socketPath : `${dockerTarget.host}:${dockerTarget.port}`;
+  // Right after an update, Docker being away is not the new version's fault: not a reason to roll it back (once per start).
+  let uncounted = false;
+  const uncount = () => void (!uncounted && ((uncounted = true), uncountUpdateAttempt()));
   try {
-    dockerInfo = await docker.init();
+    // At boot Docker often answers minutes after Servify starts: wait instead of exiting (see dockerwait.ts).
+    dockerInfo = await waitForDocker({
+      init: () => docker.init(),
+      limitMs: dockerWaitLimitMs(),
+      onWaiting: (e) => {
+        console.log(`  Waiting for Docker at ${where} (${e.message})…`);
+        uncount();
+      },
+      onReady: (ms) => console.log(`  Docker answered after ${Math.round(ms / 1000)} s`),
+    });
   } catch (e) {
-    const where = 'socketPath' in dockerTarget ? dockerTarget.socketPath : `${dockerTarget.host}:${dockerTarget.port}`;
     console.error(`\n  ✗ Cannot reach Docker at ${where}\n    ${(e as Error).message}\n    Start Docker (Docker Desktop, OrbStack, Colima…) or set DOCKER_HOST.\n`);
-    uncountUpdateAttempt(); // right after an update: not a reason to roll it back
+    uncount();
     process.exit(1);
   }
 

@@ -88,8 +88,7 @@ export function systemdUnit(s: AutostartSpec) {
   const q = (v: string) => `"${pct(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   return `[Unit]
 Description=Servify — local-first platform for your services
-After=network-online.target docker.service
-Wants=network-online.target
+# A user unit can't be ordered after the system's docker.service: Servify waits for Docker itself when it starts.
 
 [Service]
 Type=simple

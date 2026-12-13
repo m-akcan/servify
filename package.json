@@ -1,7 +1,7 @@
 {
   "name": "servify",
   "private": true,
-  "version": "0.8.33",
+  "version": "0.8.34",
   "description": "Local-first, private, self-hosted PaaS with a live canvas, load-balanced replicas and agent (MCP) access.",
   "license": "MIT",
   "type": "module",
@@ -13,6 +13,7 @@
     "build": "pnpm --filter web build",
     "start": "node server/bin/servify.mjs start",
     "typecheck": "pnpm -r typecheck",
+    "test": "node --disable-warning=ExperimentalWarning --test server/src/*.test.ts",
     "test:e2e": "node scripts/acceptance.mjs",
     "mcp": "node server/bin/servify.mjs mcp",
     "token": "node server/bin/servify.mjs token",
