@@ -2,6 +2,13 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.35 — 2026-12-14
+
+### The Map page is gone
+
+- **Removed the Map page** (Map in the top bar, every project on one canvas). Each project's own canvas and the Traffic board are unchanged.
+- **API:** `GET /api/map` is removed; it only fed that page. Use `GET /api/projects` and `GET /api/projects/:id`.
+
 ## 0.8.34 — 2026-12-13
 
 ### Servify waits for Docker after a reboot
