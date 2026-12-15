@@ -2,6 +2,14 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 0.8.36 — 2026-12-15
+
+### Small fixes from a check-up
+
+- **Fix: an unhandled error when a server went offline at the wrong moment.** Servify looks for leftover port hand-off containers on every connected server every 20 s; a server that dropped off between the check and the lookup raised an unhandled error. It's now skipped until the next round.
+- **Quieter log on a busy disk:** when Docker's disk-usage call times out (it can, for minutes, while Docker restarts containers after a boot), `[volumes] size poll failed` is said once, then `size poll works again` when it recovers, instead of a line every minute.
+- **Dependencies:** node-forge (used for certificates) is updated to 1.4.5 for a low-severity advisory (GHSA-w73w-hhm4-q25p).
+
 ## 0.8.35 — 2026-12-14
 
 ### The Map page is gone

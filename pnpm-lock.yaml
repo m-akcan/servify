@@ -7,6 +7,7 @@ settings:
 overrides:
   '@peculiar/asn1-pkcs8': 3.0.0
   '@peculiar/asn1-x509': 3.0.0
+  node-forge: '>=1.4.4'
 
 importers:
 
@@ -931,8 +932,8 @@ packages:
     resolution: {integrity: sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==}
     engines: {node: '>=18'}
 
-  node-forge@1.4.3:
-    resolution: {integrity: sha512-P6wzfh6t70avmV8FrVEAd/36sOPJQ+hkaJVX1Laap9J/77m7M0eyozDvc8SwnDf4P7MP94gwbAAo0rg3YVXT+g==}
+  node-forge@1.4.5:
+    resolution: {integrity: sha512-z5BfO63F15VDXH2JaidFCClCyILPNIKoy1IewBTLXecAmQGNsSGbepQR+jOpam3QXvs94vj1VP6j6i4QtOojmA==}
     engines: {node: '>= 6.13.0'}
 
   nodemailer@10.6.0:
@@ -1638,7 +1639,7 @@ snapshots:
       asn1js: 3.1.0
       axios: 1.21.1(debug@4.4.3)
       debug: 4.4.3
-      node-forge: 1.4.3
+      node-forge: 1.4.5
     transitivePeerDependencies:
       - supports-color
 
@@ -2000,7 +2001,7 @@ snapshots:
     dependencies:
       content-type: 2.1.0
 
-  node-forge@1.4.3: {}
+  node-forge@1.4.5: {}
 
   nodemailer@10.6.0: {}
 

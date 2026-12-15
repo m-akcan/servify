@@ -138,14 +138,18 @@ export async function reconcileKeepers() {
       await ensureKeeper(svc, ports).catch((e) => console.error(`[ports] keeper for ${svc.name}:`, (e as Error).message));
     }
     for (const node of onlineNodes()) {
-      const all = await dockerFor(node)
-        .listContainers([KEEPER, `${LABEL.instance}=${INSTANCE_ID}`])
-        .catch(() => [] as any[]);
-      for (const c of all) {
-        const sid = c.Labels[KEEPER];
-        const svc = wanted.get(sid);
-        if (busy.has(sid)) continue;
-        if (!svc || nodeOf(svc) !== node) await dockerFor(node).removeContainer(c.Id, true).catch(() => {});
+      // dockerFor throws when the server went offline since onlineNodes(): skip it until the next round.
+      try {
+        const docker = dockerFor(node);
+        const all = await docker.listContainers([KEEPER, `${LABEL.instance}=${INSTANCE_ID}`]).catch(() => [] as any[]);
+        for (const c of all) {
+          const sid = c.Labels[KEEPER];
+          const svc = wanted.get(sid);
+          if (busy.has(sid)) continue;
+          if (!svc || nodeOf(svc) !== node) await docker.removeContainer(c.Id, true).catch(() => {});
+        }
+      } catch {
+        /* offline now */
       }
     }
   } finally {

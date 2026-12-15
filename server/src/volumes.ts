@@ -830,10 +830,14 @@ async function pollNodeSizes(node: string) {
         publish(withSize(v));
       }
     }
+    if (pollFailing.delete(node)) console.log(`[volumes] size poll works again${node !== 'local' ? ` (${node})` : ''}`);
   } catch (e) {
-    console.error('[volumes] size poll failed:', (e as Error).message);
+    // Said once per run of failures: on a busy disk Docker's disk-usage call can time out for a while every minute.
+    if (!pollFailing.has(node)) console.error('[volumes] size poll failed (said once until it works again):', (e as Error).message);
+    pollFailing.add(node);
   }
 }
+const pollFailing = new Set<string>();
 
 export function startVolumes() {
   setTimeout(() => void pollSizes(), 5000);
