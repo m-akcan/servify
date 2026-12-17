@@ -2,6 +2,17 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 1.0.0 — 2026-12-17
+
+### Servify 1.0
+
+Servify is stable. 1.0 runs the same code as 0.8.36; what changes is the promise that comes with it.
+
+- **Updates within 1.x don't break what you build on:** the REST API, the MCP tools, the CLI commands and the documented `SERVIFY_*` environment variables. Something that has to go is deprecated first: the release notes say so and what to use instead, the API answers with a `Deprecation` header, and it keeps working for the rest of 1.x. It is only removed in 2.0. `surface.json` lists the whole surface, and CI refuses a release that breaks it. See [What 1.x keeps compatible](docs/updating.md#compatibility).
+- **Your data:** every 1.x release reads what an earlier one stored. Each release is tested updating from the one before it and from 0.7.0, with real data, the real signed updater, a rollback and a restore.
+- **Support:** security fixes go into the newest 1.x release ([SECURITY.md](SECURITY.md)).
+- **Updating:** 0.7.0 and newer update straight to 1.0 from Settings → General → Updates, as before.
+
 ## 0.8.36 — 2026-12-15
 
 ### Small fixes from a check-up
