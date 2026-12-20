@@ -2,6 +2,15 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 1.0.1 — 2026-12-21
+
+### `servify mcp` exits when its client goes away
+
+- **Fix: the MCP bridge kept running after its client disconnected, and the leftovers ate the server's memory** ([#8](https://github.com/m-akcan/servify/issues/8)). `servify mcp` passes an agent's stdio to Servify's `/mcp` endpoint. When the agent went away (for example a closed SSH session), the bridge didn't notice and kept its connection to Servify open. Hundreds of these piled up, each holding memory and its login session.
+  - Now it exits as soon as its input closes, on hang-up or termination, and when its parent process is gone.
+  - Already affected? Stop the leftovers once (the ones whose parent is PID 1): `for p in $(pgrep -f "servify.mjs mcp"); do [ "$(ps -o ppid= -p $p | tr -d ' ')" = 1 ] && kill $p; done`
+  - A new unit test starts the bridge with a request to `/mcp` still open, closes its input and checks that it exits.
+
 ## 1.0.0 — 2026-12-17
 
 ### Servify 1.0

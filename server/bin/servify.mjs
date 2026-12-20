@@ -100,7 +100,24 @@ if (CLIENT.includes(cmd) || (cmd === 'help' && CLIENT.includes(rest[0]))) {
   stdio.onmessage = (m) => http.send(m).catch((e) => console.error('[servify-mcp]', e.message));
   http.onmessage = (m) => stdio.send(m);
   http.onerror = (e) => console.error('[servify-mcp]', e.message);
-  stdio.onclose = () => http.close();
+  // Exit when the client goes away. StdioServerTransport doesn't report stdin's end, and the HTTP side (an open
+  // request or event stream to /mcp) would keep the process alive forever: over SSH every closed session left an
+  // orphan behind (issue #8). Also on hang-up/termination, and when the parent is gone (reparented to PID 1).
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    setTimeout(() => process.exit(0), 2000).unref();
+    http.close().catch(() => {}).finally(() => process.exit(0));
+  };
+  stdio.onclose = shutdown;
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
+  for (const sig of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(sig, shutdown);
+  const parent = process.ppid;
+  setInterval(() => {
+    if (process.ppid !== parent) shutdown();
+  }, 5000).unref();
   await http.start();
   await stdio.start();
 } else if (cmd === 'token') {
