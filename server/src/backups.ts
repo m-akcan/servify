@@ -1376,7 +1376,9 @@ function tick() {
           if (reason !== STILL_RUNNING) reportOutcome('backup', svc.id, false, backupNotice(svc, projectsTable.get(svc.projectId)?.name, `no backup was taken: ${reason}`));
         },
       });
-    } catch {}
+    } catch (e) {
+      console.error(`[backups] ${svc.name}: checking its backup schedule failed:`, (e as Error).message);
+    }
     if (!cfg.testSchedule) {
       dropPending('test', svc.id);
       continue;
@@ -1396,7 +1398,9 @@ function tick() {
         },
         skip: (reason) => skipped(svc, 'Scheduled test restore', reason),
       });
-    } catch {}
+    } catch (e) {
+      console.error(`[backups] ${svc.name}: checking its test-restore schedule failed:`, (e as Error).message);
+    }
   }
   if (newMinute) {
     prevMinute = minuteOf(now.getTime());
