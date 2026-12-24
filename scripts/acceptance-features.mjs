@@ -628,6 +628,50 @@ async function logSearchChecks(A) {
 }
 
 /**
+ * A backup of a sleeping database. Its port opens a few seconds before the server is ready (a listener stands in for it
+ * first, holding each connection open as a starting server does), so a dump that starts as soon as the service is awake fails every time instead of once in a while.
+ */
+async function sleepingBackupChecks(P) {
+  console.log('\n▸ backup of a sleeping database');
+  if (!process.env.SERVIFY_SLEEP_UNIT_MS) return console.log('  – skipped (run Servify with SERVIFY_SLEEP_UNIT_MS)');
+  const HEAD_START = 6;
+  // The 2 s after the kill: connections still held by the stand-in (1 s each) must let go of the port first.
+  const svc = (
+    await api('POST', `/projects/${P.id}/services`, {
+      name: 'pg-slow',
+      image: 'postgres:16-alpine',
+      port: 5432,
+      protocol: 'tcp',
+      env: { POSTGRES_PASSWORD: 'pw' },
+      startCommand: `nc -lk -p 5432 -e sleep 1 & p=$!; sleep ${HEAD_START}; kill $p; sleep 2; exec docker-entrypoint.sh postgres`,
+      deploy: false,
+    })
+  ).service;
+  await api('POST', `/projects/${P.id}/volumes`, { name: 'pg-slow-data', serviceId: svc.id, mountPath: '/var/lib/postgresql/data' });
+  await api('POST', `/services/${svc.id}/deploy`).catch(() => {});
+  await running(P.id, 'pg-slow');
+  const sql = (q) => exec(svc.id, `psql -U postgres -tAc "${q}"`);
+  await waitFor(async () => (await sql('select 1')).output?.trim() === '1', 90_000, 'pg-slow answers');
+  await sql('create table kept(v text)');
+  await sql("insert into kept values ('still-here')");
+  const backUp = async () => {
+    const t = Date.now();
+    await api('POST', `/services/${svc.id}/backups`).catch(() => {});
+    const rec = await waitFor(async () => (await api('GET', `/services/${svc.id}/backups`)).find((b) => b.createdAt >= t - 1000 && b.status !== 'running'), 150_000, 'backup finished');
+    return { ...rec, ms: rec.finishedAt - rec.startedAt };
+  };
+  const awake = await backUp();
+  check('a backup of a running database doesn’t wait', awake.status === 'succeeded' && awake.ms < HEAD_START * 1000, `${awake.status} in ${awake.ms} ms ${awake.error ?? ''}`);
+  await api('PATCH', `/services/${svc.id}`, { sleepAfterMinutes: 1 });
+  await waitFor(async () => (await api('GET', `/services/${svc.id}`)).status === 'sleeping', 90_000, 'pg-slow asleep');
+  await sleep(1500);
+  const woken = await backUp();
+  check('a backup wakes a sleeping database and waits until it answers', woken.status === 'succeeded', `${woken.status} in ${woken.ms} ms ${woken.error ?? ''}`);
+  check('…and the dump is complete', woken.sizeBytes > 0 && Math.abs(woken.sizeBytes - awake.sizeBytes) < 200, `${awake.sizeBytes} awake, ${woken.sizeBytes} woken`);
+  await api('DELETE', `/services/${svc.id}`);
+}
+
+/**
  * "Move to project…" (ONLY=moveproject; also part of a full run): the dry run lists what breaks (references both ways,
  * by ${{…}} and by host name) and the name clash; broken references are refused unless forced, a taken name always;
  * the service keeps its id, deploy history, volume data and logs, and runs on the new project's network.
@@ -4220,6 +4264,7 @@ async function main() {
   projectsToDelete.push(P.id);
   if (process.env.ONLY === 'restarts') return hungReplicaChecks(P);
   if (process.env.ONLY === 'backups') return streamingBackupChecks(P);
+  if (process.env.ONLY === 'backup-sleeping') return sleepingBackupChecks(P);
   if (process.env.ONLY === 'tokens') return tokenChecks(P);
   if (process.env.ONLY === 'disk') return diskChecks();
   if (['cron', 'cron-runs', 'cron-catchup'].includes(process.env.ONLY)) return cronChecks(P);
