@@ -9,6 +9,8 @@
  *  - States: a monitor goes down after N failed checks in a row (2 by default) and opens an incident; the next
  *    successful check closes it. One `monitor.down` and one `monitor.up` per incident — never more, and both survive a
  *    restart because the streak and the open incident are stored with the monitor.
+ *  - When several sites stop answering together, one notification says this server's connection has a problem instead
+ *    of one per site (uptimegroup.ts). A site that is still down once the others are back gets its own.
  *  - A monitor tied to a service is paused while the service is stopped, asleep or never deployed (no checks), and
  *    its failed checks during a deploy of that service (and a minute after) count as maintenance, not downtime.
  */
@@ -18,7 +20,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import dns from 'node:dns';
 import { z } from 'zod';
-import { db, services as servicesTable, projects as projectsTable } from './db.ts';
+import { db, kv, services as servicesTable, projects as projectsTable } from './db.ts';
 import { bus, recordActivity, type Actor } from './events.ts';
 import { notify } from './notify.ts';
 import { hostUrl, publicDomain } from './vars.ts';
@@ -29,6 +31,7 @@ import { HttpError, id, shortId } from './util.ts';
 import { routedService } from './wakegate.ts';
 import { ASLEEP_HEADER, isOwnHost, PROBE_HEADER, PROBE_KEY, statusPages, storeStatusPages, newStatusPageId, isStatusPageDomain, DEFAULT_STATUS_PAGE, type StatusPageConfig } from './uptimeshared.ts';
 import { UP, DOWN, MAINT, uptimePct, percentile, average, parseStatusRanges, statusMatches, describeRanges, dailyBars, humanDuration, type DayBar } from './uptimemath.ts';
+import { CONNECTION_DOWN_TITLE, CONNECTION_UP_TITLE, connectionDownMessage, connectionUpMessage, failingTogether, isConnectionProblem, type Failing } from './uptimegroup.ts';
 import type { Service } from './types.ts';
 
 const MIN_INTERVAL_MS = Number(process.env.SERVIFY_UPTIME_MIN_INTERVAL_MS) || 30_000;
@@ -37,6 +40,10 @@ const MAX_INTERVAL_SEC = 600;
 const BOOT_GRACE_MS = Number(process.env.SERVIFY_UPTIME_GRACE_MS ?? 60_000);
 /** After a deploy of the service finishes, failures still count as maintenance for this long (the switch-over). */
 const DEPLOY_GRACE_MS = Number(process.env.SERVIFY_UPTIME_DEPLOY_GRACE_MS ?? 60_000);
+/** A site that stops answering waits this long before its notification, to see whether others went with it. */
+const GROUP_HOLD_MS = Number(process.env.SERVIFY_UPTIME_GROUP_HOLD_MS ?? 15_000);
+/** Once the first site of a connection problem is back, the others get this long (a round of checks) to follow. */
+const GROUP_SETTLE_MS = Number(process.env.SERVIFY_UPTIME_GROUP_SETTLE_MS ?? 90_000);
 const RAW_DAYS = Number(process.env.SERVIFY_UPTIME_RAW_DAYS ?? 7);
 const HOURLY_DAYS = Number(process.env.SERVIFY_UPTIME_HOURLY_DAYS ?? 90);
 const CERT_WARN_DAYS = 14;
@@ -63,6 +70,14 @@ export type MonitorState = {
   lastCode: number | null;
   lastError: string | null;
   openIncidentId: string | null;
+  /** The last check got no answer at all (timeout, DNS, no route), as opposed to a wrong one. */
+  noAnswer: boolean;
+  /**
+   * What was said about the open incident: nothing yet (held, until heldUntil), its own monitor.down (sent), covered by
+   * the connection notification (grouped), or that one has ended and the next check decides (leftover).
+   */
+  notice: 'held' | 'sent' | 'grouped' | 'leftover' | null;
+  heldUntil: number | null;
   /** HTTPS: when the certificate the site served last expires. */
   certExpiresAt: number | null;
   /** The certificate expiry a warning was sent for (one warning per certificate). */
@@ -106,6 +121,9 @@ const freshState = (): MonitorState => ({
   lastCode: null,
   lastError: null,
   openIncidentId: null,
+  noAnswer: false,
+  notice: null,
+  heldUntil: null,
   certExpiresAt: null,
   certWarnedFor: null,
   pausedReason: null,
@@ -196,7 +214,7 @@ function serviceCondition(m: Monitor): { paused: string | null; maintenance: boo
 // ───────────────────────────── probes ─────────────────────────────
 
 /** asleep: the router answered a probe for a sleeping service it serves (through a redirect, too): pause, don't fail. */
-type Probe = { ok: boolean; ms: number | null; code: number | null; error: string | null; certExpiresAt?: number | null; asleep?: string };
+type Probe = { ok: boolean; ms: number | null; code: number | null; error: string | null; certExpiresAt?: number | null; asleep?: string; noAnswer?: boolean };
 
 /** *.localhost always means this machine (IPv4: the router may listen on 0.0.0.0 only). */
 const lookup: net.LookupFunction = (hostname, options, cb) => {
@@ -208,6 +226,9 @@ const lookup: net.LookupFunction = (hostname, options, cb) => {
 };
 
 const secs = (n: number) => `${Math.round(n * 10) / 10} s`;
+
+/** Errors that mean nothing answered. A refused connection or a bad certificate is an answer. */
+const NO_ANSWER = new Set(['UPTIME_TIMEOUT', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EAI_NODATA', 'EAI_NONAME', 'EHOSTUNREACH', 'ENETUNREACH']);
 
 function describeError(e: NodeJS.ErrnoException, target: string, timeoutSec: number): string {
   const code = e.code ?? '';
@@ -311,7 +332,7 @@ function probeHttp(m: Monitor): Promise<Probe> {
       const timer = setTimeout(() => {
         req.destroy(Object.assign(new Error('timeout'), { code: bodyPhase ? 'UPTIME_BODY_TIMEOUT' : 'UPTIME_TIMEOUT' }));
       }, Math.max(1, deadline - Date.now()));
-      req.on('error', (e: NodeJS.ErrnoException) => finish({ ok: false, ms: null, code: null, error: describeError(e, target, m.timeoutSec) }));
+      req.on('error', (e: NodeJS.ErrnoException) => finish({ ok: false, ms: null, code: null, error: describeError(e, target, m.timeoutSec), noAnswer: NO_ANSWER.has(e.code ?? '') }));
       req.end();
     });
 
@@ -331,9 +352,9 @@ function probeTcp(m: Monitor): Promise<Probe> {
       sock.destroy();
       resolve(p);
     };
-    const timer = setTimeout(() => finish({ ok: false, ms: null, code: null, error: `connection timed out after ${secs(m.timeoutSec)}` }), m.timeoutSec * 1000);
+    const timer = setTimeout(() => finish({ ok: false, ms: null, code: null, error: `connection timed out after ${secs(m.timeoutSec)}`, noAnswer: true }), m.timeoutSec * 1000);
     sock.once('connect', () => finish({ ok: true, ms: performance.now() - start, code: null, error: null }));
-    sock.once('error', (e: NodeJS.ErrnoException) => finish({ ok: false, ms: null, code: null, error: describeError(e, target, m.timeoutSec) }));
+    sock.once('error', (e: NodeJS.ErrnoException) => finish({ ok: false, ms: null, code: null, error: describeError(e, target, m.timeoutSec), noAnswer: NO_ANSWER.has(e.code ?? '') }));
   });
 }
 
@@ -363,6 +384,8 @@ function closeIncident(m: Monitor, at: number) {
   db.prepare('UPDATE uptime_incidents SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(at, m.state.openIncidentId);
   const row = db.prepare('SELECT started_at FROM uptime_incidents WHERE id = ?').get(m.state.openIncidentId) as { started_at: number } | undefined;
   m.state.openIncidentId = null;
+  m.state.notice = null;
+  m.state.heldUntil = null;
   return row ? at - row.started_at : null;
 }
 
@@ -378,6 +401,121 @@ function pause(m: Monitor, status: 'paused' | 'off', reason: string | null) {
   if (changed) save(m);
 }
 
+// ── one notification when the connection is the problem ──
+
+/** The connection problem that is going on, if any (stored, so a restart neither repeats nor forgets it). */
+type ConnectionProblem = { startedAt: number; names: string[]; projectId: string | null; firstBackAt: number | null; lastBackAt: number | null };
+const CONNECTION_KEY = 'uptime.connectionProblem';
+let connection: ConnectionProblem | null | undefined;
+
+function connectionProblem(): ConnectionProblem | null {
+  if (connection === undefined) {
+    try {
+      connection = JSON.parse(kv.get(CONNECTION_KEY) ?? 'null') as ConnectionProblem | null;
+    } catch {
+      connection = null;
+    }
+  }
+  return connection;
+}
+
+function setConnectionProblem(c: ConnectionProblem | null) {
+  connection = c;
+  kv.set(CONNECTION_KEY, JSON.stringify(c));
+}
+
+const hostOf = (m: Monitor) => (m.kind === 'tcp' ? m.host ?? '' : m.url ? new URL(m.url).hostname : '');
+
+/** Checks failing without an answer, of names out on the internet: a local one says nothing about the connection. */
+function failingChecks(among: Iterable<Monitor> = monitors.values()): Failing[] {
+  const out: Failing[] = [];
+  for (const m of among) if (m.enabled && m.state.noAnswer && m.state.firstFailureAt && !isLocalHost(hostOf(m))) out.push({ host: hostOf(m), name: m.name, since: m.state.firstFailureAt });
+  return out;
+}
+
+const grouped = () => [...monitors.values()].filter((m) => m.state.notice === 'grouped');
+
+function notifyDown(m: Monitor) {
+  const st = m.state;
+  st.notice = 'sent';
+  st.heldUntil = null;
+  notify({
+    event: 'monitor.down',
+    level: 'error',
+    title: `${m.name} is down`,
+    message: `${m.name} is down: ${st.firstError ?? st.lastError}. Servify checks ${targetOf(m)} ${everyText(m)} from this machine (${st.failures} failed in a row) and will tell you when it is back.`,
+    projectId: m.projectId,
+    serviceId: m.serviceId,
+  });
+}
+
+function joinConnectionProblem(m: Monitor, c: ConnectionProblem) {
+  m.state.notice = 'grouped';
+  m.state.heldUntil = null;
+  setConnectionProblem({ ...c, names: [...new Set([...c.names, m.name])], projectId: c.projectId === m.projectId ? c.projectId : null });
+}
+
+/** A held notification is due: is it this site, or the connection? */
+function decide(m: Monitor) {
+  const open = connectionProblem();
+  if (open) {
+    joinConnectionProblem(m, open);
+    return save(m);
+  }
+  const together = failingTogether(m.state.firstFailureAt ?? Date.now(), failingChecks());
+  if (!isConnectionProblem(together)) {
+    notifyDown(m);
+    return save(m);
+  }
+  const held = [...monitors.values()].filter((x) => x.state.notice === 'held');
+  const first = held.reduce((a, b) => ((b.state.firstFailureAt ?? Infinity) < (a.state.firstFailureAt ?? Infinity) ? b : a), m);
+  let c: ConnectionProblem = { startedAt: first.state.firstFailureAt ?? Date.now(), names: [...new Set(together.map((f) => f.name))], projectId: m.projectId, firstBackAt: null, lastBackAt: null };
+  for (const x of held) {
+    joinConnectionProblem(x, c);
+    c = connectionProblem()!;
+    save(x);
+  }
+  notify({
+    event: 'monitor.down',
+    level: 'error',
+    title: CONNECTION_DOWN_TITLE,
+    message: connectionDownMessage(together.map((f) => f.name), first.state.firstError),
+    projectId: c.projectId,
+  });
+}
+
+/** Every second: send what was held long enough, and end the connection problem once its sites are back. */
+function settleNotices() {
+  const now = Date.now();
+  for (const m of monitors.values()) if (m.state.notice === 'held' && (m.state.heldUntil ?? 0) <= now) decide(m);
+  const c = connectionProblem();
+  if (!c) return;
+  const left = grouped();
+  if (left.length) {
+    if (!c.firstBackAt || now - c.firstBackAt < GROUP_SETTLE_MS) return;
+    // Many still get no answer although one came back: the connection is still the problem.
+    if (isConnectionProblem(failingChecks(left.filter((m) => (m.state.lastCheckAt ?? 0) > c.firstBackAt!)))) return setConnectionProblem({ ...c, firstBackAt: null });
+  }
+  setConnectionProblem(null);
+  // None came back: they were all paused, turned off or removed, which ends an incident quietly.
+  if (c.lastBackAt) {
+    const still = left.map((m) => m.name);
+    notify({
+      event: 'monitor.up',
+      level: 'success',
+      title: CONNECTION_UP_TITLE,
+      message: connectionUpMessage(c.names.filter((n) => !still.includes(n)), humanDuration(c.lastBackAt - c.startedAt), still),
+      projectId: c.projectId,
+    });
+  }
+  // What is left is down on its own account. Not checked since the connection came back: its next check tells.
+  for (const m of left) {
+    if (c.firstBackAt && (m.state.lastCheckAt ?? 0) > c.firstBackAt) notifyDown(m);
+    else m.state.notice = 'leftover';
+    save(m);
+  }
+}
+
 function apply(m: Monitor, r: Probe, maintenance: boolean) {
   const now = Date.now();
   const st = m.state;
@@ -388,6 +526,8 @@ function apply(m: Monitor, r: Probe, maintenance: boolean) {
   st.lastCode = r.code;
   st.lastError = r.error;
   st.pausedReason = null;
+  if (r.ok && st.notice === 'held') decide(m);
+  st.noAnswer = !r.ok && !maintenance && !!r.noAnswer;
   if (r.certExpiresAt) {
     st.certExpiresAt = r.certExpiresAt;
     const days = Math.floor((r.certExpiresAt - now) / DAY);
@@ -410,8 +550,11 @@ function apply(m: Monitor, r: Probe, maintenance: boolean) {
     st.firstError = null;
     if (st.status === 'down' || st.openIncidentId) {
       const incident = st.openIncidentId ? (db.prepare('SELECT error FROM uptime_incidents WHERE id = ?').get(st.openIncidentId) as { error: string | null } | undefined) : undefined;
+      const said = st.notice;
       const dur = closeIncident(m, now);
-      notify({
+      const c = connectionProblem();
+      if (said === 'grouped' && c) setConnectionProblem({ ...c, firstBackAt: c.firstBackAt ?? now, lastBackAt: now });
+      else if (said !== 'leftover') notify({
         event: 'monitor.up',
         level: 'success',
         title: `${m.name} is back up`,
@@ -438,14 +581,12 @@ function apply(m: Monitor, r: Probe, maintenance: boolean) {
       db.prepare('INSERT INTO uptime_incidents (id, monitor_id, started_at, ended_at, error, code) VALUES (?, ?, ?, NULL, ?, ?)').run(incidentId, m.id, st.firstFailureAt ?? now, st.firstError ?? r.error, r.code);
       st.openIncidentId = incidentId;
       setStatus(m, 'down');
-      notify({
-        event: 'monitor.down',
-        level: 'error',
-        title: `${m.name} is down`,
-        message: `${m.name} is down: ${st.firstError ?? r.error}. Servify checks ${targetOf(m)} ${everyText(m)} from this machine (${st.failures} failed in a row) and will tell you when it is back.`,
-        projectId: m.projectId,
-        serviceId: m.serviceId,
-      });
+      if (r.noAnswer && !isLocalHost(hostOf(m))) {
+        st.notice = 'held';
+        st.heldUntil = now + GROUP_HOLD_MS;
+      } else notifyDown(m);
+    } else if (st.notice === 'leftover') {
+      notifyDown(m);
     } else if (st.status === 'pending' || st.status === 'paused' || st.status === 'maintenance' || st.status === 'off') {
       // Not confirmed down yet: stays pending until the streak reaches the limit.
       setStatus(m, 'pending');
@@ -562,6 +703,7 @@ const lookedAt = new Map<string, number>();
 function tick() {
   if (Date.now() - bootAt < BOOT_GRACE_MS) return;
   load();
+  settleNotices();
   const now = Date.now();
   for (const m of monitors.values()) {
     if (running.size >= MAX_PARALLEL) break;
