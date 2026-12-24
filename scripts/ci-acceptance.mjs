@@ -15,7 +15,7 @@
  * defaults (7958, 7959, …): nothing else should listen there.
  */
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -352,6 +352,12 @@ for (const group of args) {
     if (problems.some((p) => p.startsWith(`${group} /`))) {
       console.log(`\n──── Servify's log (last lines) for ${run.name}`);
       console.log(serverLog.split('\n').slice(-80).join('\n'));
+      // A suite that restarts Servify gets a new process, which logs to a file instead.
+      const restarted = join(tmp, 'server.log');
+      if (existsSync(restarted)) {
+        console.log(`\n──── the restarted Servify's log (last lines) for ${run.name}`);
+        console.log(readFileSync(restarted, 'utf8').split('\n').slice(-80).join('\n'));
+      }
     }
     // What stopping Servify left behind; empty project networks are tidied (and named).
     await sleep(2000);

@@ -209,7 +209,9 @@ function tick() {
         start: (catchUp) => void runJob(svc, 'schedule', SCHEDULER, { catchUp }).catch((e) => recordSkip(svc, (e as Error).message)),
         skip: (reason) => recordSkip(svc, reason),
       });
-    } catch {}
+    } catch (e) {
+      console.error(`[cron] ${svc.name}: checking its schedule failed:`, (e as Error).message);
+    }
   }
   if (newMinute) {
     prevMinute = minuteOf(now.getTime());
