@@ -2,6 +2,17 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 1.1.1 — 2026-12-24
+
+### Backups wait until a sleeping database is ready
+
+- **Fix: the backup of a sleeping database could fail because it started a moment too early.** A database that sleeps is woken up for its backup. Its port opens slightly before the database accepts connections, and a dump started in that moment failed with *the database system is starting up*. That night's backup was then missing.
+  - Servify now asks the database whether it's ready before it starts the dump, for PostgreSQL, MySQL/MariaDB and MongoDB. One that is already running isn't delayed.
+  - It waits up to two minutes. After that the dump runs anyway, so a real problem is still reported with the database's own message.
+  - A new acceptance test backs up a sleeping database whose port opens seconds before it is ready.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 1.1.0 — 2026-12-24
 
 ### One alert when the server's own connection is the problem

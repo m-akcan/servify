@@ -25,6 +25,7 @@ import { databaseOf, normalizeImageRef } from './docker.ts';
 import { dockerFor, dockerForContainer, isOnline, LOCAL, nodeName, nodeOf } from './nodes.ts';
 import { busy, drainAndRemove, INSTANCE_ID, LABEL, replicasOf, requestReconcile, volumeName, refreshServiceStatus } from './engine.ts';
 import { ensureAwake, keepAwake } from './sleep.ts';
+import { ANSWERS, waitUntilAnswers } from './dbready.ts';
 import { bus, recordActivity, type Actor } from './events.ts';
 import { notify } from './notify.ts';
 import { dockerVolumeFor, knownVolumeSize, measureVolumes, membersOf, ownedMounts, writersOf } from './volumes.ts';
@@ -468,6 +469,11 @@ async function runBackup(svc: Service, trigger: Trigger, actor: Actor, destinati
       if (!(await ensureAwake(svc.id, 'a database backup'))) throw new Error(`${svc.name} was asleep and couldn't be woken up for the backup`);
       const rep = runningReplica(servicesTable.get(svc.id) ?? svc);
       if (!rep) throw new Error(`${svc.name} isn't running — start it to take a database backup`);
+      // Awake means its port is open; the server itself can need a moment more. Whatever comes of the wait, the dump runs: its own error is the one worth reporting.
+      await waitUntilAnswers({
+        probe: async () => (await dockerForContainer(rep.containerId).exec(rep.containerId, ['/bin/sh', '-c', ANSWERS[method]], 15_000)).exitCode,
+        running: () => replicasOf(svc.id).some((r) => r.containerId === rep.containerId && r.dockerState === 'running'),
+      });
       produce = (out) => dumpDatabase(svc, rep.containerId, method, out);
     }
     rec.key = objectKey(d, { projectId: svc.projectId, folder: svc.slug, name: svc.slug }, method, now);

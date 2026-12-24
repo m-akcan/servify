@@ -99,7 +99,7 @@ const GROUPS = {
     { name: 'volume-growth', auth: 'password', env: { SERVIFY_VOLUME_POLL_MS: '2000', SERVIFY_VOLUME_SAMPLE_MS: '2000', SERVIFY_VOLUME_GROWTH_WINDOW_MS: '12000' }, suites: [{ name: 'volume-growth', script: F, only: 'volume-growth' }] },
     { name: 'disk', auth: 'password', env: { SERVIFY_DISK_INTERVAL_MS: '3000' }, suites: [{ name: 'disk', script: F, only: 'disk' }] },
   ],
-  backups: [{ name: 'backups', auth: 'password', env: { SERVIFY_S3_PART_MB: '5' }, suites: [{ name: 'backups', script: F, only: 'backups', env: { SERVIFY_S3_PART_MB: '5' } }] }],
+  backups: [{ name: 'backups', auth: 'password', env: { SERVIFY_S3_PART_MB: '5' }, suites: [{ name: 'backups', script: F, only: 'backups', env: { SERVIFY_S3_PART_MB: '5' } }, { name: 'backup-sleeping', script: F, only: 'backup-sleeping' }] }],
   migrate: [
     {
       name: 'migrate',
