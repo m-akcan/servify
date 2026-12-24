@@ -2,6 +2,18 @@
 
 What changed in each release of Servify, newest first. Every release is signed and published at https://github.com/m-akcan/servify/releases; this file is where its notes are written (scripts/publish-release.mjs uses the section of the version it publishes).
 
+## 1.1.0 — 2026-12-24
+
+### One alert when the server's own connection is the problem
+
+- **New: a connection problem sends one alert instead of one per site.** When the server's internet connection, router or DNS fails, every site Servify checks looks down, and each one sent its own "down" and "back up". Now, when three or more different sites stop answering at about the same time, you get one alert, *This server's internet connection is down or unstable*, that names them, and one when they're back.
+  - A site that is really down still gets its own alert, also when it stays down after the others are back.
+  - A site that answers with an error, such as a 503, or refuses the connection is always reported on its own.
+  - An alert about a site that doesn't answer arrives 15 seconds later than before, so Servify can see whether others failed too.
+  - Your notification channels need no change: it uses the same `monitor.down` and `monitor.up` events. The history and status pages still show every site's down time.
+
+Update from **Settings → General → Updates**. The Android app is unchanged (0.3.5).
+
 ## 1.0.1 — 2026-12-21
 
 ### `servify mcp` exits when its client goes away
