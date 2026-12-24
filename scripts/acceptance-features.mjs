@@ -635,6 +635,7 @@ async function sleepingBackupChecks(P) {
   console.log('\n▸ backup of a sleeping database');
   if (!process.env.SERVIFY_SLEEP_UNIT_MS) return console.log('  – skipped (run Servify with SERVIFY_SLEEP_UNIT_MS)');
   const HEAD_START = 6;
+  // The 2 s after the kill: connections still held by the stand-in (1 s each) must let go of the port first.
   const svc = (
     await api('POST', `/projects/${P.id}/services`, {
       name: 'pg-slow',
@@ -642,7 +643,7 @@ async function sleepingBackupChecks(P) {
       port: 5432,
       protocol: 'tcp',
       env: { POSTGRES_PASSWORD: 'pw' },
-      startCommand: `nc -lk -p 5432 -e sleep 1 & p=$!; sleep ${HEAD_START}; kill $p; exec docker-entrypoint.sh postgres`,
+      startCommand: `nc -lk -p 5432 -e sleep 1 & p=$!; sleep ${HEAD_START}; kill $p; sleep 2; exec docker-entrypoint.sh postgres`,
       deploy: false,
     })
   ).service;
